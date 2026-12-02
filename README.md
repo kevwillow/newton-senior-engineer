@@ -313,7 +313,7 @@ with no recorded run on a real router.
 - ✓ Dual-WAN failover and failback, run by a health check on the router (failover measured at 13 s, failback at 3 s in one lab run; the log of that run is not kept in this repository), including a second WAN on a VLAN. Run in the virtual lab and on the Asus, the only real hardware it has run on. It uses netifd route metrics and Newton's health script, not mwan3.
 
 **Network maps**
-- ✓ "Draw my network": physical, VLAN, and firewall-zone diagrams the agent draws from what Newton read, following the skill's instructions. There is no map tool and no test: the rules to draw only what was read and to mark anything guessed "inferred" are instructions to the agent that no code checks. Some of the reads it uses are refused on a no-install router. A map tool is planned for 1.2.
+- ✓ "Draw my network": physical, VLAN, and firewall-zone diagrams the agent draws from what Newton read, following the skill's instructions. There is no map tool and no test: the rules to draw only what was read and to mark anything guessed "inferred" are instructions to the agent that no code checks. Some of the reads it uses are refused on a no-install router. A map tool is planned for 1.6.5.
 
 **Other platforms**
 - ✓ **Experimental:** changes with undo on VyOS (`commit-confirm`, reload mode), Juniper Junos (`commit confirmed`) and MikroTik RouterOS. RouterOS has no native undo Newton uses: Newton schedules a restore of a binary backup, so the undo is a reboot that interrupts traffic. Writes are limited to 17 allow-listed menus on RouterOS (on `/ip/dns` only the servers and the cache size), to allow-listed hierarchies on Junos, and by a list of refused paths on VyOS (system login, config management, and the telnet, HTTP, HTTPS, SSH, SNMP, TFTP and FTP services). These platforms get backup, plan, apply, status and abort only: no hardening levels, audit, scans, client checks, grants or undo after confirm. Tested only on virtual images in the lab, never on real hardware.
@@ -519,20 +519,19 @@ Planned, with no dates:
 
 There is no 1.2 or 1.3 release: those numbers were planning labels, and release numbers only go up.
 
-- **1.5.x:** the protocol contract: the change protocol written down as one contract every mode follows, a recovery
-  line for each mode in the approval text, running settings made to match after the router's guard restores a change
-  on its own (or a plain warning with the command that fixes it), and recorded runs that lose the controller in the
-  middle of a change.
-- **1.6.2:** Active Directory recipes (onboard and offboard a user, a new department OU, the two-round krbtgt reset)
-  and a fix for each audit finding.
-- **1.6.3:** the blast radius before approval, and a recovery card before a risky change.
-- **1.6.4:** a generated network map and read-only report pages written as local files.
+- **1.6.2:** Active Directory recipes (onboard and offboard a user, a new department OU), the two-round krbtgt
+  reset as a reviewed script you run, and a fix for each audit finding.
+- **1.6.3:** more OpenWrt recipes: SSH hardening, encrypted DNS, blocking a device, Wi-Fi settings and more, each
+  proven on a lab router before it ships.
+- **1.6.4:** the blast radius before approval, and a recovery card before a risky change.
+- **1.6.5:** a generated network map and read-only report pages written as local files.
 - **1.7:** Linux and Windows 11 hosts, with a gaming performance advisor for Windows 11.
 - **1.8:** a security engineer persona that reads Wazuh alerts.
-- **1.9:** more vendors, limited to OpenWrt, Asus and GL.iNet routers and to what the lab can test safely; other
-  vendors later.
+- **1.9:** more vendors, limited to OpenWrt, Asus and GL.iNet routers and to what the lab can test safely.
+- **1.10:** OPNsense and pfSense, tested on lab virtual machines.
+- **Last:** vendors the lab cannot test (FortiGate, Arista EOS, Cisco IOS XE and others), each only when the lab can test it.
 - **Still to build from the Active Directory changes, not scheduled:** a reviewed
-  script you run yourself for the AD changes Newton will not make (deletes, password resets, krbtgt, trusts,
+  script you run yourself for the AD changes Newton will not make (deletes, password resets, trusts,
   privileged groups), and Group Policy edits.
 - Parked at the end of the backlog: a read-only local dashboard, a generic policy engine, maintenance windows,
   orchestration across several systems and a kit for third-party adapters.
