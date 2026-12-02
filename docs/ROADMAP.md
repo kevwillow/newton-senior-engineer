@@ -28,14 +28,17 @@ numbers only go up.
 
 | Release | Ships |
 |---|---|
-| 1.6.2 | Active Directory recipes (onboard a user, offboard a user, a new department OU, the two-round krbtgt reset, each one approval with the undo armed on every step) and a fix for each audit finding (applied by Newton when it can be undone, a reviewed script for the owner when it cannot) |
-| 1.6.3 | The blast radius before approval (the Wi-Fi networks, VLANs and devices that depend on what a change touches) and a recovery card before a risky change |
-| 1.6.4 | A generated network map and read-only report pages written as local files |
+| 1.6.2 | Active Directory recipes (onboard a user, offboard a user, a new department OU, each one approval with the undo armed on every step), the two-round krbtgt reset as a reviewed script the owner runs, and a fix for each audit finding (applied by Newton when it can be undone, a reviewed script for the owner when it cannot) |
+| 1.6.3 | More OpenWrt recipes: SSH hardening, encrypted DNS, blocking a device, Wi-Fi settings, admin access from the LAN only, scheduled blocks, forced DNS, zones with or without internet, WireGuard peers, static routes, IPv6 and more, each proven on a lab router before it ships |
+| 1.6.4 | The blast radius before approval (the Wi-Fi networks, VLANs and devices that depend on what a change touches) and a recovery card before a risky change |
+| 1.6.5 | A generated network map and read-only report pages written as local files |
 | 1.7 | Hosts: Linux and Windows 11 PCs. Full environment builds (home, lab and dev machines), network configuration, the local firewall and a hardening level, and a gaming performance advisor for Windows 11 (Windows settings, drivers and installs, and curated, sourced in-game settings). Newton advises and writes a reviewed script by default; an opt-in mode lets it apply staged changes itself, behind a command blocklist, for labs where that friction is not worth it |
 | 1.8 | A security engineer persona: reads Wazuh alerts, explains them and proposes fixes that go through the same approval and undo |
-| 1.9 | More vendors, limited to OpenWrt, Asus and GL.iNet routers and to what the lab can test safely; FortiGate, Arista EOS, Cisco IOS XE and other vendors come later |
+| 1.9 | More vendors, limited to OpenWrt, Asus and GL.iNet routers and to what the lab can test safely |
+| 1.10 | OPNsense and pfSense, tested on lab virtual machines (free images, no vendor account). Neither has VyOS-style commit-confirm, so Newton arms its own undo (a saved `config.xml` restored on a timer) before every write |
 | 1.x | Passkey approvals: approve a change from this machine or from a phone with a passkey (unlocked with the device's fingerprint, face or PIN, or held on a security key) bound to that exact change, on its own small approval page, with its own threat model, including what an AI on the same machine could still do |
 | Later | OpenWrt firmware upgrades (exact image, signed checksum, off-device backup, settings kept, verified over a fresh connection; no undo, so always high risk); site files and canary-first rollouts across many devices |
 | Backlog | Parked at the end of the backlog: a read-only local dashboard, a generic policy engine, maintenance windows, orchestration across several systems, and a kit for third-party adapters |
+| Last | Vendors the maintainer does not have: FortiGate, Arista EOS, Cisco IOS XE and any other manufacturer without real hardware or a virtual image in the lab. Each one moves up only when the lab can test it |
 
 Plans change; [`CHANGELOG.md`](../CHANGELOG.md) is the record of what shipped.
