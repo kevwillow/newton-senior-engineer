@@ -37,6 +37,14 @@ AD_READ_ONLY_TOOLS = frozenset(
 AD_WRITE_TOOLS = frozenset(
     {
         "newton_ad_plan_change",
+        "newton_ad_plan_fix",
+        "newton_ad_list_recipes",
+        "newton_ad_plan_recipe",
+        # 1.6.2: newton_ad_apply_recipe
+        "newton_ad_apply_recipe",
+        # 1.6.2: newton_ad_recipe_status and newton_ad_abort_recipe
+        "newton_ad_recipe_status",
+        "newton_ad_abort_recipe",
         "newton_ad_apply_change",
         "newton_ad_change_status",
         "newton_ad_abort_change",

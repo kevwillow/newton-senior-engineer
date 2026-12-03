@@ -92,6 +92,11 @@ GUID_RESET_PASSWORD = "00299570-246d-11d0-a768-00aa006e0529"
 #: the script reads the same way.
 DOMAIN_HEAD_GUID = "af9619ff-8b86-d011-b42d-00c04fc964ff"
 
+#: The objectGUID of the delegated location.  The setup reads it and
+#: prints it in the inventory entry, so the fake holds it as the
+#: directory answers it.
+DELEGATED_GUID = "0a9619ff-8b86-d011-b42d-00c04fc964ff"
+
 #: The name of the right of a password reset.  The name of the object
 #: is its CN, and the display name of the object is another attribute:
 #: a lookup by the display name finds nothing at all, as
@@ -346,7 +351,11 @@ def fake_model(**overrides: Any) -> dict[str, Any]:
                 "fSMORoleOwner": ROLE_OWNER,
                 "objectGuid": DOMAIN_HEAD_GUID,
             },
-            {"dn": OU, "objectClass": ["organizationalUnit"]},
+            {
+                "dn": OU,
+                "objectClass": ["organizationalUnit"],
+                "objectGuid": DELEGATED_GUID,
+            },
             reset_password_right(),
         ],
         "schema": [dict(row) for row in SCHEMA],

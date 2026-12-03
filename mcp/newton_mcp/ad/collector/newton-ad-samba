@@ -1207,7 +1207,19 @@ def _read_preferences(
     return items, False
 
 
-def _gpttmpl_entries(text: str) -> list[tuple[str, str, str | None]]:
+# The sections and the keys of a template by their casefolded names.
+# The names of a template are not case-sensitive on Windows, so a name
+# is matched in any case and emitted in the spelling of these lists.
+GPTTMPL_SECTION_NAMES = {name.casefold(): name for name in GPTTMPL_SECTIONS}
+GPTTMPL_KEY_NAMES = {name.casefold(): name for name in GPTTMPL_KEYS}
+
+
+# A section header of a template once its INF comment is gone: one name
+# in brackets, and nothing after them.
+GPTTMPL_HEADER_RE = re.compile(r"\[([^\[\]]*)\]")
+
+
+def _gpttmpl_entries(text: str) -> tuple[list[tuple[str, str, str | None]], int]:
     """The keys of a template that the checks read, and their values.
 
     A key that is not in ``GPTTMPL_KEYS`` is dropped and never counted:
@@ -1221,30 +1233,49 @@ def _gpttmpl_entries(text: str) -> list[tuple[str, str, str | None]]:
     Values] section that names the settings of a Windows registry.  A
     Samba host has no registry, so the section is not read and the two
     sections that hold the policy of the domain are.
+
+    The names of a template are not case-sensitive on Windows: a section
+    and a key are matched in any case and emitted in the spelling of
+    ``GPTTMPL_SECTIONS`` and ``GPTTMPL_KEYS``.  Two lines that name one
+    key in different cases are one setting, so ``_read_gpttmpl`` refuses
+    them when their values differ.
+
+    A line that starts with "[" always ends the section before it, so a
+    key is never read under a section it does not belong to.  A header
+    may end in an INF comment (from the first ";").  A "[" line that is
+    not one name in brackets leaves no section in force, and the second
+    number of the answer counts it: the template is then not read in
+    full.
     """
     entries: list[tuple[str, str, str | None]] = []
+    refused = 0
     section = ""
     for line in text.splitlines():
         trimmed = line.strip()
         if not trimmed:
             continue
-        if trimmed.startswith("[") and trimmed.endswith("]"):
-            section = trimmed[1:-1].strip()
+        if trimmed.startswith("["):
+            header = GPTTMPL_HEADER_RE.fullmatch(trimmed.split(";", 1)[0].strip())
+            if header is None:
+                section = ""
+                refused += 1
+                continue
+            section = GPTTMPL_SECTION_NAMES.get(header.group(1).strip().casefold(), "")
             continue
-        if section not in GPTTMPL_SECTIONS:
+        if not section:
             continue
         position = trimmed.find("=")
         if position < 1:
             continue
-        key = trimmed[:position].strip()
+        key = GPTTMPL_KEY_NAMES.get(trimmed[:position].strip().casefold(), "")
         value = trimmed[position + 1 :].strip()
-        if not key or key not in GPTTMPL_KEYS:
+        if not key:
             continue
         if not GPTTMPL_VALUE_RE.match(value):
             entries.append((section, key, None))
             continue
         entries.append((section, key, value))
-    return entries
+    return entries, refused
 
 
 def _read_gpttmpl(
@@ -1271,7 +1302,9 @@ def _read_gpttmpl(
     seen: dict[tuple[str, str], list[str | None]] = {}
     order: list[tuple[str, str]] = []
     for text in texts:
-        for section, key, value in _gpttmpl_entries(text):
+        entries, refused = _gpttmpl_entries(text)
+        counters.parse_refused += refused
+        for section, key, value in entries:
             name = (section, key)
             if name not in seen:
                 seen[name] = []

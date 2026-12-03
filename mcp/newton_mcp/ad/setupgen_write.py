@@ -856,6 +856,8 @@ $ExtendedRightsDn = 'CN=Extended-Rights,CN=Configuration,' + $DomainDn
 $DelegatedOus = @(
 @@OUS@@
 )
+# The objectGUIDs of the delegated locations, read in the pre-checks.
+$DelegatedOuGuids = @()
 $AdDir = 'C:\\ProgramData\\Newton\\ad'
 $TxDir = 'C:\\ProgramData\\Newton\\ad\\tx'
 $HelperPath = 'C:\\ProgramData\\Newton\\ad\\write.ps1'
@@ -916,6 +918,19 @@ foreach ($ou in $DelegatedOus) {
     if (-not $found) {
         throw ('the delegated location does not exist: ' + $ou)
     }
+}
+
+# The objectGUID of every delegated location.  The inventory entry
+# carries them: only an ``ou`` param of an AD recipe is checked against
+# them.  The value is carried in the form the loader takes, lower case
+# hex, whatever the case of the answer of the directory.
+foreach ($ou in $DelegatedOus) {
+    $found = Get-ADObject -Identity $ou -Properties objectGuid
+    $guid = ([string]$found.objectGuid).ToLowerInvariant()
+    if ($guid -notmatch '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') {
+        throw 'the objectGUID of a delegated location is not a guid'
+    }
+    $DelegatedOuGuids += $guid
 }
 
 # The PDC of the domain is the controller whose rootDSE names the NTDS
@@ -2045,6 +2060,9 @@ Write-Host ('[devices.' + $Device + ']')
 Write-Host 'platform = "ad-windows-write"'
 Write-Host ('ad_domain = "' + $DomainDevice + '"')
 Write-Host ('ad_domain_guid = "' + $DomainHeadGuid + '"')
+$delegatedOuText = ''
+if ($DelegatedOuGuids) { $delegatedOuText = '"' + ($DelegatedOuGuids -join '", "') + '"' }
+Write-Host ('delegated_ous = [' + $delegatedOuText + ']')
 Write-Host ('host = "' + $WriteHost + '"')
 Write-Host ('user = "newton-ops@' + $Domain + '"')
 Write-Host 'key_file = "<the private key of the write key, on the Newton host>"'
@@ -2780,6 +2798,26 @@ for ou in "${DELEGATED_OUS[@]}"; do
     fi
 done
 
+# The objectGUID of every delegated location, read with the same base
+# search the head of the domain is read with.  The inventory entry
+# carries them: only an ``ou`` param of an AD recipe is checked against
+# them.  The value is carried in the form the loader takes, lower case
+# hex, whatever the case of the answer of the directory.
+DELEGATED_OU_GUIDS=()
+DELEGATED_OU_GUIDS_TEXT=""
+for ou in "${DELEGATED_OUS[@]}"; do
+    guid="$(ldbsearch -H "${SAMBA_LDB}" -b "${ou}" --scope=base '(objectClass=*)' objectGUID 2>/dev/null | ldif_value objectGUID | tr 'A-F' 'a-f' || true)"
+    if ! printf '%s' "${guid}" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'; then
+        echo "the objectGUID of a delegated location is not a guid" >&2
+        exit 1
+    fi
+    DELEGATED_OU_GUIDS+=("${guid}")
+    if [ -n "${DELEGATED_OU_GUIDS_TEXT}" ]; then
+        DELEGATED_OU_GUIDS_TEXT="${DELEGATED_OU_GUIDS_TEXT}, "
+    fi
+    DELEGATED_OU_GUIDS_TEXT="${DELEGATED_OU_GUIDS_TEXT}\\"${guid}\\""
+done
+
 # The rootDSE is read with an empty base: the filter is the search
 # filter, and the base of the rootDSE is the empty string.
 DS_SERVICE_NAME="$(ldbsearch -H "${SAMBA_LDB}" -b '' --scope=base '(objectClass=*)' dsServiceName 2>/dev/null | ldif_value dsServiceName || true)"
@@ -3103,6 +3141,7 @@ cat <<EOF
 platform = "ad-samba-write"
 ad_domain = "${DOMAIN_DEVICE}"
 ad_domain_guid = "${DOMAIN_GUID}"
+delegated_ous = [${DELEGATED_OU_GUIDS_TEXT}]
 host = "${WRITE_HOST}"
 user = "${LOGIN_NAME}"
 key_file = "<the private key of the write key, on the Newton host>"

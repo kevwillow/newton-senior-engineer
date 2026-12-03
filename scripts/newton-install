@@ -924,6 +924,8 @@ DEVICE_SOURCE_FILES=(
 	"profiles/openwrt/recipes/guest-network.toml|profiles/openwrt/recipes/guest-network.toml|0644"
 	"profiles/openwrt/recipes/port-forward.toml|profiles/openwrt/recipes/port-forward.toml|0644"
 	"profiles/openwrt/recipes/wireguard.toml|profiles/openwrt/recipes/wireguard.toml|0644"
+	"profiles/ad/fixes.toml|profiles/ad/fixes.toml|0644"
+	"profiles/ad/recipes/ad-offboard-user.toml|profiles/ad/recipes/ad-offboard-user.toml|0644"
 )
 
 # install the router sources from the verified snapshot into
@@ -992,7 +994,8 @@ required_snapshot_paths() {
 		profiles/openwrt/recipes/bufferbloat.toml profiles/openwrt/recipes/dhcp-reservation.toml \
 		profiles/openwrt/recipes/dns-host.toml profiles/openwrt/recipes/dns-upstream.toml \
 		profiles/openwrt/recipes/guest-network.toml profiles/openwrt/recipes/port-forward.toml \
-		profiles/openwrt/recipes/wireguard.toml
+		profiles/openwrt/recipes/wireguard.toml profiles/ad/fixes.toml \
+		profiles/ad/recipes/ad-offboard-user.toml
 }
 
 # Refuse a dirty environment. The bootstrap re-execs this

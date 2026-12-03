@@ -16,6 +16,7 @@ result, a receipt or a log.
 
 from __future__ import annotations
 
+import re
 import secrets
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping, Sequence
@@ -321,25 +322,73 @@ def _read(sender: Send, device: Any, read_request: dict[str, Any]) -> dict[str, 
     )
 
 
-def plan_change(
+#: The id of a recipe: 32 lowercase hexadecimal characters, like a plan id.
+RECIPE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _recipe_id_of(recipe_id: str) -> str:
+    """The id of the recipe a plan is a step of.
+
+    The id is a file name in the state directory, so it is checked
+    against the shape of a plan id before it is carried in a record.
+    """
+    if not isinstance(recipe_id, str) or RECIPE_ID_RE.fullmatch(recipe_id) is None:
+        raise WriteError("the recipe id must be 32 lowercase hexadecimal characters")
+    return recipe_id
+
+
+def _fix_of(fix: Mapping[str, Any]) -> dict[str, str]:
+    """The fix of a plan: the check it fixes and the title of that check.
+
+    The title is the title of the catalogue of the audit, so it is
+    Newton's own text and never a text of the directory.  The record
+    carries the two of them and nothing else.
+    """
+    check_id = fix.get("check_id")
+    title = fix.get("title")
+    if not isinstance(check_id, str) or not check_id:
+        raise WriteError("the fix of the plan needs the check it fixes")
+    if not isinstance(title, str) or not title:
+        raise WriteError("the fix of the plan needs the title of the check")
+    if any(not character.isprintable() for character in check_id + title):
+        raise WriteError("the fix of the plan holds text that is not printable")
+    return {"check_id": check_id, "title": title}
+
+
+def build_plan(
     domain: str,
     verb: str,
     target_names: Any,
     value: Any = None,
     *,
+    window: int | None = None,
+    recipe_id: str | None = None,
+    fix: Mapping[str, Any] | None = None,
     send: Send | None = None,
     devices: Mapping[str, Any] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Build the plan of one change in one domain.
+    """Build the plan of one change in one domain, without writing it.
 
     The domain is the name of the device that stands for it.  The verb is
     one of the verbs of the contract, the names are the sams of the
     target and the value is the int or the guid the verb needs.
 
-    The plan is written under ``<state_dir>/ad-plans/`` with mode 0600
-    and a fresh transaction id.  The result never holds the password of a
-    user-create.
+    The ``window`` is the undo window of the plan in seconds.  It is the
+    window of the verb when it is None, and it is the window the caller
+    names otherwise: every step of a recipe is signed with the same
+    window, and it is checked with the rules of the verb like any other.
+
+    The ``fix`` is the finding the change fixes: the check id and the
+    title of that check.  It is carried in the record, so the approval
+    screen names the finding the owner approves.
+
+    The ``recipe_id`` is the id of the recipe the plan is a step of.  It
+    is carried in the record and it is NOT part of the digest: the
+    digest of a step is the digest of the change itself, so the helper
+    checks the same bytes whatever the recipe the step came from.
+
+    Nothing is written here: the caller decides where the plan goes.
     """
     if not isinstance(domain, str) or not domain:
         raise WriteError("the domain is not a name")
@@ -427,7 +476,7 @@ def plan_change(
         "target": target,
         "before": before,
         "after": after,
-        "window": _window(verb),
+        "window": _window(verb) if window is None else window,
     }
     try:
         request.check_verb_rules(planned)
@@ -456,20 +505,63 @@ def plan_change(
     }
     if verb == "user-create":
         plan["secret"] = _password()
+    if fix is not None:
+        plan["fix"] = _fix_of(fix)
+    if recipe_id is not None:
+        plan["recipe_id"] = _recipe_id_of(recipe_id)
     plan["digest"] = request.digest(plan)
-    store.write_json(store.plan_path(plan_id), plan)
+    return plan
 
+
+def plan_change(
+    domain: str,
+    verb: str,
+    target_names: Any,
+    value: Any = None,
+    *,
+    fix: Mapping[str, Any] | None = None,
+    send: Send | None = None,
+    devices: Mapping[str, Any] | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Build the plan of one change in one domain.
+
+    The domain is the name of the device that stands for it.  The verb is
+    one of the verbs of the contract, the names are the sams of the
+    target and the value is the int or the guid the verb needs.
+
+    The ``fix`` is the finding the change fixes: the check id and the
+    title of that check.  It is carried in the record, so the approval
+    screen names the finding the owner approves.
+
+    The plan is written under ``<state_dir>/ad-plans/`` with mode 0600
+    and a fresh transaction id.  The result never holds the password of a
+    user-create.
+    """
+    inventory_devices = load_devices(devices)
+    plan = build_plan(
+        domain,
+        verb,
+        target_names,
+        value,
+        fix=fix,
+        send=send,
+        devices=inventory_devices,
+        now=now,
+    )
+    store.write_json(store.plan_path(plan["plan_id"]), plan)
+    dcs = inventory.domain_dcs(inventory_devices, domain)
     return {
         "result": "ok",
-        "plan_id": plan_id,
-        "txid": txid,
+        "plan_id": plan["plan_id"],
+        "txid": plan["txid"],
         "device": domain,
         "verb": verb,
-        "risk": risk,
+        "risk": plan["risk"],
         "window": plan["window"],
-        "target": dict(target),
-        "before": dict(before),
-        "after": dict(after),
+        "target": dict(plan["target"]),
+        "before": dict(plan["before"]),
+        "after": dict(plan["after"]),
         "dcs": sorted(device.name for device in dcs),
         "warning": UNLISTED_DC_WARNING,
     }

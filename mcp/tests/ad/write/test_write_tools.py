@@ -109,6 +109,119 @@ def test_the_listing_shows_that_a_write_entry_writes(
     assert entry["platform"] == "ad-windows-write"
 
 
+# ---- the delegated OUs of the entry (1.6.2) --------------------------------
+
+
+def _inventory_with_delegated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    """An inventory with one write entry that carries the given line."""
+    known_hosts = tmp_path / "known_hosts"
+    known_hosts.write_text("192.0.2.10 ssh-ed25519 synthetic\n", encoding="utf-8")
+    key = tmp_path / "id_ed25519"
+    key.write_text("synthetic\n", encoding="utf-8")
+    key.chmod(0o600)
+    path = tmp_path / "devices.toml"
+    path.write_text(
+        "[devices.win-dc1]\n"
+        'platform = "ad-samba-write"\n'
+        'host = "192.0.2.10"\n'
+        'user = "newton-ops@win.newton.test"\n'
+        f'known_hosts = "{known_hosts}"\n'
+        f'key_file = "{key}"\n'
+        'ad_domain = "win-dc1"\n'
+        f'ad_domain_guid = "{DOMAIN_GUID}"\n'
+        f"{line}\n"
+        'domain = "win.newton.test"\n'
+    )
+    path.chmod(0o644)
+    monkeypatch.setenv("NEWTON_INVENTORY", str(path))
+    monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path / "state"))
+
+
+def test_a_write_entry_carries_its_delegated_ous(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The guids of the delegated OUs are stored lower case."""
+    _inventory_with_delegated(
+        tmp_path,
+        monkeypatch,
+        'delegated_ous = ["AF9619FF-8B86-D011-B42D-00C04FC964FF"]',
+    )
+
+    device = server.load_inventory()[DOMAIN]
+
+    assert device.delegated_ous == ("af9619ff-8b86-d011-b42d-00c04fc964ff",)
+
+
+def test_a_write_entry_without_delegated_ous_has_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The delegated OUs are optional: an entry without them has none."""
+    _inventory(tmp_path, monkeypatch)
+
+    device = server.load_inventory()[DOMAIN]
+
+    assert device.delegated_ous == ()
+
+
+def test_a_delegated_ous_that_is_not_a_list_of_guids_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delegated OU that is not a guid is refused."""
+    _inventory_with_delegated(
+        tmp_path, monkeypatch, 'delegated_ous = ["not-a-guid"]'
+    )
+
+    with pytest.raises(server.NewtonError) as caught:
+        server.load_inventory()
+
+    assert "delegated_ous must be a list of guids" in str(caught.value)
+
+
+def test_a_delegated_ous_that_is_not_a_list_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delegated OUs that is not a list is refused."""
+    _inventory_with_delegated(
+        tmp_path,
+        monkeypatch,
+        'delegated_ous = "af9619ff-8b86-d011-b42d-00c04fc964ff"',
+    )
+
+    with pytest.raises(server.NewtonError) as caught:
+        server.load_inventory()
+
+    assert "delegated_ous must be a list of guids" in str(caught.value)
+
+
+def test_more_than_thirty_two_delegated_ous_are_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write entry delegates at most thirty-two OUs."""
+    guids = ", ".join(
+        f'"{index:08x}-8b86-d011-b42d-00c04fc964ff"' for index in range(33)
+    )
+    _inventory_with_delegated(tmp_path, monkeypatch, f"delegated_ous = [{guids}]")
+
+    with pytest.raises(server.NewtonError) as caught:
+        server.load_inventory()
+
+    assert "delegated_ous must be a list of guids" in str(caught.value)
+
+
+def test_an_empty_delegated_ous_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write entry that delegates no OU at all has no line."""
+    _inventory_with_delegated(tmp_path, monkeypatch, "delegated_ous = []")
+
+    with pytest.raises(server.NewtonError) as caught:
+        server.load_inventory()
+
+    assert "delegated_ous must be a list of guids" in str(caught.value)
+
+
 def test_a_read_entry_may_not_name_a_domain(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

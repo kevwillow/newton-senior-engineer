@@ -48,6 +48,24 @@ TOOL_ARGUMENTS: dict[str, dict[str, Any]] = {
     "newton_ad_audit": {"device": "dc1"},
     "newton_ad_list_checks": {},
     "newton_ad_plan_change": {"device": "corp", "verb": "maq", "value": 0},
+    "newton_ad_plan_fix": {
+        "device": "corp",
+        "audit_device": "dc1",
+        "check_id": "AD-A-08",
+        "object_sid": "S-1-5-21-1-2-3-1005",
+    },
+    # 1.6.2: newton_ad_list_recipes and newton_ad_plan_recipe
+    "newton_ad_list_recipes": {"device": "corp"},
+    "newton_ad_plan_recipe": {
+        "device": "corp",
+        "recipe": "ad-offboard-user",
+        "values": {"user": "jsmith"},
+    },
+    # 1.6.2: newton_ad_apply_recipe
+    "newton_ad_apply_recipe": {"device": "corp", "recipe_id": PLAN_ID},
+    # 1.6.2: newton_ad_recipe_status and newton_ad_abort_recipe
+    "newton_ad_recipe_status": {"device": "corp", "recipe_id": PLAN_ID},
+    "newton_ad_abort_recipe": {"device": "corp", "recipe_id": PLAN_ID},
     "newton_ad_apply_change": {"device": "corp", "plan_id": PLAN_ID},
     "newton_ad_change_status": {"device": "corp", "plan_id": PLAN_ID},
     "newton_ad_abort_change": {"device": "corp", "plan_id": PLAN_ID},
@@ -65,6 +83,12 @@ def _registered_tools() -> dict[str, Any]:
 
 
 def test_the_argument_table_names_every_tool():
+    """1.6.2 adds the AD recipe tools newton_ad_list_recipes and newton_ad_plan_recipe, so the pinned set moved.
+
+    1.6.2 adds newton_ad_apply_recipe, so the pinned set moved.
+
+    1.6.2 adds newton_ad_recipe_status and newton_ad_abort_recipe, so the pinned set moved.
+    """
     assert set(TOOL_ARGUMENTS) == server.TOOL_NAMES == set(_registered_tools())
 
 
@@ -78,7 +102,13 @@ def test_every_registered_tool_runs_off_the_event_loop():
 @pytest.mark.parametrize("tool", sorted(TOOL_ARGUMENTS))
 def test_each_tool_leaves_the_event_loop_free(configured_newton, monkeypatch, tool):
     """While the tool's body waits, the event loop still runs: the body waits
-    for a coroutine on the loop, which can run only when the body is off it."""
+    for a coroutine on the loop, which can run only when the body is off it.
+
+    1.6.2 adds the AD recipe tools newton_ad_list_recipes and newton_ad_plan_recipe, so the pinned set moved.
+    1.6.2 adds newton_ad_apply_recipe, so the pinned set moved.
+
+    1.6.2 adds newton_ad_recipe_status and newton_ad_abort_recipe, so the pinned set moved.
+    """
     from mcp.shared.memory import create_connected_server_and_client_session
 
     loop_ran = threading.Event()
@@ -341,9 +371,33 @@ def test_the_tool_descriptions_fit_their_budget():
     The two recipe tools (1.6.1) carry the short pointer: they moved the
     ceiling to 32800.  They now say what their steps are (the listing shows
     each step's lines, and the plan needs one explanation entry per change
-    line), so the ceiling moved to 33000."""
+    line), so the ceiling moved to 33000.  The fix tool of the AD audit
+    (1.6.2) carries the short pointer too: the descriptions came to 33945
+    characters, so the ceiling moved to 34000.  The two AD recipe tools
+    (1.6.2) carry the short pointer too: the descriptions came to 35037
+    characters, so the ceiling moved to 36000.  The status and the abort of
+    an AD recipe (1.6.2) carry the short pointer too: the descriptions came
+    to 36514 characters, so the ceiling moved to 37000.
+
+    1.6.2 adds the AD recipe tools newton_ad_list_recipes and newton_ad_plan_recipe, so the pinned count moved.
+    1.6.2 adds newton_ad_recipe_status and newton_ad_abort_recipe, so the pinned count moved.
+    """
     total = sum(len(tool.description or "") for tool in _registered_tools().values())
-    assert total < 33_000, total
+    # 1.6.2: newton_ad_list_recipes and newton_ad_plan_recipe
+    # 1.6.2: newton_ad_recipe_status and newton_ad_abort_recipe
+    assert total < 37_000, total
+
+
+def test_the_plan_recipe_description_fits_its_budget():
+    """The description of the AD recipe plan tool stays under 700
+    characters.
+
+    The tool list is read by the model, and a description that grows
+    with every change of a release is a description nobody reads: the
+    plan of a recipe says what it does, in a paragraph.
+    """
+    description = _registered_tools()["newton_ad_plan_recipe"].description or ""
+    assert len(description) < 700, len(description)
 
 
 # ---- the AD audit collects the whole directory every call --------

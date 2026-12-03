@@ -281,11 +281,21 @@ def string_leaves(value: Any) -> list[str]:
 
 
 def test_mv1_6_01_tool_names_schemas_and_live_tool_list() -> None:
-    """the server exposes sixteen tools and fixed schemas."""
+    """the server exposes sixteen tools and fixed schemas.
+
+    1.6.2 adds the AD recipe tools newton_ad_list_recipes and newton_ad_plan_recipe, so the pinned count moved.
+    1.6.2 adds newton_ad_apply_recipe, so the pinned count moved.
+    1.6.2 adds newton_ad_recipe_status and newton_ad_abort_recipe, so the pinned count moved.
+    """
     import asyncio
     from mcp.shared.memory import create_connected_server_and_client_session
 
-    assert len(server.TOOL_NAMES) == 30
+    # The two AD recipe tools (1.6.2) joined the server, so the count
+    # of the tools moved from 31 to 33.
+    # 1.6.2: newton_ad_list_recipes and newton_ad_plan_recipe
+    # 1.6.2: newton_ad_apply_recipe
+    # 1.6.2: newton_ad_recipe_status and newton_ad_abort_recipe
+    assert len(server.TOOL_NAMES) == 36
     assert {"newton_get_state", "newton_list_getters"} <= server.TOOL_NAMES
 
     async def listed():

@@ -258,6 +258,31 @@ DEVICE_ERROR_TEXTS = (
     "expected",
 )
 
+
+def _refusal_pattern(text: str) -> str:
+    """The pattern of one refusal text at the start of a line.
+
+    The text is a word of the refusal and not the start of a value, so a
+    text that ends in a word character has to be followed by a character
+    that is not one: "expected" is a refusal, "expected_value" is not.
+    """
+    pattern = re.escape(text)
+    if text[-1].isalnum() or text[-1] == "_":
+        pattern += r"(?![0-9A-Za-z_])"
+    return pattern
+
+
+# The refusal of the device is a line of its own: the device prints the
+# text at the start of a line, after the spaces it prints in front of
+# it.  The check is on the line and never on the whole output, so a
+# value that holds one of the texts (a comment with "expected" in it) is
+# data and never a refusal.  The way the lock of a VyOS database is
+# anchored to the line of the refusal (``vendor_change._is_locked``).
+_DEVICE_ERROR_RE = re.compile(
+    r"^(?:" + "|".join(_refusal_pattern(text) for text in DEVICE_ERROR_TEXTS) + r")",
+    re.IGNORECASE,
+)
+
 # The text the device prints when the load of the backup was accepted.
 LOAD_ACCEPTED_TEXT = "System configuration restored, rebooting now"
 
@@ -954,13 +979,21 @@ def parse_ping_received(text: str) -> int:
 
 
 def _is_failure(output: Any) -> bool:
-    """True when a session says the device refused the command."""
+    """True when a session says the device refused the command.
+
+    The exit status is a refusal on its own, whatever the output says.
+    The words of a refusal are matched at the start of a line, so a
+    value that holds one of them (a comment with "expected" in it) is
+    data and never a refusal.
+    """
     if output.status != "ok":
         return True
     if output.exit_code not in (0, None):
         return True
-    text = f"{output.stdout}\n{output.stderr}".lower()
-    return any(marker in text for marker in DEVICE_ERROR_TEXTS)
+    text = f"{output.stdout}\n{output.stderr}"
+    return any(
+        _DEVICE_ERROR_RE.match(line.strip()) for line in text.splitlines()
+    )
 
 
 def _load_accepted(output: Any) -> bool:

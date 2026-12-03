@@ -163,9 +163,16 @@ def _relocate(value: str, home: Path) -> str:
 
 
 def _script_entry(script: str, guid: str) -> str:
-    """The inventory entry a printed Samba script prints, with its variables set."""
+    """The inventory entry a printed Samba script prints, with its variables set.
+
+    1.6.2: the AD write setup prints the delegated_ous line of the inventory entry, so the pinned output moved.
+    """
     values = dict(re.findall(r"^([A-Z_]+)='([^']*)'$", script, re.MULTILINE))
     values["DOMAIN_GUID"] = guid
+    # The guids of the delegated locations are read on the controller, so
+    # the script builds them there: the entry carries one here, the way
+    # the setup prints it.
+    values["DELEGATED_OU_GUIDS_TEXT"] = f'"{guid}"'
     match = re.search(r"^cat <<EOF\n\n(\[devices\..*?)\n\nThe installed", script, re.MULTILINE | re.DOTALL)
     assert match, "the printed script prints no inventory entry"
     return re.sub(r"\$\{([A-Z_]+)\}", lambda m: values[m.group(1)], match.group(1))

@@ -365,11 +365,16 @@ def test_the_deferred_list_is_the_one_of_the_spec() -> None:
 
 
 def test_the_audit_uses_the_query_set_of_the_package() -> None:
-    """The document is validated against the shipped query set."""
+    """The document is validated against the shipped query set.
+
+    The ``repsFrom`` addition moves this pin, so a collector
+    that was installed before that change answers "collector out of
+    date: rerun the setup" until the setup runs again.
+    """
     assert queryset.load().sha256 == AUDIT_FIXTURE_HASH
 
 
-AUDIT_FIXTURE_HASH = "af3c0a66887bf9faa073710cd7ec6f669e702cb705edacf5cf3199faf28e39c0"
+AUDIT_FIXTURE_HASH = "7f23945bb1e5ba5fe287c1998e42937178c9d5bb3d3edc334987157a3065f158"
 
 
 def test_the_readme_counts_the_checks_and_every_one_runs_on_both_kinds_of_domain() -> None:

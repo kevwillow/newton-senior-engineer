@@ -16,6 +16,7 @@ import re
 import shlex
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -51,12 +52,18 @@ from . import undo_plan as _undo_plan
 from . import wifiscan as _wifiscan
 from . import vendor_flow
 from .ad import render as _ad_audit_render
+from .ad import fixes as _ad_fixes
+from .ad import recipes as _ad_recipes
 from .ad import tools as _ad_tools
+from .ad.fixes import FixesError as _AdFixError
 from .ad.setupgen import DOMAIN_RE as AD_DNS_DOMAIN_RE
 from .ad.write import apply as _ad_apply
 from .ad.write import plan as _ad_write
+from .ad.write import recipe as _ad_recipe
+from .ad.write import recipe_apply as _ad_recipe_apply
 from .ad.write import render as _ad_render
 from .ad.write.errors import WriteError as _AdWriteError
+from .adapters import base as _base
 from .adapters import registry
 from .adapters import getters as _getters
 from .adapters import platform_redact as _platform_redact
@@ -102,6 +109,14 @@ TOOL_NAMES = {
     "newton_ad_audit",
     "newton_ad_list_checks",
     "newton_ad_plan_change",
+    "newton_ad_plan_fix",
+    "newton_ad_list_recipes",
+    "newton_ad_plan_recipe",
+    # 1.6.2: newton_ad_apply_recipe
+    "newton_ad_apply_recipe",
+    # 1.6.2: newton_ad_recipe_status and newton_ad_abort_recipe
+    "newton_ad_recipe_status",
+    "newton_ad_abort_recipe",
     "newton_ad_apply_change",
     "newton_ad_change_status",
     "newton_ad_abort_change",
@@ -302,6 +317,10 @@ class Device:
     ad_domain: str | None = None
     ad_domain_guid: str | None = None
     ad_dns_domain: str | None = None
+    # The objectGUIDs of the OUs this write entry delegated (1.6.2).  Only
+    # an ``ou`` param of an AD recipe is checked against them, and the
+    # setup prints them in the inventory entry of the controller.
+    delegated_ous: tuple[str, ...] = ()
     # (ADR-021 point 1) the access mode of an OpenWrt device.
     # "installed" is today's mode (Newton's program on the router) and
     # the default, so an inventory without the field keeps working
@@ -700,6 +719,30 @@ def load_inventory(path: Path | None = None) -> dict[str, Device]:
                     "AD domain"
                 )
             ad_dns_domain = raw_dns
+        # (1.6.2) the delegated OUs of a write entry.  The setup prints
+        # the objectGUID of every delegated location in the entry, and
+        # only an ``ou`` param of a recipe is checked against them.
+        delegated_ous: tuple[str, ...] = ()
+        if platform in registry.AD_WRITE_PLATFORMS:
+            raw_ous = raw.get("delegated_ous")
+            if raw_ous is not None:
+                if (
+                    not isinstance(raw_ous, list)
+                    or not 1 <= len(raw_ous) <= 32
+                    or not all(
+                        isinstance(guid, str)
+                        and AD_GUID_RE.fullmatch(guid.lower()) is not None
+                        for guid in raw_ous
+                    )
+                ):
+                    raise NewtonError(
+                        f"device {name}: delegated_ous must be a list of guids"
+                    )
+                delegated_ous = tuple(guid.lower() for guid in raw_ous)
+        elif "delegated_ous" in raw:
+            raise NewtonError(
+                f"device {name}: delegated_ous is only for AD write devices"
+            )
         elif "ad_domain" in raw or "ad_domain_guid" in raw:
             raise NewtonError(
                 f"device {name}: ad_domain is only for AD write devices"
@@ -775,6 +818,7 @@ def load_inventory(path: Path | None = None) -> dict[str, Device]:
             vendor_write=vendor_write, lab=lab,
             ad_domain=ad_domain, ad_domain_guid=ad_domain_guid,
             ad_dns_domain=ad_dns_domain,
+            delegated_ous=delegated_ous,
             access=access, rpcd_password_file=rpcd_password_file,
             https_spki=https_spki, https_host=https_host,
             https_port=https_port,
@@ -1569,6 +1613,86 @@ class NewtonService:
         except _AdWriteError as exc:
             raise NewtonError(str(exc)) from None
         return _ad_render.plan(planned)
+
+    def ad_plan_fix(
+        self,
+        device: str,
+        audit_device: str,
+        check_id: str,
+        object_sid: str,
+    ) -> dict[str, Any]:
+        """Plan the fix of one finding of the AD audit (1.6.2)."""
+        write_device = self.device_for("newton_ad_plan_fix", device)
+        audit = self.device_for("newton_ad_audit", audit_device)
+        try:
+            return _ad_fixes.plan_fix(
+                write_device,
+                audit,
+                check_id,
+                object_sid,
+                devices=self.devices,
+            )
+        except _AdFixError as exc:
+            raise NewtonError(str(exc)) from None
+
+    def ad_plan_recipe(
+        self,
+        device: str,
+        recipe: str,
+        values: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Plan every step of one AD recipe and write one record (1.6.2)."""
+        self.device_for("newton_ad_plan_recipe", device)
+        try:
+            return _ad_recipe.plan_recipe(
+                device,
+                recipe,
+                values,
+                devices=self.devices,
+            )
+        except _AdWriteError as exc:
+            raise NewtonError(str(exc)) from None
+
+    def ad_list_recipes(self, device: str) -> dict[str, Any]:
+        """The AD recipes that ship with Newton (1.6.2)."""
+        self.device_for("newton_ad_list_recipes", device)
+        return {"result": "ok", "recipes": _ad_recipes.listing()}
+
+    def ad_apply_recipe(self, device: str, recipe_id: str) -> dict[str, Any]:
+        """Apply every step of one approved AD recipe, in order (1.6.2)."""
+        self.device_for("newton_ad_apply_recipe", device)
+        try:
+            return _ad_recipe_apply.apply_recipe(
+                device,
+                recipe_id,
+                devices=self.devices,
+            )
+        except _AdWriteError as exc:
+            raise NewtonError(str(exc)) from None
+
+    def ad_recipe_status(self, device: str, recipe_id: str) -> dict[str, Any]:
+        """Read where one AD recipe stands and what its steps read (1.6.2)."""
+        self.device_for("newton_ad_recipe_status", device)
+        try:
+            return _ad_recipe_apply.recipe_status(
+                device,
+                recipe_id,
+                devices=self.devices,
+            )
+        except _AdWriteError as exc:
+            raise NewtonError(str(exc)) from None
+
+    def ad_abort_recipe(self, device: str, recipe_id: str) -> dict[str, Any]:
+        """Put the armed steps of one AD recipe back, in reverse (1.6.2)."""
+        self.device_for("newton_ad_abort_recipe", device)
+        try:
+            return _ad_recipe_apply.abort_recipe(
+                device,
+                recipe_id,
+                devices=self.devices,
+            )
+        except _AdWriteError as exc:
+            raise NewtonError(str(exc)) from None
 
     def ad_apply_change(self, device: str, plan_id: str) -> dict[str, Any]:
         """Apply one approved change and verify it on every DC with a write entry."""
@@ -3134,14 +3258,21 @@ class NewtonService:
             "recipe": recipe_id,
             "recipe_version": loaded["version"],
         }
-        if resolved["suggest_rule"]:
-            result["suggest_rule"] = resolved["suggest_rule"]
         if no_install:
             # the router was not read: the owner sees what was not checked
             result["preconditions_unchecked"] = [
                 *loaded["packages"],
                 *resolved["requires_set"],
             ]
+            # The rule the recipe suggests cannot be run here: newton-rules
+            # refuses a no-install device, so no rule command is handed out
+            # and the owner is told why, in the words the CLI itself uses.
+            result["network_rules_note"] = (
+                "network rules need the installed mode; "
+                "Newton cannot run client checks in the no-install mode"
+            )
+        elif resolved["suggest_rule"]:
+            result["suggest_rule"] = resolved["suggest_rule"]
         return result
 
     def _check_recipe_preconditions(
@@ -4748,6 +4879,11 @@ def call_tool(tool: str, device: str, fn: Any) -> dict[str, Any]:
 
     try:
         service = NewtonService()
+        if tool in _base.AD_WRITE_TOOLS:
+            # A run that a restart cut off is aborted before the first AD
+            # write of the process: the recovery runs once, and it never
+            # raises into the tool call.
+            _recover_ad_recipes()
         result = fn(service)
         word = str(result.get("result", "ok"))
         return audited(word, _unredactable() or _redact.redact_value(result))
@@ -5608,6 +5744,122 @@ def newton_ad_plan_change(
 
 
 @_off_loop_tool(description=_envelope_pointer_docstring(
+    "Plan the fix of one finding of the Active Directory audit. The device "
+    "is the write entry that stands for the domain; the audit_device is an "
+    "AD read entry (ad-windows or ad-samba) of the same inventory, and the "
+    "audit runs again for that one check, so the finding must be one the "
+    "directory holds now. `check_id` is the id of the check "
+    "(newton_ad_list_checks lists them) and `object_sid` is the sid of the "
+    "object the finding is about. A finding about no object with a sid (the "
+    "DNS checks find zones and service records) is asked for with an empty "
+    "`object_sid`: a fix that explains or that the owner runs is then "
+    "answered by the check id alone, and a fix Newton writes still needs "
+    "the sid. The fix is in one of three tiers: Newton "
+    "writes it, and the plan is approved out of band with "
+    "`sudo -u newton /usr/local/bin/newton-approve ad-change <plan_id>`; or "
+    "the owner runs the audit's reviewed command for that finding as their "
+    "own admin, which the answer carries and Newton never runs; or the "
+    "finding is a judgement call, and Newton explains it and writes nothing. "
+    "This tool never approves anything."
+))
+def newton_ad_plan_fix(
+    device: str,
+    audit_device: str,
+    check_id: str,
+    object_sid: str,
+) -> dict[str, Any]:
+    return call_tool(
+        "newton_ad_plan_fix",
+        device,
+        lambda s: s.ad_plan_fix(device, audit_device, check_id, object_sid),
+    )
+
+
+@_off_loop_tool(description=_envelope_pointer_docstring(
+    "List the Active Directory recipes that ship with Newton: the name, the "
+    "title, the summary, the version, the params each recipe takes and the "
+    "steps it runs. A file that does not load is listed with its error; no "
+    "device contact."
+))
+def newton_ad_list_recipes(device: str) -> dict[str, Any]:
+    return call_tool(
+        "newton_ad_list_recipes",
+        device,
+        lambda s: s.ad_list_recipes(device),
+    )
+
+
+@_off_loop_tool(description=_envelope_pointer_docstring(
+    "Plan every step of one Active Directory recipe against the domain now "
+    "and write one record of the whole recipe. The device is the write entry "
+    "that stands for the domain; `recipe` is the name of a recipe file "
+    "(newton_ad_list_recipes lists them) and `values` holds the values of "
+    "its params. Every step is planned now, in the order of the file, with "
+    "one window and one signature each. This tool approves nothing: the "
+    "owner approves every step on one screen with the command the result "
+    "names, and newton_ad_apply_recipe applies it."
+))
+def newton_ad_plan_recipe(
+    device: str,
+    recipe: str,
+    values: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    return call_tool(
+        "newton_ad_plan_recipe",
+        device,
+        lambda s: s.ad_plan_recipe(device, recipe, values),
+    )
+
+
+@_off_loop_tool(description=_envelope_pointer_docstring(
+    "Apply every step of one approved Active Directory recipe, in the order "
+    "of the record, and confirm them in the order they were applied. Each "
+    "step stays armed until every step verified on every DC of the domain. "
+    "A step that fails puts the armed steps back in reverse; a lost link "
+    "during the confirms can leave the recipe half applied, and the result "
+    "says so. The device is the write entry of the domain, and the recipe "
+    "must be approved already."
+))
+def newton_ad_apply_recipe(device: str, recipe_id: str) -> dict[str, Any]:
+    return call_tool(
+        "newton_ad_apply_recipe",
+        device,
+        lambda s: s.ad_apply_recipe(device, recipe_id),
+    )
+
+
+@_off_loop_tool(description=_envelope_pointer_docstring(
+    "Read where one Active Directory recipe stands: planned, approved, "
+    "running, finished or interrupted, with the state of every step as "
+    "the domain controller records it; a local receipt is shown beside it "
+    "and never decides a state. The device is the write entry of the domain "
+    "and the recipe id names the recipe."
+))
+def newton_ad_recipe_status(device: str, recipe_id: str) -> dict[str, Any]:
+    return call_tool(
+        "newton_ad_recipe_status",
+        device,
+        lambda s: s.ad_recipe_status(device, recipe_id),
+    )
+
+
+@_off_loop_tool(description=_envelope_pointer_docstring(
+    "Put the steps of one Active Directory recipe that are still armed back, "
+    "in reverse, and confirm nothing. Every step's state is read from the "
+    "domain controller. A recipe whose every step the domain controller "
+    "records as confirmed is refused: the answer names the reverse changes "
+    "that would undo it. The device is "
+    "the write entry of the domain and the recipe id names the recipe."
+))
+def newton_ad_abort_recipe(device: str, recipe_id: str) -> dict[str, Any]:
+    return call_tool(
+        "newton_ad_abort_recipe",
+        device,
+        lambda s: s.ad_abort_recipe(device, recipe_id),
+    )
+
+
+@_off_loop_tool(description=_envelope_pointer_docstring(
     "Apply one approved Active Directory change and verify it on every DC "
     "of its domain with a write entry in the inventory. A DC of "
     "the domain without a write entry is never read. The device is the "
@@ -5902,5 +6154,54 @@ def newton_guided_recommend(
     return _redact.redact_value(out)
 
 
+#: Whether the recovery of the interrupted recipes already ran in this
+#: process.  A run is never resumed: the recovery runs once, at the start
+#: of the server.
+_AD_RECOVERY_DONE = False
+
+#: The line of the server log that says the recovery of an interrupted
+#: recipe failed on this host.  It is a fixed text and never carries a
+#: value: the error of this host is not for the log of the owner.
+AD_RECOVERY_ERROR_LINE = (
+    "newton-mcp: the recovery of an interrupted AD recipe failed on this host"
+)
+
+
+def _log_ad_recovery_error() -> None:
+    """The fixed line of the server log for a failed recovery.
+
+    The line never carries a value: neither the error of this host nor
+    the id of the recipe.
+    """
+    try:
+        print(AD_RECOVERY_ERROR_LINE, file=sys.stderr)
+    except Exception:
+        pass
+
+
+def _recover_ad_recipes() -> None:
+    """Abort the recipes whose run was cut off, once per server process.
+
+    The recovery runs when the server starts and before the first Active
+    Directory write of the process.  It never raises into the tool call:
+    a failure is a fixed line in the server log.
+    """
+    global _AD_RECOVERY_DONE
+    if _AD_RECOVERY_DONE:
+        return
+    _AD_RECOVERY_DONE = True
+    try:
+        results = _ad_recipe_apply.recover_interrupted_recipes()
+    except Exception:
+        _log_ad_recovery_error()
+        return
+    for one in results:
+        if not isinstance(one, dict) or one.get("result") != "ok":
+            _log_ad_recovery_error()
+
+
 def main() -> None:
+    # A run that a restart cut off is aborted here, before the server
+    # answers anything: a run is never resumed.
+    _recover_ad_recipes()
     mcp.run(transport="stdio")

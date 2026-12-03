@@ -13,6 +13,92 @@ Two version numbers exist and are separate:
 
 ## [Unreleased]
 
+## [1.6.2] - 2026-12-03
+
+### Added
+- The fix of one finding of the Active Directory audit. `profiles/ad/fixes.toml` holds one row for each of the 52
+  checks of the catalogue: the tier of the finding (Newton writes it, the owner runs the audit's reviewed command, or
+  Newton explains the judgement call), the verb and the value of every row Newton writes, and a note in Newton's own
+  words for the owner. The new tool `newton_ad_plan_fix(device, audit_device, check_id, object_sid)` runs the audit
+  again for that one check, never a cached report, so the finding must be one the directory holds now, and plans the
+  fix through the write path with the finding in the record: the approval screen names the check the owner approves.
+- The Active Directory recipes: a common AD job asked for by name is planned from a recipe file that ships with
+  Newton, `profiles/ad/recipes/<id>.toml`, instead of a hand-written batch of changes. Two tools:
+  `newton_ad_list_recipes(device)` lists the AD recipes with their params and their steps, and
+  `newton_ad_plan_recipe(device, recipe, values)` plans every step of one recipe against the domain now and writes
+  one record of the whole recipe. The owner approves that record out of band with
+  `sudo -u newton /usr/local/bin/newton-approve ad-recipe <id>`: every step is shown on one screen with its risk
+  level, the owner types one line and gives the passphrase once, and one token per step is written. The first recipe
+  is `ad-offboard-user`: it disables the account, takes it out of the groups the owner names and moves it to a
+  delegated OU. A privileged account is refused, and a recipe runs on the Samba write entry until a Windows live run
+  passes.
+- The tool `newton_ad_apply_recipe(device, recipe_id)` applies an approved AD recipe step by step on the primary domain
+  controller (PDC) that the record pinned, in the order of the record. Each step stays armed until every step has
+  verified on every DC of the domain, then the steps are confirmed in the order they were applied. A step that fails,
+  or any doubt, puts the armed steps back in reverse. A run marks each step before it calls the DC, refuses a recipe
+  too long for its window, refuses a step that already has a receipt, counts a step undone only when the DC restored
+  it and confirmed only when the run confirmed it, and deletes the approval once its marker may be written. A lost
+  link during the confirms can leave a recipe half applied, and the result says so.
+- Two tools and a start-up step for a recipe that did not finish. `newton_ad_recipe_status(device, recipe_id)` says
+  where a recipe stands (planned, approved, running, finished or interrupted) and gives the state of every step as the
+  domain controller records it; the local receipt is shown beside it and never decides a state, and a step whose DC
+  could not be read says so. `newton_ad_abort_recipe(device, recipe_id)` puts the armed steps back in reverse and
+  confirms nothing; it is refused when the DC records every step as confirmed (the answer then names the reverse
+  changes) and when the record fails the run's own checks. At start the server aborts every recipe a restart cut off
+  whose record passes those checks, and names the others and leaves them alone. Abort and recovery take the run's
+  locks, check the record against the owner's approval while it is on disk, delete the approval, and name every step that
+  may stay written; the answer says that the DC starts the undo of a step still armed when its window ends, at most
+  30 minutes after it was sent. The server has thirty-six tools now.
+- Known limit: Newton's local records and receipts live in the server user's state folder. A process that can rewrite
+  them can make an abort report a step it never saw; the DC's own undo at each step's deadline is the backstop.
+- The audit reads each DC's inbound replication from `repsFrom`. The fix of the krbtgt finding (AD-A-27)
+  gives what the audited DC saw: whether its inbound replication shows failures, no failures, or could not be read (no failures seen does not prove
+  replication works), the ticket ages it read (the largest ticket age any GPO sets), and the earliest
+  next round of the reset stated only as a condition on that age ("if the age is X hours, not before Y"). A refused
+  preference file counts as incomplete coverage. Newton never says a round is safe.
+- The krbtgt answer names the reset script. On Windows it is
+  `Reset-KrbTgt-Password-For-RWDCs-And-RODCs.ps1` v4.1 of github.com/zjorz/Public-AD-Scripts, pinned by the commit
+  a8a4fe0eacf2c3e0ea8821a903368a3cdc4e497c and its sha256. On Samba it is three resets, because the Samba 4.22.11 KDC accepts tickets under the two
+  previous keys (measured on a lab DC). The owner runs it; Newton never runs it.
+- The fix of a finding with no object SID: `newton_ad_plan_fix` answers it by its check id, so every one of the 52
+  findings has a fix answer.
+- Smoke scripts for the lab: `lab/vm/install-smoke.sh` runs the root installer, its sudo rules, the doctor and the
+  update path on a throwaway Debian VM, and `lab/vm/samba-helper-smoke.sh` provisions a throwaway Samba DC and runs
+  the AD write helper with its real systemd undo and sweep timers.
+
+### Changed
+- A finding of the script tier answers with the audit's own reviewed fix: the one-line Windows and Samba commands
+  with the SID of the object filled in (the renderer proves them free of directory text), what the change does, how
+  to put it back, and the sentence that the owner runs the command as their own admin on a domain controller and
+  runs the audit again to see the finding gone. Newton never runs it. A finding whose fix holds no command keeps
+  that fix: the summary of the change, what it changes and how to put it back, and the sentence that there is no
+  command to run. The fix of AD-A-04 says what the directory does: the old primary group does not go away, and the
+  account stays privileged until that membership is removed, which the next audit names.
+- A recipe planned for a router that has no installed mode (no-install) says that network rules need the installed
+  mode, instead of suggesting one.
+- The AD recipe plan wraps the target and the before and after values it read from the DC as untrusted device data,
+  like every other AD plan.
+- A script-tier answer names only its own object and says who runs the change. The fix of AD-A-17 for an SPN account is
+  explained before any script route, and an answer needs the asked object to be the one the command names. A fix that
+  holds for one platform only says so. The fix of AD-A-04 tells the owner to check the old group.
+
+### Fixed
+- A RouterOS write session fails on an error line only, never on the word "expected" inside a value.
+- A recipe run that fails on this host before its first step raises a fixed text, never the raw error.
+
+### Tests and lab
+- The installed-layout test loads every data file the server reads beside its code, and checks that the installer
+  ships every runtime profile path.
+- A contract test runs one table of write requests through the fake AD helper and the real Samba helper and records
+  where they differ.
+- Planted defects for the approval, token and AD write guards (including the window check of an AD recipe record). The
+  planted-defect runner proves each defect's test passes before the mutant. A PowerShell-less host fails the Windows
+  helper tests loudly unless the skip is on purpose, and one scan keeps shell execution out of the server.
+- A live run on the Samba lab DC applied the offboard recipe (every step confirmed and read back), cut the link during
+  the first step (nothing reached the DC, and the status said not sent), killed the server mid-run (start-up recovery
+  put the two armed steps back) and aborted an approved recipe before it ran (the approval was deleted and a later
+  apply refused).
+
 ## [1.6.1] - 2026-11-27
 
 ### Added

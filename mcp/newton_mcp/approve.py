@@ -1478,6 +1478,15 @@ def _print_ad_plan(plan: dict[str, Any]) -> None:
     print(f"Plan: {_sanitize_terminal_value(plan.get('plan_id', ''))}")
     print(f"Domain: {_sanitize_terminal_value(device)}")
     print(f"Verb: {_sanitize_terminal_value(plan.get('verb', ''))}")
+    fix = plan.get("fix")
+    if isinstance(fix, dict):
+        check_id = fix.get("check_id")
+        title = fix.get("title")
+        if isinstance(check_id, str) and isinstance(title, str):
+            print(
+                f"Fix of {_sanitize_terminal_value(check_id)}: "
+                f"{_sanitize_terminal_value(title)}"
+            )
     target = plan.get("target")
     if isinstance(target, dict):
         print("Target:")
@@ -1543,6 +1552,83 @@ def _print_ad_password(plan: dict[str, Any], first: bool) -> None:
     print(f"  {_sanitize_terminal_value(secret)}")
 
 
+def _ask_ad_passphrase(device: str) -> tuple[str | None, str | None]:
+    """Ask the owner for the approval passphrase of one AD device.
+
+    The lockout, the fingerprint check and every refusal of the Active
+    Directory flow live here, so the approval of a change and the
+    approval of a recipe refuse exactly the same words.
+
+    Returns ``(k_hex, None)`` when the passphrase was right and
+    ``(None, the refusal)`` when it was not.  The passphrase is dropped
+    as soon as the key is derived from it, and the key is the caller's
+    to drop.
+    """
+    remaining = _lock_remaining(device)
+    if remaining > 0:
+        return None, _locked_text(remaining)
+    try:
+        passphrase = _getpass(
+            f"approval passphrase for {_sanitize_terminal_value(device)}: "
+        )
+    except (EOFError, KeyboardInterrupt, OSError):
+        return None, "approval passphrase could not be read; approval not created"
+    if not passphrase:
+        return None, "approval passphrase must not be empty; approval not created"
+    try:
+        passphrase_bytes = passphrase.encode("utf-8")
+        k_hex = derive_k(passphrase_bytes, device)
+        fingerprint = approval_fingerprint(k_hex)
+    except ValueError as exc:
+        del passphrase
+        return None, f"{exc}; approval not created"
+    del passphrase, passphrase_bytes
+    status = check_approval_fingerprint(
+        state_dir() / "approval-fp" / device, fingerprint
+    )
+    del fingerprint
+    if status == APPROVAL_FP_MISMATCH:
+        del k_hex
+        return None, _wrong_text(_record_failure(device))
+    if status == APPROVAL_FP_DAMAGED:
+        # never approves, and is not a wrong answer: no failure is counted
+        del k_hex
+        safe = _sanitize_terminal_value(device)
+        if os.environ.get("NEWTON_HOME"):
+            setup = f"sudo -u newton /usr/local/bin/newton-ad-setup approval-key {safe} again on the Newton host"
+        else:
+            setup = f"scripts/newton-ad-setup approval-key {safe} again from this source tree"
+        return None, (
+            f"the approval fingerprint file for {safe} is damaged; run "
+            f"{setup}; approval not created"
+        )
+    if status == APPROVAL_FP_MISSING:
+        del k_hex
+        safe = _sanitize_terminal_value(device)
+        if os.environ.get("NEWTON_HOME"):
+            # the installed launcher: the source-tree form would store the
+            # fingerprint in the caller's own state directory, never read here
+            return None, (
+                f"no approval fingerprint on record for {safe}; "
+                "run sudo -u newton /usr/local/bin/newton-ad-setup approval-key "
+                f"{safe} on the Newton host first; approval not created"
+            )
+        return None, (
+            f"no approval fingerprint on record for {safe}; run "
+            f"scripts/newton-ad-setup approval-key {safe} from this source tree first "
+            "(an installed Newton: sudo -u newton /usr/local/bin/newton-ad-setup "
+            f"approval-key {safe}, then sudo -u newton /usr/local/bin/newton-approve); "
+            "approval not created"
+        )
+    if status != APPROVAL_FP_MATCH:
+        # fail closed on any other answer
+        del k_hex
+        return None, "the approval fingerprint could not be checked; approval not created"
+    # the proof matched: a correct answer clears the wrong-answer count
+    _record_success(device)
+    return k_hex, None
+
+
 def approve_ad_change(
     plan_id: str,
     *,
@@ -1569,6 +1655,10 @@ def approve_ad_change(
         return False, "plan record not found or invalid"
     if not isinstance(plan, dict) or plan.get("plan_id") != plan_id:
         return False, "plan record not found or invalid"
+    if "recipe_id" in plan:
+        # A step of a recipe is approved with the recipe, on one screen,
+        # with one token per step: never one plan at a time.
+        return False, "this plan is a step of a recipe; use the recipe tools"
     device = plan.get("device")
     if not isinstance(device, str) or DEVICE_NAME_RE.fullmatch(device) is None:
         return False, "plan record not found or invalid"
@@ -1590,70 +1680,10 @@ def approve_ad_change(
     if refusal is not None:
         return False, f"{refusal}; approval not created"
 
-    remaining = _lock_remaining(device)
-    if remaining > 0:
-        return False, _locked_text(remaining)
+    k_hex, refusal = _ask_ad_passphrase(device)
+    if refusal is not None:
+        return False, refusal
 
-    try:
-        passphrase = _getpass(
-            f"approval passphrase for {_sanitize_terminal_value(device)}: "
-        )
-    except (EOFError, KeyboardInterrupt, OSError):
-        return False, "approval passphrase could not be read; approval not created"
-    if not passphrase:
-        return False, "approval passphrase must not be empty; approval not created"
-    try:
-        passphrase_bytes = passphrase.encode("utf-8")
-        k_hex = derive_k(passphrase_bytes, device)
-        fingerprint = approval_fingerprint(k_hex)
-    except ValueError as exc:
-        del passphrase
-        return False, f"{exc}; approval not created"
-    del passphrase, passphrase_bytes
-    status = check_approval_fingerprint(
-        state_dir() / "approval-fp" / device, fingerprint
-    )
-    del fingerprint
-    if status == APPROVAL_FP_MISMATCH:
-        del k_hex
-        return False, _wrong_text(_record_failure(device))
-    if status == APPROVAL_FP_DAMAGED:
-        # never approves, and is not a wrong answer: no failure is counted
-        del k_hex
-        safe = _sanitize_terminal_value(device)
-        if os.environ.get("NEWTON_HOME"):
-            setup = f"sudo -u newton /usr/local/bin/newton-ad-setup approval-key {safe} again on the Newton host"
-        else:
-            setup = f"scripts/newton-ad-setup approval-key {safe} again from this source tree"
-        return False, (
-            f"the approval fingerprint file for {safe} is damaged; run "
-            f"{setup}; approval not created"
-        )
-    if status == APPROVAL_FP_MISSING:
-        del k_hex
-        safe = _sanitize_terminal_value(device)
-        if os.environ.get("NEWTON_HOME"):
-            # the installed launcher: the source-tree form would store the
-            # fingerprint in the caller's own state directory, never read here
-            return False, (
-                f"no approval fingerprint on record for {safe}; "
-                "run sudo -u newton /usr/local/bin/newton-ad-setup approval-key "
-                f"{safe} on the Newton host first; approval not created"
-            )
-        return False, (
-            f"no approval fingerprint on record for {safe}; run "
-            f"scripts/newton-ad-setup approval-key {safe} from this source tree first "
-            "(an installed Newton: sudo -u newton /usr/local/bin/newton-ad-setup "
-            f"approval-key {safe}, then sudo -u newton /usr/local/bin/newton-approve); "
-            "approval not created"
-        )
-    if status != APPROVAL_FP_MATCH:
-        # fail closed on any other answer
-        del k_hex
-        return False, "the approval fingerprint could not be checked; approval not created"
-
-    # the proof matched: a correct answer clears the wrong-answer count
-    _record_success(device)
     created = datetime.now(timezone.utc) if now is None else now
     not_before = int(created.timestamp())
     not_after = not_before + 1800
@@ -1681,6 +1711,317 @@ def approve_ad_change(
         return False, f"could not write approval: {exc}"
     print(f"Approved plan {plan_id} for 30 minutes.")
     _print_ad_password(plan, first)
+    return True, ""
+
+
+#: The refusal of a recipe that was already applied, or whose apply is
+#: under way.
+RECIPE_APPLIED = (
+    "this recipe was already applied, or an apply of it is under way; "
+    "plan it again"
+)
+
+#: The refusal of a record that is not one Newton wrote.
+RECIPE_INVALID = "recipe record not found or invalid"
+
+#: The refusal of a record whose recipe file cannot be loaded.
+RECIPE_FILE_MISSING = (
+    "the recipe file of this record cannot be loaded; plan it again"
+)
+
+#: The refusal of a record whose recipe file changed since it was planned.
+RECIPE_FILE_CHANGED = (
+    "the recipe file changed since this record was planned; plan it again"
+)
+
+
+def _recipe_record(recipe_id: str) -> tuple[dict[str, Any] | None, str]:
+    """The record of one recipe, checked.
+
+    The record is Newton's own file, but the agent may write it, so
+    every field of it is checked before anything is shown or signed: the
+    id, the device, the number of steps and every step of it.  A step
+    that names another recipe, another device, another index or another
+    window is refused, and so is a step whose plan id or transaction id
+    is not its own.
+
+    Every step of a record is pinned to one domain controller: the
+    record names it, and a step of another controller is refused.
+    """
+    from .ad.write.recipe import RECIPE_WINDOW_S
+
+    path = state_dir() / "ad-recipes" / f"{recipe_id}.json"
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return None, RECIPE_INVALID
+    if not isinstance(record, dict) or record.get("recipe_id") != recipe_id:
+        return None, RECIPE_INVALID
+    device = record.get("device")
+    if not isinstance(device, str) or DEVICE_NAME_RE.fullmatch(device) is None:
+        return None, RECIPE_INVALID
+    pdc = record.get("pdc")
+    if not isinstance(pdc, str) or not pdc:
+        return None, RECIPE_INVALID
+    steps = record.get("steps")
+    if not isinstance(steps, list) or not 1 <= len(steps) <= 7:
+        return None, RECIPE_INVALID
+    plan_ids: set[str] = set()
+    txids: set[str] = set()
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict):
+            return None, RECIPE_INVALID
+        if step.get("recipe_id") != recipe_id:
+            return None, RECIPE_INVALID
+        if step.get("device") != device:
+            return None, RECIPE_INVALID
+        if type(step.get("step")) is not int or step.get("step") != index:
+            # False is an int in Python, and False is the index of the
+            # first step: the type is checked, not only the value.
+            return None, RECIPE_INVALID
+        if step.get("pdc") != pdc:
+            return None, RECIPE_INVALID
+        window = step.get("window")
+        if type(window) is not int or window != RECIPE_WINDOW_S:
+            # A float of the window is not the window, and the type is
+            # checked, not only the value.
+            return None, RECIPE_INVALID
+        plan_id = step.get("plan_id")
+        txid = step.get("txid")
+        if not isinstance(plan_id, str) or PLAN_ID_RE.fullmatch(plan_id) is None:
+            return None, RECIPE_INVALID
+        if not isinstance(txid, str) or PLAN_ID_RE.fullmatch(txid) is None:
+            return None, RECIPE_INVALID
+        if plan_id in plan_ids or txid in txids:
+            return None, RECIPE_INVALID
+        plan_ids.add(plan_id)
+        txids.add(txid)
+    return record, ""
+
+
+def _binds_the_values(step: Mapping[str, Any], planned: Mapping[str, Any]) -> bool:
+    """True when the step targets what the recipe's values say.
+
+    The record is a file the agent may write, so the target of a step
+    and the after-image of a move are checked against the values the
+    recipe resolves to: a step that disables another account, that takes
+    another member out of another group or that moves the account to
+    another OU is not the step the owner was shown.
+
+    The fields that are checked are the ones the digest of the step
+    binds, so a target that names another object changes the bytes the
+    token is minted over.
+    """
+    target = step.get("target")
+    if not isinstance(target, dict):
+        return False
+    verb = planned["verb"]
+    names = planned["names"]
+    value = planned.get("value")
+    if verb in ("member-add", "member-remove"):
+        if len(names) != 2:
+            return False
+        if target.get("group_sam") != names[0]:
+            return False
+        if target.get("member_sam") != names[1]:
+            return False
+    elif verb == "user-create":
+        if target.get("sam") != names[0]:
+            return False
+        if target.get("parent_guid") != value:
+            return False
+    else:
+        if target.get("sam") != names[0]:
+            return False
+    if verb == "move":
+        after = step.get("after")
+        if not isinstance(after, dict):
+            return False
+        if after.get("parent") != value:
+            return False
+    return True
+
+
+def _shipped_recipe(record: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    """The recipe file the record came from, checked against the record.
+
+    The record is a file the agent may write, so the screen never shows
+    what the record says: the file is loaded from the recipes directory
+    of the profiles, and the name, the version and the sha256 of the
+    record must be the ones of the file.  The values of the record are
+    resolved against the file again, and the steps of the record must be
+    the steps the file gives, in the order the file gives them.
+
+    A step of the record must also target what the values of the recipe
+    say: the account of the ``user`` param, the group and the member of
+    a member-remove and the delegated OU of a move.  A step that names
+    another object is not the step of the recipe, and it is refused
+    before anything is shown.
+
+    The delegated OUs of the resolve are the values of the record: the
+    membership of the delegated OUs of the write entry was checked when
+    the recipe was planned, and only the shape of the values and the
+    list of the steps are checked here.
+    """
+    from .ad import recipes as _recipes
+
+    shown = record.get("recipe")
+    if not isinstance(shown, dict):
+        return None, RECIPE_INVALID
+    name = shown.get("name")
+    if not isinstance(name, str):
+        return None, RECIPE_INVALID
+    try:
+        loaded = _recipes.load_recipe(name)
+    except _recipes.RecipeError:
+        return None, RECIPE_FILE_MISSING
+    version = shown.get("version")
+    if (
+        not isinstance(version, int)
+        or isinstance(version, bool)
+        or version != loaded["version"]
+        or shown.get("sha256") != loaded["sha256"]
+    ):
+        return None, RECIPE_FILE_CHANGED
+    values = record.get("values")
+    if not isinstance(values, dict) or not all(
+        isinstance(key, str) and isinstance(value, str)
+        for key, value in values.items()
+    ):
+        return None, RECIPE_INVALID
+    delegated = tuple(
+        values[param]
+        for param, spec in loaded["params"].items()
+        if spec["kind"] == "ou" and param in values
+    )
+    try:
+        resolved = _recipes.resolve(loaded, values, delegated)
+    except (_recipes.RecipeError, KeyError):
+        return None, RECIPE_INVALID
+    steps = record.get("steps")
+    if not isinstance(steps, list) or len(steps) != len(resolved):
+        return None, RECIPE_INVALID
+    for step, planned in zip(steps, resolved):
+        if not isinstance(step, dict) or step.get("verb") != planned["verb"]:
+            return None, RECIPE_INVALID
+        if not _binds_the_values(step, planned):
+            return None, RECIPE_INVALID
+    return loaded, ""
+
+
+def approve_ad_recipe(
+    recipe_id: str,
+    *,
+    now: datetime | None = None,
+) -> tuple[bool, str]:
+    """The interactive approval of one Active Directory recipe.
+
+    Every step of the recipe is shown on one screen, with its risk, and
+    the owner approves the whole recipe once: one typed line, one
+    passphrase and one token per step.
+
+    The screen names the recipe file that ships with Newton, never the
+    record: the record is a file the agent may write, so the file is
+    loaded again, the values of the record are resolved against it and
+    the steps of the record must be its steps.
+
+    The digest of every step is computed here, through
+    ``request.canonical_bytes`` of the write package: the digest in the
+    record is never read, because the agent can write that file.
+    """
+    from .ad.write import request as _ad_request
+    from .ad.write import store as _store
+    from .ad.write.recipe import ONBOARDING_NOT_BUILT
+
+    if not isinstance(recipe_id, str) or PLAN_ID_RE.fullmatch(recipe_id) is None:
+        return False, "recipe id must be 32 lowercase hexadecimal characters"
+    if (
+        _store.recipe_pending_path(recipe_id).exists()
+        or _store.recipe_receipt_path(recipe_id).exists()
+    ):
+        return False, RECIPE_APPLIED
+    record, refusal = _recipe_record(recipe_id)
+    if record is None:
+        return False, refusal
+    steps = record["steps"]
+    device = str(record["device"])
+    for step in steps:
+        if step.get("verb") == "user-create":
+            # The onboarding comes with a later 1.6.2 change: its
+            # password handling and its second stage are not built yet.
+            return False, ONBOARDING_NOT_BUILT
+    loaded, refusal = _shipped_recipe(record)
+    if loaded is None:
+        return False, refusal
+    digests: list[str] = []
+    for step in steps:
+        try:
+            canonical = _ad_request.canonical_bytes(step)
+        except (_ad_request.RequestRefused, KeyError, TypeError, ValueError):
+            return False, RECIPE_INVALID
+        digests.append(hashlib.sha256(canonical).hexdigest())
+
+    print(f"Recipe: {_sanitize_terminal_value(loaded['title'])}")
+    print(f"Name: {_sanitize_terminal_value(loaded['id'])}")
+    print(f"Version: {_sanitize_terminal_value(loaded['version'])}")
+    print(f"SHA256: {_sanitize_terminal_value(loaded['sha256'][:12])}")
+    for index, step in enumerate(steps):
+        print(f"Step {index + 1} of {len(steps)}")
+        _print_ad_plan(step)
+    if any(step.get("risk") == "HIGH" for step in steps):
+        print(
+            f"NEWTON  HIGH RISK  APPROVAL  {_sanitize_terminal_value(device)}  "
+            f"recipe {recipe_id[:8]}"
+        )
+        print("WHY THIS IS HIGH RISK")
+        for step in steps:
+            if step.get("risk") != "HIGH":
+                continue
+            for reason in _ad_high_reasons(step.get("facts")):
+                print(f"  - {_sanitize_terminal_value(reason)}")
+
+    expected = f"approve {recipe_id[:8]}"
+    refusal = _confirm_typed(expected)
+    if refusal is not None:
+        return False, f"{refusal}; approval not created"
+
+    k_hex, refusal = _ask_ad_passphrase(device)
+    if refusal is not None:
+        return False, refusal
+
+    created = datetime.now(timezone.utc) if now is None else now
+    not_before = int(created.timestamp())
+    not_after = not_before + 1800
+    signed: list[dict[str, Any]] = []
+    try:
+        for step, digest in zip(steps, digests):
+            signed.append(
+                {
+                    "plan_id": step["plan_id"],
+                    "digest": digest,
+                    "token": _ad_request.token(
+                        k_hex, digest, not_before, not_after
+                    ),
+                }
+            )
+    except ValueError as exc:
+        del k_hex
+        return False, f"{exc}; approval not created"
+    del k_hex
+    approval = {
+        "recipe_id": recipe_id,
+        "device": device,
+        "nbf": not_before,
+        "exp": not_after,
+        "steps": signed,
+        "created_at": created.isoformat(),
+        "approved_by": os.environ.get("SUDO_USER", ""),
+    }
+    try:
+        _store.write_json(_store.recipe_approval_path(recipe_id), approval)
+    except OSError as exc:
+        return False, f"could not write approval: {exc}"
+    print(f"Approved recipe {recipe_id} ({len(steps)} steps) for 30 minutes.")
     return True, ""
 
 
@@ -2939,6 +3280,28 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 2
         ok, refusal = approve_ad_change(plan_id)
+        if not ok:
+            print(f"newton-approve: {refusal}", file=sys.stderr)
+            return 1
+        return 0
+    if args and args[0] == "ad-recipe":
+        if len(args) != 2:
+            print(
+                "usage: newton-approve ad-recipe <32-hex-recipe-id>",
+                file=sys.stderr,
+            )
+            return 2
+        recipe_id = args[1]
+        if not PLAN_ID_RE.fullmatch(recipe_id):
+            print(
+                "newton-approve: recipe id must be 32 lowercase hexadecimal characters",
+                file=sys.stderr,
+            )
+            return 2
+        if not sys.stdin.isatty():
+            print("newton-approve: stdin must be an interactive terminal", file=sys.stderr)
+            return 1
+        ok, refusal = approve_ad_recipe(recipe_id)
         if not ok:
             print(f"newton-approve: {refusal}", file=sys.stderr)
             return 1

@@ -1,0 +1,254 @@
+# The fix of every finding of the Active Directory audit (1.6.2).
+#
+# One table per check id of the catalogue of the audit.  The table says
+# which tier the finding of that check belongs to:
+#
+#   newton   Newton writes the change itself, through the write helper of
+#            the domain controller, with the same approval and the same
+#            undo as any other change.  A row of this tier carries the
+#            verb of the contract and the value it needs.
+#   script   the owner runs a reviewed script with their own admin
+#            account.  Newton reads the finding and writes nothing.
+#   explain  the finding is a judgement call.  Newton explains it and the
+#            owner decides.
+#
+# The keys of a row are `tier`, `note`, and, for a row of the Newton
+# tier, `verb` and `value`.  A key Newton does not know refuses the
+# whole file, so a typo never reaches an owner as a silent no-op.
+#
+# The value of a Newton row is the value of the verb:
+#
+#   "bit:<n>"  the bit of userAccountControl a uac-clear clears.
+#   "etypes"   the encryption types an enc-types sets; the value is
+#              computed from the one the domain controller holds.
+#   "maq:<n>"  the machine account quota a maq sets.
+#   "none"     the verb takes no value.
+#
+# The note is Newton's own words, shown to the owner with the finding.
+# It names no account, no group and no other text of the directory.
+
+[fixes."AD-A-01"]
+tier = "script"
+note = "The built-in administrator of a domain is the first account a thief tries, so the owner turns it off with the admin tools of the domain."
+
+[fixes."AD-A-02"]
+tier = "newton"
+verb = "disable"
+value = "none"
+note = "The built-in guest account of a domain is a way in for anybody, so Newton turns it off; the owner can turn it back on with the admin tools of the domain."
+
+[fixes."AD-A-03"]
+tier = "script"
+note = "A membership of a privileged group is a Tier 0 change, so the owner removes it with the admin tools of the domain."
+
+[fixes."AD-A-04"]
+tier = "script"
+note = "The primary group of an account decides what it may do, so the owner changes it with the admin tools of the domain."
+
+[fixes."AD-A-05"]
+tier = "explain"
+note = "An adminCount of one without a membership in a protected group is the sign of an account that was once privileged, and the owner decides what to do with it."
+
+[fixes."AD-A-06"]
+tier = "script"
+note = "The protected users group is what stops a privileged account from being delegated to, so the owner adds it with the admin tools of the domain."
+
+[fixes."AD-A-07"]
+tier = "script"
+note = "The ticket of a service account can be roasted offline, so the owner gives that account a long password of its own."
+
+[fixes."AD-A-08"]
+tier = "newton"
+verb = "uac-clear"
+value = "bit:4194304"
+note = "An account without Kerberos pre-authentication can be asked for a ticket and roasted offline, so Newton makes it require pre-authentication again."
+
+[fixes."AD-A-09"]
+tier = "script"
+note = "The delegation of a privileged account is a Tier 0 change, so the owner turns it off with the admin tools of the domain."
+
+[fixes."AD-A-10"]
+tier = "script"
+note = "A key credential link hands a certificate to an account, so the owner removes it with the admin tools of the domain."
+
+[fixes."AD-A-11"]
+tier = "script"
+note = "Unconstrained delegation needs the trust bit of the account, and Newton never clears that bit, so the owner fixes the computer with the admin tools of the domain."
+
+[fixes."AD-A-12"]
+tier = "script"
+note = "The delegation targets of a computer are written by the owner with the admin tools of the domain."
+
+[fixes."AD-A-13"]
+tier = "script"
+note = "The descriptor of a resource-based delegation is written by the owner with the admin tools of the domain."
+
+[fixes."AD-A-14"]
+tier = "newton"
+verb = "enc-types"
+value = "etypes"
+note = "An account that offers only the weak ciphers has a ticket that can be cracked, so Newton offers the strong ones and keeps every other value of the account."
+
+[fixes."AD-A-16"]
+tier = "newton"
+verb = "uac-clear"
+value = "bit:32"
+note = "An account that needs no password can be used with an empty one, so Newton makes it require a password again."
+
+[fixes."AD-A-17"]
+tier = "newton"
+verb = "uac-clear"
+value = "bit:65536"
+note = "The password of an account that never expires lives for ever, so Newton lets it expire again."
+
+[fixes."AD-A-18"]
+tier = "newton"
+verb = "uac-clear"
+value = "bit:128"
+note = "An account that asks for reversible encryption keeps its password in the clear, so Newton clears that bit; a password reset by an owner script must follow, and the stored password stays until then."
+
+[fixes."AD-A-19"]
+tier = "explain"
+note = "The SID history of an object hands it the rights of another principal, and the owner decides which of those rights to take away."
+
+[fixes."AD-A-20"]
+tier = "explain"
+note = "A password in a text attribute is readable by everybody who can read the attribute, and the owner decides where to move it."
+
+[fixes."AD-A-21"]
+tier = "newton"
+verb = "disable"
+value = "none"
+note = "An account with no password can be used with an empty one, so Newton turns it off until the owner gives it a password; Newton never writes a password."
+
+[fixes."AD-A-22"]
+tier = "explain"
+note = "An account whose expiry date has passed cannot log on any more, and the owner decides whether to extend it."
+
+[fixes."AD-A-23"]
+tier = "explain"
+note = "The password of a service account is older than a year, and the owner decides when to roll it."
+
+[fixes."AD-A-24"]
+tier = "newton"
+verb = "disable"
+value = "none"
+note = "An account nobody has used for a quarter is stale, so Newton turns it off until somebody uses it again."
+
+[fixes."AD-A-25"]
+tier = "explain"
+note = "A computer account holds a trust that has gone stale, and the owner decides whether to remove it."
+
+[fixes."AD-A-26"]
+tier = "explain"
+note = "An account that needs a smart card keeps an old password beside it, and the owner decides which of the two to drop."
+
+[fixes."AD-A-27"]
+tier = "script"
+note = "The password of the key distribution account is reset by the owner with the maintained reset script on Windows or three resets on Samba; Newton only reads it."
+
+[fixes."AD-A-30"]
+tier = "script"
+note = "The compatibility access group of the domain holds everybody, so the owner empties it with the admin tools of the domain."
+
+[fixes."AD-A-31"]
+tier = "explain"
+note = "The domain holds the accounts of a hybrid tenant, and the owner decides which of them to keep."
+
+[fixes."AD-A-32"]
+tier = "explain"
+note = "The password replication policy of the read-only domain controllers is broad, and the owner decides which accounts it covers."
+
+[fixes."AD-A-33"]
+tier = "script"
+note = "The password and lockout policy of the domain lives in a group policy object, so the owner changes it with the group policy tools."
+
+[fixes."AD-A-34"]
+tier = "script"
+note = "The Kerberos policy of the domain lives in a group policy object, so the owner changes it with the group policy tools."
+
+[fixes."AD-A-35"]
+tier = "explain"
+note = "The fine-grained password policies of the domain are set by the owner, who decides which accounts they cover."
+
+[fixes."AD-A-36"]
+tier = "script"
+note = "The signing of LDAP is a setting of the domain controllers, so the owner sets it with the admin tools of the domain."
+
+[fixes."AD-A-37"]
+tier = "script"
+note = "The channel binding of LDAP is a setting of the domain controllers, so the owner sets it with the admin tools of the domain."
+
+[fixes."AD-A-38"]
+tier = "script"
+note = "The restriction of NTLM is a setting of the domain controllers, so the owner sets it with the admin tools of the domain."
+
+[fixes."AD-A-43"]
+tier = "explain"
+note = "The dSHeuristics of the directory service decide how much an anonymous reader may see, and the owner sets that value."
+
+[fixes."AD-A-44"]
+tier = "newton"
+verb = "maq"
+value = "maq:0"
+note = "The machine account quota of the domain lets an ordinary account join that many computers, so Newton sets it to zero; ordinary users can no longer join computers."
+
+[fixes."AD-A-45"]
+tier = "explain"
+note = "The functional levels and the optional features of the forest are raised by the owner, one at a time."
+
+[fixes."AD-A-46"]
+tier = "explain"
+note = "The domain does not deploy LAPS, and the owner decides when to deploy it."
+
+[fixes."AD-A-48"]
+tier = "script"
+note = "A trust of the domain reaches into the forest, so the owner sets it with the admin tools of the domain."
+
+[fixes."AD-A-51"]
+tier = "explain"
+note = "The replication rights on the head of the domain are read by the owner, who decides which of them to keep."
+
+[fixes."AD-A-52"]
+tier = "explain"
+note = "Dangerous write rights on the objects of the domain are read by the owner, who decides which of them to keep."
+
+[fixes."AD-A-53"]
+tier = "explain"
+note = "The AdminSDHolder protects the objects of the domain, and the owner decides how it is set."
+
+[fixes."AD-A-54"]
+tier = "explain"
+note = "The owner and the permissions of the containers of the group policy objects are read by the owner, who decides what to change."
+
+[fixes."AD-A-55"]
+tier = "explain"
+note = "The SYSVOL of the domain holds a credential in a file, and the owner takes it out with the group policy tools."
+
+[fixes."AD-A-57"]
+tier = "explain"
+note = "The backup keys of the domain are read by the owner, who decides where to keep them."
+
+[fixes."AD-A-60"]
+tier = "explain"
+note = "The holders of the roles of the domain are read by the owner, who decides who holds them."
+
+[fixes."AD-A-67"]
+tier = "explain"
+note = "The operating system of the domain controllers is read by the owner, who decides when to raise it."
+
+[fixes."AD-A-68a"]
+tier = "explain"
+note = "A DNS zone that accepts non-secure dynamic updates can be changed by anybody who asks, and the owner decides whether to lock it."
+
+[fixes."AD-A-68b"]
+tier = "explain"
+note = "A DNS zone with dynamic updates and aging off keeps its records for ever, and the owner decides when to age them out."
+
+[fixes."AD-A-69a"]
+tier = "explain"
+note = "A domain controller is missing from the service record of the domain, and the owner checks the name of the host."
+
+[fixes."AD-A-69b"]
+tier = "explain"
+note = "The service record of the domain names a host that is no longer a domain controller, and the owner takes the record away."

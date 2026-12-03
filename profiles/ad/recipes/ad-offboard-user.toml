@@ -1,0 +1,80 @@
+id = "ad-offboard-user"
+platform = "ad"
+version = 1
+title = "Offboard a user"
+summary = "It disables the account, takes it out of the groups the owner names and moves it to a delegated OU. The primary group of the account stays. A privileged user is refused. Everything is undone by the domain controller if Newton does not confirm the change."
+tier = "newton"
+
+[params.user]
+kind = "sam"
+help = "The sAMAccountName of the account to offboard."
+
+[params.disabled_ou]
+kind = "ou"
+help = "The objectGUID of the delegated OU the account is moved to."
+
+[params.group1]
+kind = "group"
+help = "A group the account is taken out of."
+optional = true
+
+[params.group2]
+kind = "group"
+help = "Another group the account is taken out of."
+optional = true
+
+[params.group3]
+kind = "group"
+help = "Another group the account is taken out of."
+optional = true
+
+[params.group4]
+kind = "group"
+help = "Another group the account is taken out of."
+optional = true
+
+[params.group5]
+kind = "group"
+help = "Another group the account is taken out of."
+optional = true
+
+[[steps]]
+kind = "ad"
+verb = "disable"
+names = ["user"]
+
+[[steps]]
+kind = "ad"
+verb = "member-remove"
+names = ["group1", "user"]
+when = "group1"
+
+[[steps]]
+kind = "ad"
+verb = "member-remove"
+names = ["group2", "user"]
+when = "group2"
+
+[[steps]]
+kind = "ad"
+verb = "member-remove"
+names = ["group3", "user"]
+when = "group3"
+
+[[steps]]
+kind = "ad"
+verb = "member-remove"
+names = ["group4", "user"]
+when = "group4"
+
+[[steps]]
+kind = "ad"
+verb = "member-remove"
+names = ["group5", "user"]
+when = "group5"
+
+[[steps]]
+kind = "ad"
+verb = "move"
+names = ["user"]
+value = "disabled_ou"

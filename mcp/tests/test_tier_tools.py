@@ -88,8 +88,18 @@ def _plan_output(diff="dhcp.skilltest='host'"):
 
 
 def test_tool_names_has_exactly_nineteen_names_and_lists_the_read_tools():
-    """TOOL_NAMES is the canonical source of truth for the MCP surface."""
-    assert len(server.TOOL_NAMES) == 30
+    """TOOL_NAMES is the canonical source of truth for the MCP surface.
+
+    1.6.2 adds the AD recipe tools newton_ad_list_recipes and newton_ad_plan_recipe, so the pinned count moved.
+    1.6.2 adds newton_ad_apply_recipe, so the pinned count moved.
+    1.6.2 adds newton_ad_recipe_status and newton_ad_abort_recipe, so the pinned count moved.
+    """
+    # The two AD recipe tools (1.6.2) joined the server, so the count
+    # of the tools moved from 31 to 33.
+    # 1.6.2: newton_ad_list_recipes and newton_ad_plan_recipe
+    # 1.6.2: newton_ad_apply_recipe
+    # 1.6.2: newton_ad_recipe_status and newton_ad_abort_recipe
+    assert len(server.TOOL_NAMES) == 36
     assert "newton_list_tiers" in server.TOOL_NAMES
     assert "newton_plan_tier" in server.TOOL_NAMES
     assert "newton_guided_recommend" in server.TOOL_NAMES

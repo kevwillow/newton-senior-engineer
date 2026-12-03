@@ -32,6 +32,14 @@ DOMAIN_HEAD_GUID_LDIF = (
     "objectGUID: " + DOMAIN_HEAD_GUID + "\n"
 ).encode("ascii")
 
+#: The objectGUID of a delegated location, the way ldbsearch answers it.
+DELEGATED_GUID = "0a9619ff-8b86-d011-b42d-00c04fc964ff"
+DELEGATED_GUID_LDIF = (
+    "# record 1\n"
+    "dn: " + OU + "\n"
+    "objectGUID: " + DELEGATED_GUID + "\n"
+).encode("ascii")
+
 #: The names of ``samba.dcerpc.security`` that the setup may use.  They
 #: were measured on the DC of the lab on 2026-11-09, Samba 4.22.11.  A
 #: name that is not in this set does not exist: the module of Samba has
@@ -157,6 +165,11 @@ if base == {DOMAIN_DN!r} and attribute == "objectGUID":
     if mode == "rubbish":
         out(b"objectGUID: not-a-guid\\n")
     out({DOMAIN_HEAD_GUID_LDIF!r})
+if base == {OU!r} and attribute == "objectGUID":
+    mode = os.environ.get("FAKE_DELEGATED_GUID", "lower")
+    if mode == "rubbish":
+        out(b"objectGUID: not-a-guid\\n")
+    out({DELEGATED_GUID_LDIF!r})
 if attribute == "dn":
     out(("dn: " + (base or "") + "\\n").encode("ascii"))
 if attribute == "objectSid":
@@ -1201,3 +1214,66 @@ def test_a_domain_guid_that_is_not_a_guid_stops_the_run(
         "the objectGUID of the head of the domain is not a guid"
     )
     assert "ad_domain_guid" not in result.stdout
+
+
+def test_the_entry_prints_the_guids_of_the_delegated_locations(
+    tmp_path: Path,
+    samba_script: str,
+    fake_commands: tuple[Path, Path],
+) -> None:
+    """The entry carries the objectGUID of every delegated location.
+
+    Only an ``ou`` param of an AD recipe is checked against them, so the
+    entry has to name them, in the order of the delegated locations.
+    """
+    bindir, log = fake_commands
+    step7 = samba_script[samba_script.index('echo "Step 7: the inventory entry"'):]
+    path = tmp_path / "entry.sh"
+    path.write_text(_prechecks(samba_script) + "\n" + step7, encoding="utf-8")
+
+    result = subprocess.run(
+        ["/bin/bash", str(path)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=_env(tmp_path, bindir, log),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert f'delegated_ous = ["{DELEGATED_GUID}"]' in result.stdout
+    assert any(
+        call[0] == "ldbsearch"
+        and call[call.index("-b") + 1] == OU
+        and call[-1] == "objectGUID"
+        for call in _commands(log)
+    )
+
+
+def test_a_delegated_guid_that_is_not_a_guid_stops_the_run(
+    tmp_path: Path,
+    samba_script: str,
+    fake_commands: tuple[Path, Path],
+) -> None:
+    """A delegated location whose guid is not a guid stops the run.
+
+    The run stops in the pre-checks, where nothing has been changed yet,
+    and the entry is never printed with a broken value in it.
+    """
+    bindir, log = fake_commands
+    step7 = samba_script[samba_script.index('echo "Step 7: the inventory entry"'):]
+    path = tmp_path / "entry.sh"
+    path.write_text(_prechecks(samba_script) + "\n" + step7, encoding="utf-8")
+
+    result = subprocess.run(
+        ["/bin/bash", str(path)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=_env(tmp_path, bindir, log, FAKE_DELEGATED_GUID="rubbish"),
+    )
+
+    assert result.returncode == 1
+    assert result.stderr.splitlines()[-1] == (
+        "the objectGUID of a delegated location is not a guid"
+    )
+    assert "delegated_ous" not in result.stdout

@@ -812,7 +812,12 @@ def _ad_a_04(document: Document) -> CheckResult:
                     "the primary group of the account named by the SID "
                     "becomes the ordinary domain group with the relative "
                     "identifier 513; pick another ordinary group of the "
-                    "domain when that group does not exist",
+                    "domain when that group does not exist. The old primary "
+                    "group may not go away: on Samba (measured) the account "
+                    "becomes an explicit member of it and stays privileged, "
+                    "so after the change check the members of the old group "
+                    "with the admin tools of the domain and take the "
+                    "account out of it",
                     "put the old value back with Set-ADUser and the value of "
                     "primaryGroupID in the evidence of this finding",
                 ),
@@ -2938,21 +2943,83 @@ def _krbtgt_fix() -> Fix:
     """The fix of the key distribution account: the owner runs it.
 
     The reset of the password of the key distribution account is a
-    two-step procedure: the owner runs it deliberately, with the script
-    of Microsoft, and never by a command of the audit.
+    procedure the owner runs deliberately: a reset in the wrong order
+    takes the tickets of the domain with it.  Each platform has its own
+    step, and neither step holds a command: Newton names the script of
+    Windows and the call of Samba, and the owner runs them as their own
+    admin.
     """
-    return _explain(
-        "reset the password of the key distribution account with the "
-        "New-KrbtgtKeys script of Microsoft",
-        "the password of the key distribution account of the domain is "
-        "reset twice, once on the primary domain controller and once on "
-        "the other domain controllers, with the New-KrbtgtKeys script of "
-        "Microsoft; the owner runs the procedure deliberately, because a "
-        "reset in the wrong order takes the tickets of the domain with "
-        "it",
-        "the old password of the key distribution account is not restored "
-        "by this step: a reset changes the key material of the forest, "
-        "and the way back is another reset with the same script",
+    return Fix(
+        windows=FixStep(
+            summary=(
+                "reset the password of the key distribution account with the "
+                "maintained reset script of zjorz/Public-AD-Scripts"
+            ),
+            commands=(),
+            changes=(
+                "the owner runs the maintained reset script of the repository "
+                "https://github.com/zjorz/Public-AD-Scripts, the file "
+                "Reset-KrbTgt-Password-For-RWDCs-And-RODCs.ps1, at the version "
+                "v4.1, 2026-07-14, at the commit "
+                "a8a4fe0eacf2c3e0ea8821a903368a3cdc4e497c, whose sha256 is "
+                "67d6c29a253d783477ff2206b50bcd3c36d68544ff885fa18e83b1552b9b59db, "
+                "under the licence GPL-3.0, once per domain from a host "
+                "joined to it, and the script resets the account on every "
+                "read-write domain controller of that domain; the owner runs "
+                "the read-only check "
+                "and the simulation first, and the reset after them: "
+                "-modeOfOperation infoMode, then "
+                "-modeOfOperation simulModeKrbTgtProdAccountsWhatIf, then "
+                "-modeOfOperation resetModeKrbTgtProdAccountsResetOnce, always "
+                "with -targetKrbTgtAccountScope allRWDCs "
+                "-targetedADforestFQDN <forest> -targetedADdomainFQDN <domain> "
+                "-continueOps -noInfo; every other scope of the script also "
+                "resets the krbtgt of every read-only domain controller; the "
+                "script does not check the replication before a reset, so the "
+                "owner checks it on every domain controller first; the script "
+                "skips a reset silently and exits normally while the window "
+                "of pwdLastSet plus MaxTicketAge plus twice MaxClockSkew has "
+                "not passed, and it never waits by itself"
+            ),
+            revert=(
+                "the old password of the key distribution account is not "
+                "restored by this step: a reset changes the key material of "
+                "the forest, and the way back is another reset with the same "
+                "script"
+            ),
+        ),
+        samba=FixStep(
+            summary=(
+                "reset the password of the key distribution account with three "
+                "resets on the primary domain controller"
+            ),
+            commands=(),
+            changes=(
+                "the owner resets the password of the key distribution account "
+                "three times on the primary domain controller of the domain, as "
+                "root, and every one of the three resets is the call "
+                "python3 -c \"from samba.samdb import SamDB; from samba.auth "
+                "import system_session; from samba.param import LoadParm; from "
+                "samba.upgradehelpers import update_krbtgt_account_password "
+                "as u; lp=LoadParm(); lp.load_default(); "
+                "u(SamDB(url='/var/lib/samba/private/sam.ldb', "
+                "session_info=system_session(), lp=lp))\"; that call is the "
+                "one the script chgkrbtgtpass of Samba makes, and that script "
+                "is not in the Debian package; the path of sam.ldb is the "
+                "default one; before each of the three resets the owner runs "
+                "samba-tool drs showrepl on every domain controller of the "
+                "domain; the rotation of a Samba domain is three resets, "
+                "because the Samba KDC still accepts tickets under the two "
+                "keys before the current one, as measured on Samba 4.22.11; "
+                "older Samba versions were not measured"
+            ),
+            revert=(
+                "the old password of the key distribution account is not "
+                "restored by this step: a reset changes the key material of "
+                "the forest, and the way back is another reset with the same "
+                "call on the primary domain controller"
+            ),
+        ),
     )
 
 

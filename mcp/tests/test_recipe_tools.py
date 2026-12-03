@@ -476,6 +476,81 @@ def test_a_no_install_device_gets_preconditions_unchecked(recipe_file, monkeypat
     assert "_recipe" not in calls[0][2]
 
 
+# ---- the rule the recipe suggests and the mode it needs --------------------
+
+
+#: The values of the shipped guest network: the one recipe that suggests a
+#: network rule.
+GUEST_VALUES = {"purpose": "guest", "addr": "192.168.50.1/24"}
+
+#: The rule the guest network suggests, with its values in.
+GUEST_SUGGEST_RULE = (
+    "newton-rules add <device> guest-no-admin guest blocked router "
+    "--label 'the guest network cannot reach the router admin'"
+)
+
+#: The one sentence a no-install plan says about the network rules: they
+#: need the installed mode, and Newton cannot run their client checks here.
+NO_INSTALL_RULES_NOTE = (
+    "network rules need the installed mode; "
+    "Newton cannot run client checks in the no-install mode"
+)
+
+
+def _guest_resolved() -> dict:
+    """The shipped guest network, resolved with its values."""
+    recipe = recipes_mod.load_recipe("guest-network")
+    return recipes_mod.resolve(recipe, GUEST_VALUES)
+
+
+def test_a_no_install_device_is_not_given_the_rule_it_cannot_run(
+    shipped_recipes, monkeypatch
+) -> None:
+    """A router Newton cannot install on does not get the rule the recipe
+    suggests: ``newton-rules`` refuses a no-install device, so the result
+    says the rules need the installed mode instead of handing out a
+    command that cannot run."""
+    from newton_mcp import noinstall_flow
+
+    def fake_noinstall_plan(svc, device_name, uci_batch, window_s=180, **kwargs):
+        return {"session_id": SID, "plan_hash": "0" * 64, "mode": "auto"}
+
+    monkeypatch.setattr(noinstall_flow, "plan", fake_noinstall_plan)
+
+    resolved = _guest_resolved()
+    result = server.newton_plan_recipe(
+        "lab-r1", "guest-network", values=GUEST_VALUES,
+        **explained(resolved["uci_batch"]),
+    )
+
+    assert "suggest_rule" not in result, result
+    # the command is nowhere in the result: the agent cannot hand it out
+    assert "newton-rules" not in json.dumps(result, default=str), result
+    assert result["network_rules_note"] == NO_INSTALL_RULES_NOTE, result
+
+
+def test_an_installed_device_still_gets_the_rule_the_recipe_suggests(
+    shipped_recipes, monkeypatch
+) -> None:
+    """The installed mode is unchanged: the rule the recipe suggests is in
+    the result, and nothing says the rules need the installed mode."""
+    monkeypatch.setattr(
+        server.NewtonService,
+        "plan",
+        lambda self, device_name, uci_batch, timeout_s=None, probes=None,
+        manifest_checks=None, **kwargs: {"session_id": SID, "plan_hash": "0" * 64},
+    )
+
+    resolved = _guest_resolved()
+    result = server.newton_plan_recipe(
+        "quasar", "guest-network", values=GUEST_VALUES,
+        **explained(resolved["uci_batch"]),
+    )
+
+    assert result["suggest_rule"] == GUEST_SUGGEST_RULE, result
+    assert "network_rules_note" not in result, result
+
+
 # ---- the stored record and the hash ----------------------------------------
 
 

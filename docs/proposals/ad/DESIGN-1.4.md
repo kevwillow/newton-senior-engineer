@@ -7,7 +7,7 @@
 
 This document covers the first two. Build mode (1.5, a whole new domain from a reviewed plan) reuses everything here.
 
-**Status (2026-11-13):** the Newton-writes part is built and on the main branch, not yet released: the flow of section 1, the verbs of section 2, the write path on the DC (section 3), the write account (section 4), the replication check (section 5), the password rule (section 6) and the four tools `newton_ad_plan_change`, `newton_ad_apply_change`, `newton_ad_change_status` and `newton_ad_abort_change`. Not built: the script tier of section 7 and its tool `newton_ad_plan_script` (section 8), and the GPO edits of phase B. The rest of this document is the design as it was drafted.
+**Status (2026-11-13):** the Newton-writes part is built and on the main branch, not yet released: the flow of section 1, the verbs of section 2, the write path on the DC (section 3), the write account (section 4), the replication check (section 5), the password rule (section 6) and the four tools `newton_ad_plan_change`, `newton_ad_apply_change`, `newton_ad_change_status` and `newton_ad_abort_change`. Not built: the GPO edits of phase B. **Status (2026-11-29):** the script tier of section 7 has no tool of its own: `newton_ad_plan_fix` answers it (p162a2s) with the audit's own reviewed fix of the finding, the one-line commands with the SID filled in where the fix has a command (the krbtgt fix has none: it names the reset procedure), and the sentence that the owner runs them as their own admin; Newton never runs them. The rest of this document is the design as it was drafted.
 
 **The maintainer decided the three open questions on 2026-11-08**: the DC verifies the approval signature (section 3); privileged-group changes go to the script tier (section 4); two more lab DCs are added on apollo (section 5).
 
@@ -116,7 +116,7 @@ The owner runs it as their own admin. Newton then re-runs the audit to show the 
 
 ## 8. MCP tools
 
-`newton_ad_plan_change`, `newton_ad_apply_change`, `newton_ad_change_status`, `newton_ad_abort_change` and `newton_ad_plan_script`. These mirror the router tools. There is no approve tool, and no tool that takes a filter or free text bound for the DC.
+`newton_ad_plan_change`, `newton_ad_apply_change`, `newton_ad_change_status`, `newton_ad_abort_change` and `newton_ad_plan_fix`. These mirror the router tools. There is no approve tool, and no tool that takes a filter or free text bound for the DC.
 
 ## 9. Tests and live proof
 
