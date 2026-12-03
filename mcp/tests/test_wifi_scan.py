@@ -811,7 +811,13 @@ def test_wifi_approve_prints_what_the_owner_is_agreeing_to(
 
 
 def test_wifi_adds_no_tool_name():
-    """P9-WIFI-RUN-05: the wifi scan rides on the two existing scan tools."""
+    """P9-WIFI-RUN-05: the wifi scan rides on the two existing scan tools.
+
+    1.6.2 adds the AD recipe tools newton_ad_list_recipes and newton_ad_plan_recipe, so the pinned set moved.
+    1.6.2 adds newton_ad_apply_recipe, so the pinned set moved.
+
+    1.6.2 adds newton_ad_recipe_status and newton_ad_abort_recipe, so the pinned set moved.
+    """
     assert server.TOOL_NAMES == {
         "newton_list_devices",
         "newton_read",
@@ -837,6 +843,16 @@ def test_wifi_adds_no_tool_name():
         "newton_ad_audit",
         "newton_ad_list_checks",
         "newton_ad_plan_change",
+        "newton_ad_plan_fix",
+        # The two AD recipe tools (1.6.2) joined the server.
+        # 1.6.2: newton_ad_list_recipes and newton_ad_plan_recipe
+        "newton_ad_list_recipes",
+        "newton_ad_plan_recipe",
+        # 1.6.2: newton_ad_apply_recipe
+        "newton_ad_apply_recipe",
+        # 1.6.2: newton_ad_recipe_status and newton_ad_abort_recipe
+        "newton_ad_recipe_status",
+        "newton_ad_abort_recipe",
         "newton_ad_apply_change",
         "newton_ad_change_status",
         "newton_ad_abort_change",

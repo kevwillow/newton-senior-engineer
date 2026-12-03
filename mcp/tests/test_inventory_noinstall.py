@@ -63,6 +63,22 @@ TOOL_CALLS: dict[str, tuple] = {
     "newton_get_state": ("lab-r1", "running_config"),
     "newton_ad_audit": ("lab-r1",),
     "newton_ad_plan_change": ("lab-r1", "uac-clear"),
+    "newton_ad_plan_fix": (
+        "lab-r1",
+        "dc1",
+        "AD-A-08",
+        "S-1-5-21-2694141092-4246003333-2665853310-1106",
+    ),
+    # The two AD recipe tools (1.6.2) joined the server: they
+    # take a device like every other AD tool.
+    # 1.6.2: newton_ad_list_recipes and newton_ad_plan_recipe
+    "newton_ad_list_recipes": ("lab-r1",),
+    "newton_ad_plan_recipe": ("lab-r1", "ad-offboard-user"),
+    # 1.6.2: newton_ad_apply_recipe
+    "newton_ad_apply_recipe": ("lab-r1", "0" * 32),
+    # 1.6.2: newton_ad_recipe_status and newton_ad_abort_recipe
+    "newton_ad_recipe_status": ("lab-r1", "0" * 32),
+    "newton_ad_abort_recipe": ("lab-r1", "0" * 32),
     "newton_ad_apply_change": ("lab-r1", "0" * 32),
     "newton_ad_change_status": ("lab-r1", "0" * 32),
     "newton_ad_abort_change": ("lab-r1", "0" * 32),
@@ -322,6 +338,10 @@ def test_every_other_device_tool_refuses_a_no_install_device(
     The read and the plan ask the router's own web API , so
     they are the two that work; every other tool stops at the choke
     point and reaches no ssh.
+
+    1.6.2 adds the AD recipe tools newton_ad_list_recipes and newton_ad_plan_recipe, so the pinned set moved.
+    1.6.2 adds newton_ad_apply_recipe, so the pinned set moved.
+    1.6.2 adds newton_ad_recipe_status and newton_ad_abort_recipe, so the pinned set moved.
     """
     _write_inventory(tmp_path, monkeypatch, _no_install_body(tmp_path))
     ran: list = []
@@ -669,7 +689,12 @@ def test_every_advertised_tool_answers_for_a_no_install_device(
     tmp_path, monkeypatch
 ) -> None:
     """The promise is checked against the code: each tool the entry
-    advertises answers for the device instead of refusing it."""
+    advertises answers for the device instead of refusing it.
+
+    1.6.2 adds the AD recipe tools newton_ad_list_recipes and newton_ad_plan_recipe, so the pinned set moved.
+    1.6.2 adds newton_ad_apply_recipe, so the pinned set moved.
+    1.6.2 adds newton_ad_recipe_status and newton_ad_abort_recipe, so the pinned set moved.
+    """
     _write_inventory(tmp_path, monkeypatch, _no_install_body(tmp_path))
     tools = _device_row("lab-r1")["capabilities"]["tools"]
     for tool in tools:

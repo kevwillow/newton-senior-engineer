@@ -72,6 +72,8 @@ $DelegatedOus = @(
     'OU=Users,DC=win,DC=newton,DC=test'
     'OU=IT Staff,DC=win,DC=newton,DC=test'
 )
+# The objectGUIDs of the delegated locations, read in the pre-checks.
+$DelegatedOuGuids = @()
 $AdDir = 'C:\ProgramData\Newton\ad'
 $TxDir = 'C:\ProgramData\Newton\ad\tx'
 $HelperPath = 'C:\ProgramData\Newton\ad\write.ps1'
@@ -542,6 +544,19 @@ foreach ($ou in $DelegatedOus) {
     if (-not $found) {
         throw ('the delegated location does not exist: ' + $ou)
     }
+}
+
+# The objectGUID of every delegated location.  The inventory entry
+# carries them: only an ``ou`` param of an AD recipe is checked against
+# them.  The value is carried in the form the loader takes, lower case
+# hex, whatever the case of the answer of the directory.
+foreach ($ou in $DelegatedOus) {
+    $found = Get-ADObject -Identity $ou -Properties objectGuid
+    $guid = ([string]$found.objectGuid).ToLowerInvariant()
+    if ($guid -notmatch '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') {
+        throw 'the objectGUID of a delegated location is not a guid'
+    }
+    $DelegatedOuGuids += $guid
 }
 
 # The PDC of the domain is the controller whose rootDSE names the NTDS
@@ -1231,6 +1246,9 @@ Write-Host ('[devices.' + $Device + ']')
 Write-Host 'platform = "ad-windows-write"'
 Write-Host ('ad_domain = "' + $DomainDevice + '"')
 Write-Host ('ad_domain_guid = "' + $DomainHeadGuid + '"')
+$delegatedOuText = ''
+if ($DelegatedOuGuids) { $delegatedOuText = '"' + ($DelegatedOuGuids -join '", "') + '"' }
+Write-Host ('delegated_ous = [' + $delegatedOuText + ']')
 Write-Host ('host = "' + $WriteHost + '"')
 Write-Host ('user = "newton-ops@' + $Domain + '"')
 Write-Host 'key_file = "<the private key of the write key, on the Newton host>"'

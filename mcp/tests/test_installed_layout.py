@@ -21,11 +21,22 @@ from the dev venv.
 The fixture is module-scoped because the venv install dominates the
 wall time of this file.  Skipped when ``uv`` is not on PATH (a few
 machines have it pinned under a non-default prefix).
+
+Two further checks live here:
+
+* every data file the server resolves NEXT TO ITS OWN CODE (the secret
+  catalog, the AD queries, the collector and helper scripts, the getter
+  files) is in the installed wheel, under the installed site-packages,
+  and
+* every profile file the runtime reads is a row of the installer's
+  ``DEVICE_SOURCE_FILES`` array.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -46,6 +57,36 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REPO_PROFILES = REPO_ROOT / "profiles" / "openwrt"
+REPO_AD_PROFILES = REPO_ROOT / "profiles" / "ad"
+
+#: The modules that resolve a data file NEXT TO THEIR OWN CODE, and the
+#: attribute that holds the resolved path.  These are the paths of
+#: ``grep -rn "with_name(" mcp/newton_mcp``: the redactor's secret
+#: catalog, the AD queries and the four collector / helper scripts.
+#: A wheel that ships the Python code but not the data beside it
+#: installs a server that cannot mask a secret, cannot read the queries
+#: and cannot install a collector.
+DATA_FILE_PATHS: tuple[tuple[str, str], ...] = (
+    ("newton_mcp.redact", "_CATALOG_PATH"),
+    ("newton_mcp.ad.queryset", "QUERIES_PATH"),
+    ("newton_mcp.ad.setupgen", "COLLECTOR_PATH"),
+    ("newton_mcp.ad.setupgen", "QUERIES_PATH"),
+    ("newton_mcp.ad.setupgen", "SAMBA_COLLECTOR_PATH"),
+    ("newton_mcp.ad.setupgen_write", "WRITE_HELPER_PATH"),
+    ("newton_mcp.ad.setupgen_write", "SAMBA_WRITE_HELPER_PATH"),
+    ("newton_mcp.ad.build.bootstrap", "HELPER_PATH"),
+)
+
+#: The non-openwrt registry platforms that ship a getter file in the
+#: source tree (``adapters/<platform>/getters.toml``).  The runtime
+#: resolves them the way ``getters.load_getters`` does
+#: (``adapters/getters.py:587``): ``Path(__file__).parent / platform /
+#: "getters.toml"`` -- next to the installed code, not in the repo.
+ADAPTERS_DIR = REPO_ROOT / "mcp" / "newton_mcp" / "adapters"
+GETTER_PLATFORMS: tuple[str, ...] = tuple(sorted(
+    d.name for d in ADAPTERS_DIR.iterdir()
+    if d.is_dir() and (d / "getters.toml").is_file()
+))
 
 
 pytestmark = pytest.mark.skipif(
@@ -91,6 +132,8 @@ def installed_venv(tmp_path_factory):
     The install is offline (``--offline``): the cache was warmed by the
     project's own ``uv.lock`` and ``requirements.lock`` and the
     measurement here is well under a second.
+
+    1.6.2: the installer ships the AD recipe file, so the pinned list moved.
     """
     base = tmp_path_factory.mktemp("installed-venv")
     venv = base / "venv"
@@ -126,6 +169,15 @@ def installed_venv(tmp_path_factory):
     recipes_dest.mkdir()
     for recipe in sorted((REPO_PROFILES / "recipes").glob("*.toml")):
         shutil.copy(recipe, recipes_dest / recipe.name)
+    # the fixes table of the AD audit sits in the profiles tree as well
+    ad_dest = home / "profiles" / "ad"
+    ad_dest.mkdir()
+    shutil.copy(REPO_AD_PROFILES / "fixes.toml", ad_dest / "fixes.toml")
+    # and so do the recipe files of the AD recipes
+    ad_recipes_dest = ad_dest / "recipes"
+    ad_recipes_dest.mkdir()
+    for recipe in sorted((REPO_AD_PROFILES / "recipes").glob("*.toml")):
+        shutil.copy(recipe, ad_recipes_dest / recipe.name)
 
     # 4) tidy the copies the wheel build may have produced, so the
     #    repo's tracked tree stays untouched regardless.
@@ -382,6 +434,60 @@ def test_installed_list_recipes_finds_the_seven_recipes(installed_venv):
     )
 
 
+def test_installed_server_finds_the_fixes_table_of_the_ad_audit(installed_venv):
+    """The fixes table of the AD audit is installed with the profiles.
+
+    The table is a file of Newton's own next to the manifest, the way the
+    recipe files are: an installed server that cannot find it would plan
+    no fix of any finding, and the refusal would name a file the owner
+    never sees.
+    """
+    base, venv, home = (
+        installed_venv["base"], installed_venv["venv"], installed_venv["home"],
+    )
+    env = _isolated_env(home)
+    proc = _run(venv, env, base, (
+        "from newton_mcp.ad import fixes;"
+        " print(fixes.fixes_path());"
+        " rows = fixes.load_fixes();"
+        " print(len(rows));"
+        " print(rows['AD-A-08'].value)"
+    ))
+    assert proc.returncode == 0, proc.stderr
+    path_line, count_line, value_line = proc.stdout.strip().splitlines()
+    assert Path(path_line) == home / "profiles" / "ad" / "fixes.toml", path_line
+    assert int(count_line) == 52, count_line
+    assert value_line == "bit:4194304", value_line
+
+
+def test_installed_server_finds_the_ad_recipes(installed_venv):
+    """The AD recipe files are installed with the profiles.
+
+    A recipe is a reviewed file of Newton's own, next to the manifest:
+    an installed server that cannot find it would plan no recipe at all,
+    and the refusal would name a file the owner never sees.
+    """
+    base, venv, home = (
+        installed_venv["base"], installed_venv["venv"], installed_venv["home"],
+    )
+    env = _isolated_env(home)
+    proc = _run(venv, env, base, (
+        "from newton_mcp.ad import recipes;"
+        " print(recipes.recipes_dir());"
+        " listed = recipes.list_recipes();"
+        " print(','.join(sorted(e['id'] for e in listed)));"
+        " print(sum(1 for e in listed if 'error' in e))"
+    ))
+    assert proc.returncode == 0, proc.stderr
+    path_line, ids_line, broken_line = proc.stdout.strip().splitlines()
+    assert Path(path_line) == home / "profiles" / "ad" / "recipes", path_line
+    assert ids_line.split(",") == ["ad-offboard-user"], ids_line
+    assert int(broken_line) == 0, (
+        "an installed server found an AD recipe file that does not load: "
+        "the launcher did not ship the recipe files next to the manifest."
+    )
+
+
 # ---- Test 5: the guided-setup report end-to-end ----------------------------
 
 
@@ -580,3 +686,205 @@ def test_installed_build_refuses_the_lab_approval_carve_out(installed_venv):
     )
     assert dev.returncode == 0, dev.stderr
     assert dev.stdout.split() == ["True", "True", "False"], dev.stdout
+
+
+# ---- Test 6: every data file the server reads beside its code ---------------
+
+
+def _data_files_probe() -> str:
+    """The ``-c`` program the installed venv runs.
+
+    It imports the modules that resolve a data file next to their own
+    code, prints the path each of them resolved to, and prints the
+    ``site-packages`` directory of the interpreter that resolved them.
+    The getter files are resolved the way the runtime resolves them
+    (``adapters/getters.py:587``): next to the installed module.
+    """
+    return (
+        "import importlib, json, pathlib, sysconfig\n"
+        "out = {'site': sysconfig.get_paths()['purelib'], 'files': {}, 'errors': []}\n"
+        f"pairs = {list(DATA_FILE_PATHS)!r}\n"
+        f"platforms = {list(GETTER_PLATFORMS)!r}\n"
+        "for mod_name, attr in pairs:\n"
+        "    try:\n"
+        "        mod = importlib.import_module(mod_name)\n"
+        "    except Exception as exc:\n"
+        "        out['errors'].append('import %s failed: %r' % (mod_name, exc))\n"
+        "        continue\n"
+        "    out['files']['%s.%s' % (mod_name, attr)] = str(getattr(mod, attr))\n"
+        "from newton_mcp.adapters import getters, registry\n"
+        "base = pathlib.Path(getters.__file__).parent\n"
+        "for platform in platforms:\n"
+        "    if platform not in registry.PLATFORMS:\n"
+        "        out['errors'].append('%s is not a registry platform' % platform)\n"
+        "    out['files']['adapters.getters.%s' % platform] = str(\n"
+        "        base / platform / 'getters.toml')\n"
+        "print(json.dumps(out))\n"
+    )
+
+
+def test_installed_data_files_are_present_next_to_the_installed_code(installed_venv):
+    """Every data file the server reads NEXT TO ITS CODE is in the
+    installed wheel, is a file, is not empty and lives under the
+    installed ``site-packages`` -- not in the repo checkout.
+
+    The paths under test are the ones the runtime resolves with
+    ``Path(__file__).with_name(...)``: the redactor's secret catalog
+    (``redact.py:40``), the AD queries (``ad/queryset.py:41``), the
+    collector and helper scripts (``ad/setupgen.py:85-90``,
+    ``ad/setupgen_write.py:80-84``, ``ad/build/bootstrap.py:116``) and
+    the getter files of the non-openwrt platforms
+    (``adapters/getters.py:587``).
+
+    A wheel that ships the Python code but not the data beside it
+    installs a server that cannot mask a secret, cannot read the
+    queries and cannot install a collector: the failure is at the first
+    call, on the device, not at the install.
+    """
+    base, venv, home = (
+        installed_venv["base"], installed_venv["venv"], installed_venv["home"],
+    )
+    env = _isolated_env(home)
+    proc = _run(venv, env, base, _data_files_probe())
+    assert proc.returncode == 0, (
+        f"the installed interpreter could not run the data-file probe:\n"
+        f"{proc.stderr}"
+    )
+    payload = json.loads(proc.stdout)
+    assert not payload["errors"], (
+        f"the installed package could not resolve its own data files: "
+        f"{payload['errors']}"
+    )
+
+    files = payload["files"]
+    expected = {f"{mod}.{attr}" for mod, attr in DATA_FILE_PATHS}
+    expected |= {f"adapters.getters.{platform}" for platform in GETTER_PLATFORMS}
+    assert set(files) == expected, (
+        f"the probe reported {sorted(files)} but the test expected "
+        f"{sorted(expected)}; the probe and the test disagree about "
+        f"which data files the runtime reads."
+    )
+
+    site = Path(payload["site"])
+    assert site.is_relative_to(venv), (
+        f"the installed interpreter reported site-packages {site}, which "
+        f"is not under the venv {venv}; the probe did not run in the "
+        f"installed copy."
+    )
+    assert GETTER_PLATFORMS, (
+        "no adapter platform ships a getters.toml in the source tree; "
+        "the getter files under test have gone."
+    )
+
+    for name, raw in sorted(files.items()):
+        path = Path(raw)
+        assert path.is_file(), (
+            f"{name} resolves to {path}, which is not a file: the wheel "
+            f"did not ship that data file next to the installed code."
+        )
+        assert path.stat().st_size > 0, (
+            f"{name} resolves to {path}, which is empty: the wheel "
+            f"shipped a stub instead of the data file."
+        )
+        assert path.is_relative_to(site), (
+            f"{name} resolves to {path}, which is not under the "
+            f"installed site-packages {site}: an installed server would "
+            f"read the wrong copy of that data file."
+        )
+        assert not path.is_relative_to(REPO_ROOT), (
+            f"{name} resolves to {path}, which is inside the repo "
+            f"checkout {REPO_ROOT}: the dev .pth file leaked into the "
+            f"subprocess's import system."
+        )
+
+
+# ---- Test 7: the installer ships every profile file the runtime reads ------
+
+
+def _installer_device_source_rows() -> dict[str, str]:
+    """``src -> dst`` of the installer's ``DEVICE_SOURCE_FILES`` array.
+
+    The array is the list of the files the installer copies into the
+    code root (``scripts/newton-install``): rows of
+    ``source|destination|mode``.
+    """
+    text = (REPO_ROOT / "scripts" / "newton-install").read_text(encoding="utf-8")
+    match = re.search(
+        r"^DEVICE_SOURCE_FILES=\(\n(.*?)^\)", text, re.S | re.M,
+    )
+    assert match is not None, (
+        "scripts/newton-install has no DEVICE_SOURCE_FILES=( ... ) array; "
+        "the installer does not say which files it ships."
+    )
+    rows: dict[str, str] = {}
+    for row in re.findall(r'"([^"]*)"', match.group(1)):
+        parts = row.split("|")
+        assert len(parts) == 3, (
+            f"the DEVICE_SOURCE_FILES row {row!r} is not source|destination|mode"
+        )
+        rows[parts[0]] = parts[1]
+    return rows
+
+
+def _tracked_files(*paths: str) -> list[str]:
+    """The tracked files under ``paths`` (repo-relative, git order)."""
+    proc = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "ls-files", "-z", "--", *paths],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return [path for path in proc.stdout.split("\0") if path]
+
+
+def _tracked_profile_files() -> list[str]:
+    """The tracked files under ``profiles/openwrt`` and ``profiles/ad``.
+
+    A README is not read by the runtime, so it is not a file the
+    installer has to ship.
+    """
+    return [
+        path for path in _tracked_files("profiles/openwrt", "profiles/ad")
+        if not Path(path).name.upper().startswith("README")
+    ]
+
+
+def test_every_runtime_profile_file_is_shipped_by_the_installer():
+    """Every profile file the runtime reads is a row of the installer's
+    ``DEVICE_SOURCE_FILES``.
+
+    The runtime reads the manifest, the tier files, the intents, the
+    recipe files and the fixes table out of ``$NEWTON_HOME/profiles``
+    (``probes.py:341``, ``guided.py:996``, ``recipes.py``,
+    ``ad/fixes.py``, ``ad/recipes.py``).  The installer is what puts
+    them there: a row of ``DEVICE_SOURCE_FILES`` copies one file into
+    the code root.
+
+    A profile file that is not a row is a file the runtime looks for on
+    every call and never finds: the server plans no fix, or refuses
+    with a file the owner never sees.
+    """
+    rows = _installer_device_source_rows()
+    wanted = _tracked_profile_files()
+    assert wanted, (
+        "no tracked profile file was found under profiles/openwrt or "
+        "profiles/ad; the set of runtime profile files has gone."
+    )
+    missing = sorted(path for path in wanted if path not in rows)
+    assert not missing, (
+        f"the installer does not ship these profile files the runtime "
+        f"reads: {missing}. They are not a row of the DEVICE_SOURCE_FILES "
+        f"array of scripts/newton-install, so an installed server looks "
+        f"for them next to the manifest and never finds them."
+    )
+    # and the other way round: a row that names a profile file which is
+    # not in the tree is a stale row (the install would fail on it).
+    tracked_profiles = set(_tracked_files("profiles"))
+    stale = sorted(
+        src for src in rows
+        if src.startswith("profiles/") and src not in tracked_profiles
+    )
+    assert not stale, (
+        f"the installer ships profile files that are not tracked under "
+        f"profiles/openwrt or profiles/ad: {stale}"
+    )

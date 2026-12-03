@@ -21,9 +21,10 @@ PRIVATE_LAYOUT = RELEASE_README.exists()
 
 _BACKTICKED_NAME = re.compile(r"`(newton_[A-Za-z0-9_]+)`")
 
-# The recipe tools (1.6.1) are named in the owner docs from this release on:
-# the release packet ships the README and SKILL.md text of the two tools.
-TOOLS_TEXT_PENDING = frozenset()
+# The tools the server has and the owner docs do not name yet.  Empty from
+# 1.6.2 on: the release packet of 1.6.2 names the fix tool of the AD audit
+# and the five AD recipe tools in the owner docs and counts the tools again.
+TOOLS_TEXT_PENDING: frozenset[str] = frozenset()
 
 # The tools the server has and SKILL.md does not name yet.  The newton-ad
 # part of SKILL.md is written by the maintainer, not with the code
@@ -43,6 +44,23 @@ SKILL_TEXT_PENDING = frozenset(
         "newton_ad_build_plan",
         "newton_ad_build_run",
         "newton_ad_build_status",
+        # The fix tool of the AD audit (1.6.2): its SKILL.md text is the
+        # maintainer's, like the text of every other AD tool.
+        "newton_ad_plan_fix",
+        # The two AD recipe tools (1.6.2): their SKILL.md text is the
+        # maintainer's too, like the text of every other AD tool.  They
+        # are named here as well as in TOOLS_TEXT_PENDING, so the set
+        # says what it waits for.
+        # 1.6.2: newton_ad_list_recipes and newton_ad_plan_recipe
+        "newton_ad_list_recipes",
+        "newton_ad_plan_recipe",
+        # 1.6.2: newton_ad_apply_recipe
+        "newton_ad_apply_recipe",
+        # 1.6.2: newton_ad_recipe_status and newton_ad_abort_recipe
+        "newton_ad_recipe_status",
+        "newton_ad_abort_recipe",
+        # the tools the owner docs do not name yet
+        *TOOLS_TEXT_PENDING,
     }
 )
 
@@ -94,6 +112,10 @@ def test_skill_table_matches_tool_names() -> None:
 
     The two AD tools are the exception while their SKILL.md text is
     pending (see SKILL_TEXT_PENDING).
+
+    1.6.2 adds the AD recipe tools newton_ad_list_recipes and newton_ad_plan_recipe, so the pinned set moved.
+    1.6.2 adds newton_ad_apply_recipe, so the pinned set moved.
+    1.6.2 adds newton_ad_recipe_status and newton_ad_abort_recipe, so the pinned set moved.
     """
     skill_text = SKILL_MD.read_text(encoding="utf-8")
     table_names = _mcp_tool_table_names(skill_text)
@@ -117,27 +139,28 @@ AD_TOOL_NAMES = frozenset(name for name in server.TOOL_NAMES if name.startswith(
 
 
 def test_the_release_readme_counts_the_tools() -> None:
-    """The public README names all thirty tools it documents on its
-    feature line and says thirty tools on its layout line.
+    """The public README names all thirty-six tools on its feature line and
+    says thirty-six tools on its layout line.
 
-    The two recipe tools (1.6.1) are named in the owner docs from this
-    release on (TOOLS_TEXT_PENDING is empty).
+    1.6.2 names the fix tool of the AD audit and the five AD recipe tools
+    in the owner docs (TOOLS_TEXT_PENDING is empty), so every tool of the
+    server is on the line.
     """
     text = _release_readme().read_text(encoding="utf-8")
-    assert len(server.TOOL_NAMES) == 30 and len(AD_TOOL_NAMES) == 9
+    assert len(server.TOOL_NAMES) == 36 and len(AD_TOOL_NAMES) == 15
     documented = set(server.TOOL_NAMES) - TOOLS_TEXT_PENDING
-    assert len(documented) == 30, sorted(TOOLS_TEXT_PENDING)
+    assert len(documented) == 36, sorted(TOOLS_TEXT_PENDING)
     feature = [
         line
         for line in text.splitlines()
         if "newton_list_devices" in line and "newton_read" in line
     ]
     assert feature, "the release README has no feature line listing newton tools"
-    assert "thirty tools" in feature[0]
+    assert "thirty-six tools" in feature[0]
     for name in sorted(documented):
         assert name in feature[0], f"the feature line does not list {name}"
     layout = [line for line in text.splitlines() if line.startswith("mcp/newton_mcp/ ")]
-    assert layout and "(thirty tools)" in layout[0]
+    assert layout and "(thirty-six tools)" in layout[0]
 
 
 @pytest.mark.skipif(
@@ -145,10 +168,11 @@ def test_the_release_readme_counts_the_tools() -> None:
     reason="README.md is the release README in the public tree; the test above covers it",
 )
 def test_readme_counts_and_tools() -> None:
-    """README lists the thirty tools it documents and every tool name.
+    """README lists the thirty-six tools it documents and every tool name.
 
-    The two recipe tools (1.6.1) are named in the owner docs from this
-    release on (TOOLS_TEXT_PENDING is empty).
+    The fix tool of the AD audit and the five AD recipe tools (1.6.2) are
+    named in the owner docs from this release on (TOOLS_TEXT_PENDING is
+    empty).
     """
     readme_text = README_MD.read_text(encoding="utf-8")
     # The word "eleven tools" must not appear anywhere.
@@ -157,7 +181,7 @@ def test_readme_counts_and_tools() -> None:
     )
     documented = set(server.TOOL_NAMES) - TOOLS_TEXT_PENDING
 
-    # The MCP server feature line mentions 'thirty tools' and every tool name.
+    # The MCP server feature line mentions 'thirty-six tools' and every tool name.
     feature_lines = [
         line
         for line in readme_text.splitlines()
@@ -165,15 +189,15 @@ def test_readme_counts_and_tools() -> None:
     ]
     assert feature_lines, "README.md has no feature line listing newton tools"
     feature_line = feature_lines[0]
-    assert "thirty tools" in feature_line, (
-        f"Feature line does not say 'thirty tools': {feature_line[:120]!r}"
+    assert "thirty-six tools" in feature_line, (
+        f"Feature line does not say 'thirty-six tools': {feature_line[:120]!r}"
     )
     for tool_name in sorted(documented):
         assert tool_name in feature_line, (
             f"Feature line does not list {tool_name}"
         )
 
-    # The repository-layout line for mcp/newton_mcp/ says "(thirty tools)".
+    # The repository-layout line for mcp/newton_mcp/ says "(thirty-six tools)".
     layout_lines = [
         line
         for line in readme_text.splitlines()
@@ -183,8 +207,8 @@ def test_readme_counts_and_tools() -> None:
         "README.md has no repository-layout line for mcp/newton_mcp/"
     )
     layout_line = layout_lines[0]
-    assert "(thirty tools)" in layout_line, (
-        f"Layout line does not say '(thirty tools)': {layout_line!r}"
+    assert "(thirty-six tools)" in layout_line, (
+        f"Layout line does not say '(thirty-six tools)': {layout_line!r}"
     )
 
 
@@ -243,14 +267,13 @@ _NUMBER_WORD_TOOLS = re.compile(
 def test_setup_clients_tool_count_matches_the_server() -> None:
     """docs/SETUP-CLIENTS.md names no tool count but the server's own.
 
-    The server has thirty tools and the two recipe tools (1.6.1) are
-    named in the owner docs from this release on (TOOLS_TEXT_PENDING is
-    empty), so the document names the thirty tools of this release.
+    The server has thirty-six tools and the owner docs name all of them
+    (TOOLS_TEXT_PENDING is empty from 1.6.2 on).
     """
-    assert len(server.TOOL_NAMES) == 30
+    assert len(server.TOOL_NAMES) == 36
     text = SETUP_CLIENTS_MD.read_text(encoding="utf-8")
     counts = {match.group(1).lower() for match in _NUMBER_WORD_TOOLS.finditer(text)}
-    assert counts <= {"thirty"}, (
+    assert counts <= {"thirty-six"}, (
         f"docs/SETUP-CLIENTS.md says {sorted(counts)} tools; the server has "
         f"{len(server.TOOL_NAMES) - len(TOOLS_TEXT_PENDING)} documented tools"
     )

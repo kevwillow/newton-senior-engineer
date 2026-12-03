@@ -42,6 +42,11 @@ PASSPHRASE = "correct horse battery staple"
 WIN_DOMAIN_GUID = "af9619ff-8b86-d011-b42d-00c04fc964ff"
 SAMBA_DOMAIN_GUID = "bf9619ff-8b86-d011-b42d-00c04fc964ff"
 
+#: The objectGUID of a delegated location, one per platform of the
+#: printed entries.
+WIN_DELEGATED_GUID = "0a9619ff-8b86-d011-b42d-00c04fc964ff"
+SAMBA_DELEGATED_GUID = "1a9619ff-8b86-d011-b42d-00c04fc964ff"
+
 #: The GUID of a schema object, of any shape.
 GUID_RE = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
@@ -887,6 +892,55 @@ def test_the_entry_prints_the_guid_of_the_domain_head(
         assert guid_at == domain_at + 1
 
 
+def test_the_entry_prints_the_delegated_ous(
+    windows_script: str, samba_script: str, tmp_path: Path
+) -> None:
+    """The entry carries the objectGUID of every delegated location.
+
+    Only an ``ou`` param of an AD recipe is checked against them, so the
+    entry has to name them, in the order of the delegated locations.
+    """
+    assert "delegated_ous = [" in windows_script
+    assert "delegated_ous = [" in samba_script
+
+    for lines in (
+        _windows_entry_lines(windows_script, tmp_path),
+        _samba_entry_lines(samba_script, tmp_path),
+    ):
+        block = _entry_block(lines)
+        assert any(line.startswith("delegated_ous = ") for line in block)
+        domain_at = next(
+            index for index, line in enumerate(block) if line.startswith("ad_domain = ")
+        )
+        guid_at = next(
+            index
+            for index, line in enumerate(block)
+            if line.startswith("ad_domain_guid = ")
+        )
+        delegated_at = next(
+            index
+            for index, line in enumerate(block)
+            if line.startswith("delegated_ous = ")
+        )
+        assert delegated_at == guid_at + 1
+
+
+def test_a_delegated_guid_that_is_not_a_guid_stops_the_setup(
+    windows_script: str, samba_script: str
+) -> None:
+    """The guids of the delegated locations are read in the pre-checks.
+
+    A guid that is not a guid stops the setup before step 1, where
+    nothing has been changed yet.
+    """
+    for script in (windows_script, samba_script):
+        prechecks = _step(script, 0)
+        assert "the objectGUID of a delegated location is not a guid" in prechecks
+        assert "objectGUID" in prechecks
+    assert "ldif_value objectGUID" in samba_script
+    assert "Get-ADObject -Identity $ou -Properties objectGuid" in windows_script
+
+
 # ---- the domain device of the entry -------------------------------------------
 
 
@@ -1080,6 +1134,10 @@ def test_the_printed_entries_load_through_the_inventory(
         "[devices.windc1]": WIN_DOMAIN_GUID,
         "[devices.sambadc1]": SAMBA_DOMAIN_GUID,
     }
+    delegated = {
+        "[devices.windc1]": WIN_DELEGATED_GUID,
+        "[devices.sambadc1]": SAMBA_DELEGATED_GUID,
+    }
     blocks = []
     for lines in (
         _windows_entry_lines(windows_script, tmp_path),
@@ -1094,6 +1152,10 @@ def test_the_printed_entries_load_through_the_inventory(
                 line = f'known_hosts = "{known_hosts}"'
             elif line.startswith("ad_domain_guid"):
                 line = f'ad_domain_guid = "{guids[header]}"'
+            elif line.startswith("delegated_ous"):
+                # The guids of the delegated locations are read on the
+                # controller, so the printed line is empty here.
+                line = f'delegated_ous = ["{delegated[header]}"]'
             filled.append(line)
         blocks.append("\n".join(filled))
     path = tmp_path / "devices.toml"

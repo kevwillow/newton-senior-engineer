@@ -28,6 +28,7 @@ def run(script, *args, env=None):
 
 
 def make_install_repo(tmp_path):
+    """1.6.2: the installer ships the AD recipe file, so the pinned list moved."""
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
     (repo / "mcp").mkdir()
@@ -65,6 +66,8 @@ def make_install_repo(tmp_path):
         "profiles/openwrt/recipes/guest-network.toml",
         "profiles/openwrt/recipes/port-forward.toml",
         "profiles/openwrt/recipes/wireguard.toml",
+        "profiles/ad/fixes.toml",
+        "profiles/ad/recipes/ad-offboard-user.toml",
     ):
         path = repo / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -4184,6 +4187,7 @@ def test_doctor_repo_copy_never_reexecs_r2_03(doctor_env):
 def run_install_code_root(
     tmp_path, *, build_ok=True, old_tree=True, leftover_old=False, signal=False,
 ):
+    """1.6.2: the installer ships the AD recipe file, so the pinned list moved."""
     snap = tmp_path / "snap"
     snap.mkdir(parents=True)
     (snap / "scripts").mkdir()
@@ -4211,6 +4215,8 @@ def run_install_code_root(
         "profiles/openwrt/recipes/guest-network.toml",
         "profiles/openwrt/recipes/port-forward.toml",
         "profiles/openwrt/recipes/wireguard.toml",
+        "profiles/ad/fixes.toml",
+        "profiles/ad/recipes/ad-offboard-user.toml",
     ):
         path = snap / rel
         path.parent.mkdir(parents=True, exist_ok=True)

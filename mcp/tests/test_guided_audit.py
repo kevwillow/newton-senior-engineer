@@ -301,12 +301,23 @@ def test_services_always_reports_the_fixed_gap_without_an_item_verdict(
 def test_tool_registration_schema_list_and_audit_log_are_pinned(
     configured_newton, monkeypatch
 ):
+    """1.6.2 adds the AD recipe tools newton_ad_list_recipes and newton_ad_plan_recipe, so the pinned count moved.
+
+    1.6.2 adds newton_ad_apply_recipe, so the pinned count moved.
+
+    1.6.2 adds newton_ad_recipe_status and newton_ad_abort_recipe, so the pinned count moved.
+    """
     device_text = "DEVICE_TEXT_MUST_NOT_REACH_AUDIT"
     responses = _responses()
     responses["netstat -tulpn"] = (0, device_text, "")
     _fake_ssh(monkeypatch, responses)
 
-    assert len(server.TOOL_NAMES) == 30
+    # The two AD recipe tools (1.6.2) joined the server, so the count
+    # of the tools moved from 31 to 33.
+    # 1.6.2: newton_ad_list_recipes and newton_ad_plan_recipe
+    # 1.6.2: newton_ad_apply_recipe
+    # 1.6.2: newton_ad_recipe_status and newton_ad_abort_recipe
+    assert len(server.TOOL_NAMES) == 36
     assert "newton_guided_audit" in server.TOOL_NAMES
 
     from mcp.shared.memory import create_connected_server_and_client_session

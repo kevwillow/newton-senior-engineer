@@ -439,7 +439,10 @@ perform_install
 
 
 def make_install_repo(tmp_path):
-    """A git repo with every path the installer's snapshot needs."""
+    """A git repo with every path the installer's snapshot needs.
+
+    1.6.2: the installer ships the AD recipe file, so the pinned list moved.
+    """
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
     (repo / "mcp").mkdir()
@@ -466,6 +469,8 @@ def make_install_repo(tmp_path):
         "profiles/openwrt/recipes/guest-network.toml",
         "profiles/openwrt/recipes/port-forward.toml",
         "profiles/openwrt/recipes/wireguard.toml",
+        "profiles/ad/fixes.toml",
+        "profiles/ad/recipes/ad-offboard-user.toml",
     ):
         path = repo / rel
         path.parent.mkdir(parents=True, exist_ok=True)

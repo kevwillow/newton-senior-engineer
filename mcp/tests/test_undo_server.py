@@ -323,7 +323,17 @@ def test_un01_receipt_names_the_original_change(
 
 
 def test_un01_tool_is_registered_for_openwrt_only() -> None:
-    assert len(server.TOOL_NAMES) == 30
+    """1.6.2 adds the AD recipe tools newton_ad_list_recipes and newton_ad_plan_recipe, so the pinned count moved.
+
+    1.6.2 adds newton_ad_apply_recipe, so the pinned count moved.
+    1.6.2 adds newton_ad_recipe_status and newton_ad_abort_recipe, so the pinned count moved.
+    """
+    # The two AD recipe tools (1.6.2) joined the server, so the count
+    # of the tools moved from 31 to 33.
+    # 1.6.2: newton_ad_list_recipes and newton_ad_plan_recipe
+    # 1.6.2: newton_ad_apply_recipe
+    # 1.6.2: newton_ad_recipe_status and newton_ad_abort_recipe
+    assert len(server.TOOL_NAMES) == 36
     assert "newton_plan_undo" in server.TOOL_NAMES
     assert "newton_plan_undo" in server.registry.capabilities("openwrt").tools
     for platform in ("routeros", "vyos", "junos", "eos", "iosxe", "fortios"):

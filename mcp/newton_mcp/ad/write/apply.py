@@ -73,8 +73,19 @@ TIMEOUT_S = 120.0
 #: before the DC runs its own undo.
 READBACK_RESERVE_S = float(transport.TIMEOUT_S) + 30.0
 
+#: The answer to a step that is not sent any more: the window of the run
+#: is over, so nothing of this step goes out.
+PAST_CUTOFF_MESSAGE = (
+    "The window of the run is over, so this step was not sent and nothing "
+    "changed with it. The steps that were armed are put back."
+)
+
 #: The state of a receipt.
 STATE_CONFIRMED = "confirmed"
+#: A step of a recipe stays armed until every step of the run verified:
+#: the confirm goes out later, in the order the steps were applied, so
+#: nothing is confirmed while the run is still going.
+STATE_HELD = "held"
 STATE_NOT_TESTED = "not_tested"
 STATE_CONFLICT = "conflict"
 STATE_REFUSED = "refused"
@@ -789,6 +800,10 @@ def _load_plan(plan_id: str, domain: str | None = None) -> dict[str, Any]:
         raise WriteError("the plan belongs to another domain")
     if not isinstance(plan, dict) or plan.get("plan_id") != plan_id:
         raise WriteError("the plan record is not found or is invalid")
+    if "recipe_id" in plan:
+        # A step of a recipe is applied by the recipe tools, in the order
+        # of the recipe: never one plan at a time.
+        raise WriteError("this plan is a step of a recipe; use the recipe tools")
     return plan
 
 
@@ -827,6 +842,19 @@ def _request_of(plan: Mapping[str, Any], approval: Mapping[str, Any]) -> dict[st
     if isinstance(secret, str):
         payload["secret"] = secret
     return payload
+
+
+def _plan_record_on_disk(plan_id: str) -> bool:
+    """Whether the plan of this change is a file under ``ad-plans/``.
+
+    A step of a recipe has no plan file: its plan lives in the record of
+    the recipe, and a plan file would give the change tools a step they
+    must never apply on their own.
+    """
+    try:
+        return store.plan_path(plan_id).exists()
+    except OSError:
+        return False
 
 
 def _drop_secret(plan_id: str, plan: Mapping[str, Any]) -> str | None:
@@ -1006,6 +1034,46 @@ APPLY_BUSY_MESSAGE = (
 )
 
 
+class PlanLockError(Exception):
+    """The lock of a plan could not be taken on this host."""
+
+    #: The lock file of the plan could not be opened.
+    UNAVAILABLE = "unavailable"
+
+    #: The lock of the plan is held by another run of it.
+    BUSY = "busy"
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def _take_plan_lock(plan_id: str) -> int:
+    """The lock of one plan: one apply of a plan at a time on this host.
+
+    The lock file sits beside the receipts and holds mode 0600.  A lock
+    that is held is another run of the same plan on this host.
+
+    kiss: one host only; two Newton hosts sharing a plan are not locked.
+    """
+    directory = store.receipts_dir()
+    try:
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        lock = os.open(directory / f".{store.receipt_path(plan_id).stem}.lock",
+                       os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        raise PlanLockError(PlanLockError.UNAVAILABLE) from None
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(lock)
+        raise PlanLockError(PlanLockError.BUSY) from None
+    except OSError:
+        os.close(lock)
+        raise
+    return lock
+
+
 def _reads_pending(plan_id: str) -> bool:
     """Whether the plan's receipt reads pending (an earlier attempt's); a
     receipt that cannot be read is taken for one."""
@@ -1031,13 +1099,18 @@ def apply_change(plan_id: str, **kwargs: Any) -> dict[str, Any]:
     # status and abort give, before any path is built from it.
     if not isinstance(plan_id, str) or store.PLAN_ID_RE.fullmatch(plan_id) is None:
         raise WriteError("the plan record is not found or is invalid")
-    # kiss: one host only; two Newton hosts sharing a plan are not locked.
-    directory = store.receipts_dir()
     try:
-        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        lock = os.open(directory / f".{store.receipt_path(plan_id).stem}.lock",
-                       os.O_RDWR | os.O_CREAT, 0o600)
-    except OSError:
+        lock = _take_plan_lock(plan_id)
+    except PlanLockError as exc:
+        if exc.code == PlanLockError.BUSY:
+            return {
+                "result": "error",
+                "plan_id": plan_id,
+                "state": STATE_REPLAY,
+                "code": "not_sent",
+                "message": APPLY_BUSY_MESSAGE,
+                "dcs": {},
+            }
         return {
             "result": "error",
             "plan_id": plan_id,
@@ -1051,17 +1124,6 @@ def apply_change(plan_id: str, **kwargs: Any) -> dict[str, Any]:
             "receipt_error": PENDING_ERROR_MESSAGE,
         }
     try:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return {
-                "result": "error",
-                "plan_id": plan_id,
-                "state": STATE_REPLAY,
-                "code": "not_sent",
-                "message": APPLY_BUSY_MESSAGE,
-                "dcs": {},
-            }
         return _apply_change(plan_id, **kwargs)
     finally:
         os.close(lock)
@@ -1082,15 +1144,61 @@ def _apply_change(
 ) -> dict[str, Any]:
     """Apply one approved change and verify it on every DC with a write entry.
 
+    The plan and its approval are loaded here and the work itself is
+    done by ``_apply_loaded``: a step of a recipe is applied by the run
+    of the recipe, which loads the plan of the step itself.
+    """
+    plan = _load_plan(plan_id, domain)
+    approval = _load_approval(plan_id)
+    return _apply_loaded(
+        plan_id,
+        plan,
+        approval,
+        send=send,
+        preflight=preflight,
+        devices=devices,
+        poll_s=poll_s,
+        timeout_s=timeout_s,
+        sleep=sleep,
+        clock=clock,
+        now=now,
+    )
+
+
+def _apply_loaded(
+    plan_id: str,
+    plan: Mapping[str, Any],
+    approval: Mapping[str, Any],
+    *,
+    hold: bool = False,
+    deadline: float | None = None,
+    send: Send | None = None,
+    preflight: Callable[[Any, Mapping[str, Any]], None] | None = None,
+    devices: Mapping[str, Any] | None = None,
+    poll_s: float = POLL_S,
+    timeout_s: float = TIMEOUT_S,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """The work of one apply: the plan is loaded and the approval signed.
+
     The DCs are the write entries of the inventory that name the domain: a
     DC of the domain without a write entry is never read.
 
     Before the apply is sent, and once the runner's pre-flight has passed,
     a pending receipt (apply_unknown) is written and fsynced; when it
     cannot be written, nothing is sent.  The final receipt replaces it.
+
+    ``hold`` keeps the change armed instead of confirming it: when every
+    DC showed the after-image, nothing is sent and the receipt reads
+    ``held``.  A step of a recipe is applied that way, so every step of
+    the run is armed before any of them is confirmed.
+
+    ``deadline`` is the last moment of the run, on the clock of the
+    caller: a step that would not fit before it is not sent at all, and
+    the read-back stops there too.
     """
-    plan = _load_plan(plan_id, domain)
-    approval = _load_approval(plan_id)
     inventory_devices = _plan.load_devices(devices)
     dcs = inventory.domain_dcs(inventory_devices, str(plan["device"]))
     if not dcs:
@@ -1167,6 +1275,17 @@ def _apply_change(
                 prior = store.read_json(store.receipt_path(plan_id))
         except (OSError, ValueError):
             prior = None
+    if deadline is not None and clock() + float(transport.TIMEOUT_S) > deadline:
+        # The window of the run is over: nothing of this step goes out and
+        # nothing is written on this host.
+        return {
+            "result": "error",
+            "plan_id": plan_id,
+            "state": STATE_REFUSED,
+            "code": "past_cutoff",
+            "message": PAST_CUTOFF_MESSAGE,
+            "dcs": {},
+        }
     created = datetime.now(timezone.utc) if now is None else now
     lost: BaseException | None = None
     secret_error: str | None = None
@@ -1196,7 +1315,7 @@ def _apply_change(
             answer = None
             lost = exc
         finally:
-            if not _refused_before_send(lost):
+            if not _refused_before_send(lost) and _plan_record_on_disk(plan_id):
                 secret_error = _drop_secret(plan_id, plan)
     unlock = plan.get("verb") == "unlock"
     if answer is None and pending and _refused_before_send(lost):
@@ -1400,6 +1519,10 @@ def _apply_change(
     readback_deadline = apply_started + max(
         TIMEOUT_S, float(plan["window"]) - READBACK_RESERVE_S
     )
+    if deadline is not None:
+        # The window of the run ends the read-back: no read starts after
+        # it, so the step never waits past the cutoff of the run.
+        readback_deadline = min(readback_deadline, deadline)
     if send is None:
         def reader(device: Any, body: Mapping[str, Any], session_s: float) -> dict[str, Any]:
             return transport.send(device, body, timeout_s=session_s)
@@ -1411,6 +1534,33 @@ def _apply_change(
         isinstance(one, dict) and one.get("state") == "matched"
         for one in states.values()
     )
+    if hold and every:
+        # The change stays armed: the recipe confirms it after every step
+        # of the run verified, so nothing is confirmed here.
+        receipt = {
+            "v": 1,
+            "plan_id": plan_id,
+            "txid": plan["txid"],
+            "device": plan["device"],
+            "verb": plan["verb"],
+            "risk": plan.get("risk"),
+            "window": plan.get("window"),
+            "target": plan.get("target"),
+            "before": plan.get("before"),
+            "after": plan.get("after"),
+            "state": STATE_HELD,
+            "code": "ok",
+            "dcs": states,
+            "created_at": created.isoformat(),
+        }
+        receipt_error = _write_receipt(plan_id, receipt)
+        return _with_receipt_error({
+            "result": "ok",
+            "plan_id": plan_id,
+            "state": STATE_HELD,
+            "code": "ok",
+            "dcs": states,
+        }, receipt_error, secret_error)
     # The undo answer of an automatic abort: what it restored and what it
     # left changed, so the owner is told about the conflicts.
     undo: dict[str, Any] = {}

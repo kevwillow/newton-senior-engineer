@@ -1109,6 +1109,10 @@ def test_the_parse_of_a_rendered_line_is_the_same_statement() -> None:
 #     line is a lost revert and not an armed failure.
 # 14. An approval note for a platform that cannot write: the note
 #     belongs to the platforms that write (the review-fix tests).
+# 15. A failure check that looks for the words anywhere in the output:
+#     the words are matched at the start of a line, so a value that
+#     holds one of them (a comment with "expected" in it) is not a
+#     refusal (the refusal tests).
 
 
 # ---- review fixes ----------------------
@@ -1290,6 +1294,81 @@ def test_a_refusal_with_an_empty_output_is_a_failure() -> None:
     assert rw._is_failure(_out("", exit_code=1)) is True
     assert rw._is_failure(_out("", exit_code=0)) is False
     assert rw._is_failure(_out("failure: no such item", exit_code=0)) is True
+
+
+# ---- the refusal is a line of its own ----------------------
+#
+# The device prints a refusal as a line of its own, so the words are
+# matched at the start of a line (after the spaces the device prints).
+# A value that holds one of the words, like a comment with "expected" in
+# it, is data and never a refusal.
+
+# The refusals the device prints, one word of the list of the ops at a time.
+REFUSAL_LINES = (
+    "failure: cannot save the backup",
+    "bad command name add",
+    "invalid value for argument address (/ip/address/add; line 1)",
+    "expected word",
+)
+
+# The outputs that hold one of the words inside a value.
+VALUE_LINES = (
+    '  0  comment="expected value"',
+    "add address=192.0.2.1/24 comment=expected",
+    "  name=host comment=invalid value",
+    'comment="bad command name here"',
+    'comment="failure: nothing happened"',
+)
+
+
+def test_a_refusal_at_the_start_of_a_line_is_a_failure() -> None:
+    """Every refusal the device prints starts a line of its own."""
+    for refusal in REFUSAL_LINES:
+        assert rw._is_failure(_out(refusal, exit_code=0)) is True, refusal
+        assert rw._is_failure(_out("", stderr=refusal, exit_code=0)) is True, refusal
+        # the spaces the device prints in front of the line do not matter
+        assert rw._is_failure(_out(f"   {refusal}", exit_code=0)) is True, refusal
+
+
+def test_a_word_inside_a_value_is_not_a_refusal() -> None:
+    """A value that holds one of the words is data and never a refusal."""
+    for text in VALUE_LINES:
+        assert rw._is_failure(_out(text, exit_code=0)) is False, text
+        assert rw._is_failure(_out("", stderr=text, exit_code=0)) is False, text
+
+
+def test_the_arm_with_a_comment_in_its_output_is_armed() -> None:
+    """The arm works when the output carries a comment with a word in it.
+
+    The word "expected" is a refusal of the device when it starts a
+    line and a comment of the owner when it does not, so an arm that
+    answered with a comment is not a failed arm.
+    """
+    device = FakeChr(
+        arm_output=(
+            "Configuration backup saved\n"
+            "armed for 23:31:23\n"
+            '  0  comment="expected value"'
+        )
+    )
+    statements = rw.parse_lines("\n".join(STATEMENTS))
+
+    result = rw.RouterosOps().apply(device, statements, 120)
+
+    assert result == "committed"
+    assert "/system identity set name=p11-chr" in device.remotes
+
+
+def test_the_arm_with_a_refusal_in_its_output_is_not_armed() -> None:
+    """Every refusal at the start of a line stops the change."""
+    for refusal in REFUSAL_LINES:
+        device = FakeChr(arm_output=refusal)
+        statements = rw.parse_lines("\n".join(STATEMENTS))
+
+        result = rw.RouterosOps().apply(device, statements, 120)
+
+        assert result == "armed_failed", refusal
+        assert "/system identity set name=p11-chr" not in device.remotes, refusal
 
 
 def test_the_reserved_name_is_refused_in_any_case() -> None:

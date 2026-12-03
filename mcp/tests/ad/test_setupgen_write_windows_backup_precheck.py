@@ -45,6 +45,7 @@ from windows_run import (
     DEFAULT_DC_POLICY_GUID,
     DOMAIN,
     DOMAIN_DN,
+    DELEGATED_GUID,
     DOMAIN_HEAD_GUID,
     DEVICE,
     HOST,
@@ -128,6 +129,8 @@ def policy_model(tmp_path: Path, **overrides: Any) -> dict[str, Any]:
 
     The folder of the sandbox stands for the share of the SYSVOL of the
     PDC: the fake serves the path of the share from it.
+
+    1.6.2: the AD write setup prints the delegated_ous line of the inventory entry, so the pinned output moved.
     """
     policy = tmp_path / "policy"
     machine = policy / "Machine" / "Microsoft" / "Windows NT" / "SecEdit"
@@ -148,7 +151,14 @@ def policy_model(tmp_path: Path, **overrides: Any) -> dict[str, Any]:
                 # entry.
                 "objectGuid": DOMAIN_HEAD_GUID,
             },
-            {"DistinguishedName": OU, "objectClass": ["organizationalUnit"]},
+            {
+                "DistinguishedName": OU,
+                "objectClass": ["organizationalUnit"],
+                # The delegated location carries its objectGUID: the
+                # setup reads it to print the delegated_ous of the
+                # entry.
+                "objectGuid": DELEGATED_GUID,
+            },
             reset_password_right(),
             {
                 "DistinguishedName": (

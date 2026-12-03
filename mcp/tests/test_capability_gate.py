@@ -36,6 +36,15 @@ DEVICE_TOOLS = {
     "newton_list_getters",
     "newton_ad_audit",
     "newton_ad_plan_change",
+    "newton_ad_plan_fix",
+    # 1.6.2: newton_ad_list_recipes and newton_ad_plan_recipe
+    "newton_ad_list_recipes",
+    "newton_ad_plan_recipe",
+    # 1.6.2: newton_ad_apply_recipe
+    "newton_ad_apply_recipe",
+    # 1.6.2: newton_ad_recipe_status and newton_ad_abort_recipe
+    "newton_ad_recipe_status",
+    "newton_ad_abort_recipe",
     "newton_ad_apply_change",
     "newton_ad_change_status",
     "newton_ad_abort_change",
@@ -80,6 +89,20 @@ TOOL_KWARGS: dict[str, dict[str, Any]] = {
     "newton_list_getters": {"device": "vy1"},
     "newton_ad_audit": {"device": "vy1"},
     "newton_ad_plan_change": {"device": "vy1", "verb": "uac-clear"},
+    "newton_ad_plan_fix": {
+        "device": "vy1",
+        "audit_device": "vy1",
+        "check_id": "AD-A-08",
+        "object_sid": "S-1-5-21-1-2-3-1005",
+    },
+    # 1.6.2: newton_ad_list_recipes and newton_ad_plan_recipe
+    "newton_ad_list_recipes": {"device": "vy1"},
+    "newton_ad_plan_recipe": {"device": "vy1", "recipe": "ad-offboard-user"},
+    # 1.6.2: newton_ad_apply_recipe
+    "newton_ad_apply_recipe": {"device": "vy1", "recipe_id": "0" * 32},
+    # 1.6.2: newton_ad_recipe_status and newton_ad_abort_recipe
+    "newton_ad_recipe_status": {"device": "vy1", "recipe_id": "0" * 32},
+    "newton_ad_abort_recipe": {"device": "vy1", "recipe_id": "0" * 32},
     "newton_ad_apply_change": {"device": "vy1", "plan_id": "0" * 32},
     "newton_ad_change_status": {"device": "vy1", "plan_id": "0" * 32},
     "newton_ad_abort_change": {"device": "vy1", "plan_id": "0" * 32},
@@ -226,7 +249,12 @@ def _newton_service_method(node: ast.Module, name: str) -> ast.FunctionDef:
 
 
 def test_mv1_3_01_tool_names_partition_into_device_and_no_device_tools() -> None:
-    """A future device tool must be added to one explicit gate set."""
+    """A future device tool must be added to one explicit gate set.
+
+    1.6.2 adds the AD recipe tools newton_ad_list_recipes and newton_ad_plan_recipe, so the pinned set moved.
+    1.6.2 adds newton_ad_apply_recipe, so the pinned set moved.
+    1.6.2 adds newton_ad_recipe_status and newton_ad_abort_recipe, so the pinned set moved.
+    """
     signature_device_tools = {
         name
         for name in server.TOOL_NAMES
@@ -244,7 +272,12 @@ def test_mv1_3_01_tool_names_partition_into_device_and_no_device_tools() -> None
 def test_mv1_3_01_device_tool_refuses_vyos_before_any_process(
     capability_lab: _GateLab, tool: str
 ) -> None:
-    """Tools outside the platform capability set fail closed."""
+    """Tools outside the platform capability set fail closed.
+
+    1.6.2 adds the AD recipe tools newton_ad_list_recipes and newton_ad_plan_recipe, so the pinned set moved.
+    1.6.2 adds newton_ad_apply_recipe, so the pinned set moved.
+    1.6.2 adds newton_ad_recipe_status and newton_ad_abort_recipe, so the pinned set moved.
+    """
     result = getattr(server, tool)(**TOOL_KWARGS[tool])
 
     assert result == {"error": f"{tool} is not available for platform vyos"}
@@ -276,13 +309,27 @@ def test_mv1_3_02_guided_audit_refuses_vyos_before_openwrt_reads(
 def test_mv1_3_03_openwrt_capabilities_and_device_lookup_are_unchanged(
     capability_lab: _GateLab,
 ) -> None:
-    """OpenWrt still exposes every current tool and resolves quasar."""
+    """OpenWrt still exposes every current tool and resolves quasar.
+
+    1.6.2 adds the AD recipe tools newton_ad_list_recipes and newton_ad_plan_recipe, so the pinned set moved.
+    1.6.2 adds newton_ad_apply_recipe, so the pinned set moved.
+    1.6.2 adds newton_ad_recipe_status and newton_ad_abort_recipe, so the pinned set moved.
+    """
     assert registry.capabilities("openwrt").tools == server.TOOL_NAMES - {
         "newton_get_state",
         "newton_list_getters",
         "newton_ad_audit",
         "newton_ad_list_checks",
         "newton_ad_plan_change",
+        "newton_ad_plan_fix",
+        # 1.6.2: newton_ad_list_recipes and newton_ad_plan_recipe
+        "newton_ad_list_recipes",
+        "newton_ad_plan_recipe",
+        # 1.6.2: newton_ad_apply_recipe
+        "newton_ad_apply_recipe",
+        # 1.6.2: newton_ad_recipe_status and newton_ad_abort_recipe
+        "newton_ad_recipe_status",
+        "newton_ad_abort_recipe",
         "newton_ad_apply_change",
         "newton_ad_change_status",
         "newton_ad_abort_change",
@@ -561,7 +608,12 @@ def test_mv1_3_07_capabilities_invariant_and_immutability() -> None:
 def test_mv1_3_08_real_inventory_reaches_the_capability_gate(
     real_capability_lab: _GateLab,
 ) -> None:
-    """The real loader relaxes only inside the capability gate."""
+    """The real loader relaxes only inside the capability gate.
+
+    1.6.2 adds the AD recipe tools newton_ad_list_recipes and newton_ad_plan_recipe, so the pinned set moved.
+    1.6.2 adds newton_ad_apply_recipe, so the pinned set moved.
+    1.6.2 adds newton_ad_recipe_status and newton_ad_abort_recipe, so the pinned set moved.
+    """
     for tool in sorted(DEVICE_TOOLS - registry.capabilities("vyos").tools):
         result = getattr(server, tool)(**TOOL_KWARGS[tool])
 

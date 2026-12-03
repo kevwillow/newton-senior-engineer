@@ -82,7 +82,8 @@ def test_the_measured_documents_carry_the_hash_of_the_query_set() -> None:
     A measured document holds the hash of the query set it was read
     with.  The reader refuses a document whose hash is not the one of the
     file Newton ships, so a change of the query set has to be written into
-    the measured documents with it.
+    the measured documents with it.  The ``repsFrom`` addition moves
+    these pins so an installed collector must be set up again.
     """
     loaded = queryset.load()
 
@@ -104,6 +105,14 @@ def test_every_query_asks_for_the_distinguished_name() -> None:
     """The table says every query requests distinguishedName."""
     for query in queryset.load().queries:
         assert "distinguishedName" in query.attrs
+
+
+def test_the_domain_head_reads_reps_from_as_binary() -> None:
+    """The krbtgt answer reads each DC's inbound replication."""
+    domain_head = queryset.load().by_id("domain_head")
+
+    assert "repsFrom" in domain_head.attrs
+    assert "repsFrom" in domain_head.binary
 
 
 def test_the_groups_query_pages_through_member() -> None:

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from pwsh_path import PWSH
+from pwsh_path import PWSH, require_pwsh
 
 
 AD_DIR = Path(__file__).resolve().parent
@@ -17,9 +17,53 @@ FAKE = AD_DIR / "win_write_fake.ps1"
 
 
 def _pwsh() -> str:
-    if not PWSH.is_file():
-        pytest.skip(f"PowerShell 7.4 is not installed at {PWSH}")
-    return str(PWSH)
+    """The shell of the tests, or a failure (a skip only with NEWTON_PWSH_SKIP=1)."""
+    return require_pwsh(PWSH, "the fake Windows directory contract")
+
+
+def _gate_outcome() -> str:
+    """What the gate does: 'fail', 'skip' or 'ok' (a skip is caught here so
+    a gate that skips cannot pass for one that fails)."""
+    try:
+        _pwsh()
+    except pytest.fail.Exception:
+        return "fail"
+    except pytest.skip.Exception:
+        return "skip"
+    return "ok"
+
+
+def test_the_fake_directory_gate_fails_without_powershell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing pwsh is a failed release gate, unless opted out explicitly."""
+    monkeypatch.setitem(globals(), "PWSH", tmp_path / "no-pwsh")
+    monkeypatch.delenv("NEWTON_PWSH_SKIP", raising=False)
+
+    assert _gate_outcome() == "fail"
+    with pytest.raises(pytest.fail.Exception, match="NEWTON_PWSH_SKIP=1"):
+        _pwsh()
+
+
+@pytest.mark.parametrize("value", ["", "0", "yes", "true"])
+def test_only_the_explicit_opt_out_turns_the_failure_into_a_skip(
+    value: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Any value but 1 leaves the gate failing."""
+    monkeypatch.setitem(globals(), "PWSH", tmp_path / "no-pwsh")
+    monkeypatch.setenv("NEWTON_PWSH_SKIP", value)
+
+    assert _gate_outcome() == "fail"
+
+
+def test_the_explicit_opt_out_skips_the_gate_on_a_dev_box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NEWTON_PWSH_SKIP=1 is the one way a dev box without PowerShell skips."""
+    monkeypatch.setitem(globals(), "PWSH", tmp_path / "no-pwsh")
+    monkeypatch.setenv("NEWTON_PWSH_SKIP", "1")
+
+    assert _gate_outcome() == "skip"
 
 
 @pytest.fixture(scope="module")

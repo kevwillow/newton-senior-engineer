@@ -32,7 +32,11 @@ Open `docs/ROADMAP.md`: it names the released and planned releases. Do not start
    only plans (apply stays on the existing plan/approve/apply flow). `newton_list_recipes` and
    `newton_plan_recipe` are allowed because a recipe is a reviewed file shipped with Newton, not a
    device profile, and `newton_plan_recipe` only plans (apply stays on the existing plan/approve/apply
-   flow; it never installs a package). (The only exception is the lab-only,
+   flow; it never installs a package).
+   The AD recipe tools (`newton_ad_list_recipes`, `newton_ad_plan_recipe`, `newton_ad_apply_recipe`,
+   `newton_ad_recipe_status`, `newton_ad_abort_recipe`) are allowed because an AD recipe is a reviewed file shipped
+   with Newton, each of its steps is an AD write verb that arms its undo on the domain controller, and the owner
+   approves every step out of band with `newton-approve ad-recipe`; no tool approves a step. (The only exception is the lab-only,
    feature-flagged `newton_raw_command`, read-only allowlist by default.)
 6. **Every write path arms device-side rollback first** and has a test proving the device reverts when
    confirm is withheld.

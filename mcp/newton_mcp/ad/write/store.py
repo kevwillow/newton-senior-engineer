@@ -40,6 +40,16 @@ def receipts_dir() -> Path:
     return state_dir() / "ad-receipts"
 
 
+def recipes_state_dir() -> Path:
+    """The directory the AD recipe records live in.
+
+    The records of the recipes are no plans: a plan of a step of a recipe
+    is never written under ``ad-plans/``, so the apply of the AD change
+    tools cannot pick it up.
+    """
+    return state_dir() / "ad-recipes"
+
+
 def _checked_id(plan_id: str) -> str:
     """The plan id, when it may be used as a file name."""
     if not isinstance(plan_id, str) or PLAN_ID_RE.fullmatch(plan_id) is None:
@@ -62,6 +72,30 @@ def approval_path(plan_id: str) -> Path:
 def receipt_path(plan_id: str) -> Path:
     """The path of the receipt of one plan."""
     return receipts_dir() / f"{_checked_id(plan_id)}.json"
+
+
+def recipe_path(recipe_id: str) -> Path:
+    """The path of the record of one recipe."""
+    return recipes_state_dir() / f"{_checked_id(recipe_id)}.json"
+
+
+def recipe_approval_path(recipe_id: str) -> Path:
+    """The path of the approval of one recipe, beside the record."""
+    return recipes_state_dir() / f"{_checked_id(recipe_id)}.approval.json"
+
+
+def recipe_pending_path(recipe_id: str) -> Path:
+    """The path of the pending marker of one recipe.
+
+    The marker is written when an apply of the recipe starts: a recipe
+    that holds one was applied, or its apply is under way.
+    """
+    return recipes_state_dir() / f"{_checked_id(recipe_id)}.pending.json"
+
+
+def recipe_receipt_path(recipe_id: str) -> Path:
+    """The path of the receipt of one recipe."""
+    return recipes_state_dir() / f"{_checked_id(recipe_id)}.receipt.json"
 
 
 def write_json(path: Path, value: Any) -> None:

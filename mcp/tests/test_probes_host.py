@@ -523,9 +523,20 @@ def test_newton_read_has_no_probe_verb():
 
 
 def test_no_tool_is_named_probe_or_takes_a_check():
+    """1.6.2 adds the AD recipe tools newton_ad_list_recipes and newton_ad_plan_recipe, so the pinned count moved.
+
+    1.6.2 adds newton_ad_apply_recipe, so the pinned count moved.
+
+    1.6.2 adds newton_ad_recipe_status and newton_ad_abort_recipe, so the pinned count moved.
+    """
     assert "probe" not in server.TOOL_NAMES
     assert "newton_probe" not in server.TOOL_NAMES
-    assert len(server.TOOL_NAMES) == 30
+    # The two AD recipe tools (1.6.2) joined the server, so the count
+    # of the tools moved from 31 to 33.
+    # 1.6.2: newton_ad_list_recipes and newton_ad_plan_recipe
+    # 1.6.2: newton_ad_apply_recipe
+    # 1.6.2: newton_ad_recipe_status and newton_ad_abort_recipe
+    assert len(server.TOOL_NAMES) == 36
 
 
 # ---- R2 review: bounded input, iterative _spec_ok, manifest cap ---------------

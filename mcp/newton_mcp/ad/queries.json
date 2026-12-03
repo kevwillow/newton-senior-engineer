@@ -20,10 +20,12 @@
         "lockOutObservationWindow",
         "gPLink",
         "fSMORoleOwner",
+        "repsFrom",
         "distinguishedName"
       ],
       "binary": [
-        "objectSid"
+        "objectSid",
+        "repsFrom"
       ],
       "ranged": [],
       "sd": true,

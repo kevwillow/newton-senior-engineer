@@ -2410,3 +2410,103 @@ def test_a_setting_that_the_loadparm_does_not_hold_is_unavailable(
     assert values["server signing"].status == "unavailable"
     assert values["server signing"].value == ""
     assert values["ntlm auth"].status == "ok"
+
+
+# ---- the names of a template in any case ------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("section", "key"),
+    (
+        ("kerberos policy", "MaxTicketAge"),
+        ("Kerberos Policy", "maxticketage"),
+        ("KERBEROS policy", "mAxTiCkEtAgE"),
+    ),
+)
+def test_a_template_name_in_any_case_is_emitted_in_the_standard_spelling(
+    collector, section: str, key: str
+) -> None:
+    """The names of a template are not case-sensitive on Windows.
+
+    A section or a key written in another case is the same setting, so
+    the collector reads it and emits the standard spelling: a check that
+    compares the names finds it.
+    """
+    counters = collector._Counters()
+    text = f"[{section}]\n{key} = 48\n"
+
+    items = collector._read_gpttmpl("{GPO}", text, counters)
+
+    assert items == [
+        {
+            "gpo": "{GPO}",
+            "section": "Kerberos Policy",
+            "key": "MaxTicketAge",
+            "value": "48",
+        }
+    ]
+    assert counters.parse_refused == 0
+
+
+def test_two_case_variants_of_a_key_that_disagree_are_refused(collector) -> None:
+    """MaxTicketAge=10 and maxticketage=99999 in one template are no value.
+
+    The two lines name one setting, and the template does not say which
+    value applies: neither value is emitted and the disagreement is
+    counted once, so no silent 10 reaches the checks.
+    """
+    counters = collector._Counters()
+    text = "[Kerberos Policy]\nMaxTicketAge = 10\nmaxticketage = 99999\n"
+
+    items = collector._read_gpttmpl("{GPO}", text, counters)
+
+    assert items == []
+    assert counters.parse_refused == 1
+
+
+# ---- every header line ends a section ---------------------------------------
+
+
+def test_a_header_with_a_comment_starts_its_section(collector) -> None:
+    """A header that ends in an INF comment is still the header of its section.
+
+    The key after it belongs to that section, not to the section before.
+    """
+    counters = collector._Counters()
+    text = (
+        "[System Access]\nMinimumPasswordLength = 7\n"
+        "[Kerberos Policy] ; c\nMaxTicketAge=48\n"
+    )
+
+    items = collector._read_gpttmpl("{GPO}", text, counters)
+
+    assert items == [
+        {
+            "gpo": "{GPO}",
+            "section": "Kerberos Policy",
+            "key": "MaxTicketAge",
+            "value": "48",
+        }
+    ]
+    assert counters.parse_refused == 0
+
+
+@pytest.mark.parametrize(
+    "header", ("[Kerberos Policy", "[Kerberos Policy] x", "[Kerberos Policy]]")
+)
+def test_a_header_that_is_not_one_ends_the_section_and_is_refused(
+    collector, header: str
+) -> None:
+    """A line that starts with "[" always ends the section before it.
+
+    A header that is not one leaves no section in force, so the keys
+    after it are not read under the section before, and the template
+    counts the refusal.
+    """
+    counters = collector._Counters()
+    text = f"[System Access]\n{header}\nMaxTicketAge=48\n"
+
+    items = collector._read_gpttmpl("{GPO}", text, counters)
+
+    assert items == []
+    assert counters.parse_refused >= 1
