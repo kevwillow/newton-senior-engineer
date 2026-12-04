@@ -383,9 +383,9 @@ def test_the_readme_counts_the_checks_and_every_one_runs_on_both_kinds_of_domain
     import re
 
     root = Path(__file__).resolve().parents[3]
-    readme = root / "docs" / "release" / "README-1.0.md"
-    if not readme.exists():
-        readme = root / "README.md"
+    # The release README is the short overview since 2026-12-04; the audit
+    # line moved to docs/FEATURES.md, which ships as it is in both trees.
+    readme = root / "docs" / "FEATURES.md"
     text = " ".join(readme.read_text(encoding="utf-8").split())
     found = re.search(r"Samba AD domains: (\d+) checks", text)
     assert found is not None

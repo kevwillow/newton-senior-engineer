@@ -32,6 +32,10 @@ DEV_README = REPO / "README.md"
 RELEASE_README = RELEASE_SRC if PRIVATE else REPO / "README.md"
 SKILL = REPO / "SKILL.md"
 SECURITY = REPO / "SECURITY.md"
+# The release README is the short overview since 2026-12-04; the feature
+# list, the approvals detail and the release history moved to
+# docs/FEATURES.md, which ships as it is in both trees.
+FEATURES = REPO / "docs/FEATURES.md"
 CHANGELOG = REPO / "CHANGELOG.md"
 PYPROJECT = REPO / "mcp/pyproject.toml"
 ROUTER = REPO / "device/openwrt/newton-router/newton-router"
@@ -231,7 +235,7 @@ def test_the_release_readme_states_no_moving_ad_test_count():
 def test_the_release_readme_scopes_the_lockout_to_the_dialog():
     """The terminal newton-approve fallback for a router change counts no
     wrong answers, ignores a lock and has no 1.5 s minimum."""
-    text = _text(RELEASE_README)
+    text = _text(FEATURES)
     lines = [line for line in text.splitlines()
              if "wrong" in line and "lock approvals" in line]
     assert len(lines) == 2, lines
@@ -311,7 +315,7 @@ def test_no_doc_says_lab_toml_is_not_in_the_repository(path):
 
 ROUTER_CHECK_CLAIMS = [
     (RELEASE_README, "the router itself checks the approval"),
-    (RELEASE_README, "the router program checks it again"),
+    (FEATURES, "the router program checks it again"),
     (SECURITY, "the router program checks it again on the device"),
 ]
 if PRIVATE:
@@ -345,7 +349,7 @@ def test_the_approval_gate_bullet_names_both_exceptions_and_ad():
 
 
 def test_the_release_readme_chat_yes_names_the_grant():
-    for line in _lines_with(_text(RELEASE_README), "said yes in the chat"):
+    for line in _lines_with(_text(FEATURES), "said yes in the chat"):
         assert "Outside a scoped grant" in line, line
 
 
@@ -459,7 +463,7 @@ def test_install_doc_offers_the_authenticator_on_no_install_too():
 OWRT_CHANGE = REPO / "scripts/owrt-change.sh"
 
 
-@pytest.mark.parametrize("path", READMES, ids=lambda p: str(p.relative_to(REPO)))
+@pytest.mark.parametrize("path", [FEATURES] + READMES[1:], ids=lambda p: str(p.relative_to(REPO)))
 def test_readme_hold_window_is_the_timeout_minus_15_s(path):
     """owrt-change.sh ends the hold 15 s before the plan's timeout
     (deadline = SECONDS + T - 15), as SKILL.md says."""
@@ -475,7 +479,7 @@ def test_release_readme_evidence_ticks_only_the_client_that_was_run():
     says they were not run."""
     clients = _flat(REPO / "docs/SETUP-CLIENTS.md")
     assert "was not tested here" in clients
-    evidence = _section(_text(RELEASE_README), "**Lab and test evidence**", "### ")
+    evidence = _section(_text(FEATURES), "**Lab and test evidence**", "### ")
     for line in evidence.splitlines():
         if line.startswith("- ✓") and ("Codex" in line or "OpenCode" in line):
             assert "not run" in line, line

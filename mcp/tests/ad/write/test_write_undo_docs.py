@@ -69,11 +69,16 @@ def _roadmap_row(relative: str) -> str:
     raise AssertionError(f"{relative} has no 1.4.0 row")
 
 
+# The release README is the short overview (2026-12-04); the full release
+# history and the Active Directory section moved to docs/FEATURES.md, which
+# ships as it is in both trees.
+FEATURES_DOC = "docs/FEATURES.md"
+
+
 def _readme_ad_line() -> str:
-    text = _read("docs/release/README-1.0.md")
-    start = text.index("**Released: ")
-    end = text.index("Planned, with no dates:", start)
-    return text[start:end]
+    text = _read(FEATURES_DOC)
+    start = text.index("## Release history")
+    return text[start:]
 
 
 def _tools() -> dict[str, str]:
@@ -97,7 +102,7 @@ def _docs() -> dict[str, str]:
     return {
         "SKILL.md": _skill_ad_changes(),
         "CHANGELOG.md": _unreleased(),
-        "README-1.0.md": _readme_ad_line(),
+        "FEATURES.md": _readme_ad_line(),
         "ROADMAP.md": _roadmap_row("docs/ROADMAP.md"),
         "ROADMAP-public.md": _roadmap_row("docs/release/ROADMAP-public.md"),
         "abort tool": tools["newton_ad_abort_change"],
@@ -122,7 +127,7 @@ def test_no_doc_says_the_abort_undoes_a_confirmed_change(name: str) -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["SKILL.md", "CHANGELOG.md", "README-1.0.md", "ROADMAP.md", "ROADMAP-public.md"],
+    ["SKILL.md", "CHANGELOG.md", "FEATURES.md", "ROADMAP.md", "ROADMAP-public.md"],
 )
 def test_the_docs_say_the_undo_lasts_until_the_confirm(name: str) -> None:
     text = _docs()[name]
@@ -150,7 +155,7 @@ def test_the_two_roadmap_rows_are_the_same() -> None:
 
 
 def _readme_ad_section() -> str:
-    text = _read("docs/release/README-1.0.md")
+    text = _read(FEATURES_DOC)
     start = text.index("### Active Directory")
     end = text.index("## How a change works", start)
     return text[start:end]
@@ -237,7 +242,7 @@ def _provenance() -> str:
 
 
 def _setup_bullet() -> str:
-    for line in _path("docs/release/README-1.0.md").read_text(encoding="utf-8").splitlines():
+    for line in _path(FEATURES_DOC).read_text(encoding="utf-8").splitlines():
         if "The four write setups" in line:
             return _flat(line)
     raise AssertionError("the README has no write setup bullet")
@@ -469,7 +474,7 @@ UNMARKED_CLAUSE = "takes neither the mark nor the refused record"
 
 @pytest.mark.parametrize(
     "relative",
-    ["CHANGELOG.md", SPEC, SAMBA_README, WINDOWS_README, "docs/release/README-1.0.md"],
+    ["CHANGELOG.md", SPEC, SAMBA_README, WINDOWS_README, "docs/FEATURES.md"],
 )
 def test_the_docs_scope_the_answered_mark_to_a_store_that_took_it(relative: str) -> None:
     """After an error the server answered, no later undo writes anything
@@ -688,7 +693,7 @@ def _user_create_copies() -> dict[str, str]:
         "apply.py docstring": _flat(str(ad_apply.__doc__)),
         "apply tool": _tools()["newton_ad_apply_change"],
         "SKILL.md": _skill_ad_changes(),
-        "README-1.0.md": _read("docs/release/README-1.0.md"),
+        "FEATURES.md": _read(FEATURES_DOC),
         "CHANGELOG.md": _unreleased(),
         "DESIGN-1.4.md": _read("docs/proposals/ad/DESIGN-1.4.md"),
         # the abort tool may be called after an apply_unknown, and a DC error
@@ -704,7 +709,7 @@ def _user_create_copies() -> dict[str, str]:
 @pytest.mark.parametrize(
     "name",
     ["APPLY_UNKNOWN_MESSAGE", "apply.py docstring", "apply tool", "SKILL.md",
-     "README-1.0.md", "CHANGELOG.md", "DESIGN-1.4.md", "ABORT_LOST_MESSAGE",
+     "FEATURES.md", "CHANGELOG.md", "DESIGN-1.4.md", "ABORT_LOST_MESSAGE",
      "ABORT_TOOL_NOT_SENT_MESSAGE", "abort tool", "DC_ERROR_MESSAGE",
      "DC_ERROR_NO_RECORD_MESSAGE"],
 )
@@ -839,7 +844,7 @@ PENDING_RETRY_CLAUSE = (
 )
 
 
-@pytest.mark.parametrize("name", ["apply tool", "SKILL.md", "CHANGELOG.md", "README-1.0.md"])
+@pytest.mark.parametrize("name", ["apply tool", "SKILL.md", "CHANGELOG.md", "FEATURES.md"])
 def test_the_docs_say_a_receipt_that_cannot_be_written_is_named_in_receipt_error(
     name: str,
 ) -> None:
@@ -847,7 +852,7 @@ def test_the_docs_say_a_receipt_that_cannot_be_written_is_named_in_receipt_error
         "apply tool": _tools()["newton_ad_apply_change"],
         "SKILL.md": _skill_ad_changes(),
         "CHANGELOG.md": _unreleased(),
-        "README-1.0.md": _read("docs/release/README-1.0.md"),
+        "FEATURES.md": _read(FEATURES_DOC),
     }[name].replace("`", "")
     assert RECEIPT_ERROR_CLAUSE in text, name
     assert PENDING_CLAUSE in text, name
@@ -908,7 +913,7 @@ ALREADY_UNDONE_HEDGE = "the DC may already have run the undo"
 @pytest.mark.parametrize(
     "name",
     ["APPLY_UNKNOWN_MESSAGE", "apply.py docstring", "apply tool", "SKILL.md",
-     "README-1.0.md", "CHANGELOG.md"],
+     "FEATURES.md", "CHANGELOG.md"],
 )
 def test_every_lost_apply_promise_says_the_undo_may_already_have_run(name: str) -> None:
     """After a lost apply, no copy says a written change is armed without
@@ -980,14 +985,14 @@ def _not_confirmed_copies() -> dict[str, str]:
         "apply tool": _tools()["newton_ad_apply_change"],
         "SKILL.md": _skill_ad_changes(),
         "CHANGELOG.md": _read("CHANGELOG.md"),
-        "README-1.0.md": _read("docs/release/README-1.0.md"),
+        "FEATURES.md": _read(FEATURES_DOC),
     }
 
 
 @pytest.mark.parametrize(
     "name",
     ["NOT_CONFIRMED_NO_RECORD_MESSAGE", "STATE_NOT_CONFIRMED comment", "apply tool",
-     "SKILL.md", "CHANGELOG.md", "README-1.0.md"],
+     "SKILL.md", "CHANGELOG.md", "FEATURES.md"],
 )
 def test_no_copy_says_a_confirm_whose_record_was_not_read_was_not_recorded(name: str) -> None:
     """A DC can land the confirmed record and still answer error; when Newton
@@ -1072,7 +1077,7 @@ def test_no_shipped_file_says_a_refused_confirm_was_not_recorded() -> None:
     confirm never means the confirm was not recorded: no shipped doc or source
     says so (the release README is exported as the public README)."""
     files = _shipped_files()
-    assert any(path.name == "README-1.0.md" for path in files) or (REPO_ROOT / "README.md").exists()
+    assert any(path.name == "FEATURES.md" for path in files)
     bad = []
     for path in files:
         try:
@@ -1092,7 +1097,7 @@ OLD_PDC_LIMIT = "while an earlier change of the same target is still armed on th
 
 @pytest.mark.parametrize(
     "name",
-    ["SKILL.md", "CHANGELOG.md", "README-1.0.md", "ROADMAP.md", "ROADMAP-public.md"],
+    ["SKILL.md", "CHANGELOG.md", "FEATURES.md", "ROADMAP.md", "ROADMAP-public.md"],
 )
 def test_every_once_confirmed_claim_names_the_old_pdc_limit(name: str) -> None:
     """The same-target guard reads only the store of the DC it runs on: a
@@ -1102,7 +1107,7 @@ def test_every_once_confirmed_claim_names_the_old_pdc_limit(name: str) -> None:
     text = {
         "SKILL.md": _skill_ad_changes(),
         "CHANGELOG.md": _unreleased(),
-        "README-1.0.md": _readme_ad_line(),
+        "FEATURES.md": _readme_ad_line(),
         "ROADMAP.md": _roadmap_row("docs/ROADMAP.md"),
         "ROADMAP-public.md": _roadmap_row("docs/release/ROADMAP-public.md"),
     }[name]
@@ -1165,14 +1170,13 @@ def test_every_shipped_no_undo_claim_names_the_old_pdc_limit() -> None:
             found[rel] = found.get(rel, 0) + 1
             if OLD_PDC_LIMIT not in text[match.start():match.start() + 400]:
                 bad.append("%s: %s" % (rel, text[match.start():match.start() + 80]))
-    # The copies each layout must hold: a tree with docs/release/ holds the
-    # claim in docs/release/README-1.0.md and docs/release/ROADMAP-public.md;
-    # a tree without it holds the claim in README.md.
-    expected = {"SKILL.md": 1, "CHANGELOG.md": 1, "docs/ROADMAP.md": 1, "mcp/newton_mcp/server.py": 2}
-    if (REPO_ROOT / "docs/release/README-1.0.md").is_file():
-        expected.update({"docs/release/README-1.0.md": 1, "docs/release/ROADMAP-public.md": 1})
-    else:
-        expected["README.md"] = 1
+    # The copies each layout must hold: docs/FEATURES.md in both (the
+    # release README is the short overview since 2026-12-04); a tree with
+    # docs/release/ also holds it in docs/release/ROADMAP-public.md.
+    expected = {"SKILL.md": 1, "CHANGELOG.md": 1, "docs/ROADMAP.md": 1,
+                "mcp/newton_mcp/server.py": 2, "docs/FEATURES.md": 1}
+    if (REPO_ROOT / "docs/release/ROADMAP-public.md").is_file():
+        expected["docs/release/ROADMAP-public.md"] = 1
     missing = {name: count for name, count in expected.items() if found.get(name, 0) < count}
     assert missing == {}, found
     assert bad == []
