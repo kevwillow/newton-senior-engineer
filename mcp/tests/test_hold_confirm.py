@@ -317,8 +317,14 @@ def test_the_held_next_step_says_how_long_the_window_is_and_how_to_lengthen_it()
     assert "the plan's timeout_s minus 15 s (timeout_s is 90 s by default, 60 to 600)" in text
     assert "the verify rounds already used part of it" in text
     assert "plan the change again with a longer timeout_s" in text
-    readme = (Path(__file__).resolve().parents[2] / "README.md").read_text(encoding="utf-8")
-    flat = " ".join(readme.split())
+    root = Path(__file__).resolve().parents[2]
+    # the dev README carries it; in the public tree README.md is the short
+    # release README and the line lives in docs/FEATURES.md (2026-12-04)
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    if (root / "docs" / "release" / "README-1.0.md").exists():
+        flat = " ".join(readme.split())
+    else:
+        flat = " ".join((root / "docs" / "FEATURES.md").read_text(encoding="utf-8").split())
     assert (
         "The hold window is the plan's timeout minus 15 s (the timeout is 90 s by default, "
         "60 to 600 s)"

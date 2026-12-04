@@ -382,7 +382,8 @@ def test_install_doc_vantage_step_runs_install_and_check():
 
 
 def test_readme_and_setup_point_to_the_vantage_step():
-    readme = _release_readme().read_text(encoding="utf-8")
+    # the feature list moved to docs/FEATURES.md (2026-12-04)
+    readme = (REPO / "docs" / "FEATURES.md").read_text(encoding="utf-8")
     for marker in ("Checks from a client's point of view", "nmap scans from inside your network"):
         line = next(line for line in readme.splitlines() if marker in line)
         assert "`docs/INSTALL.md` step 11" in line, line

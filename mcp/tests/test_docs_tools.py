@@ -17,6 +17,10 @@ README_MD = REPO_ROOT / "README.md"
 # Where that file is absent, README.md is the release README.
 RELEASE_README = REPO_ROOT / "docs" / "release" / "README-1.0.md"
 PRIVATE_LAYOUT = RELEASE_README.exists()
+# The release README is the short overview since 2026-12-04: the tool list,
+# the repository layout and the lab figures moved to docs/FEATURES.md, which
+# ships as it is in both trees.
+FEATURES_MD = REPO_ROOT / "docs" / "FEATURES.md"
 
 
 _BACKTICKED_NAME = re.compile(r"`(newton_[A-Za-z0-9_]+)`")
@@ -139,14 +143,15 @@ AD_TOOL_NAMES = frozenset(name for name in server.TOOL_NAMES if name.startswith(
 
 
 def test_the_release_readme_counts_the_tools() -> None:
-    """The public README names all thirty-six tools on its feature line and
-    says thirty-six tools on its layout line.
+    """docs/FEATURES.md (the public README's detail page) names all
+    thirty-six tools on its feature line and says thirty-six tools on its
+    layout line.
 
     1.6.2 names the fix tool of the AD audit and the five AD recipe tools
     in the owner docs (TOOLS_TEXT_PENDING is empty), so every tool of the
     server is on the line.
     """
-    text = _release_readme().read_text(encoding="utf-8")
+    text = FEATURES_MD.read_text(encoding="utf-8")
     assert len(server.TOOL_NAMES) == 36 and len(AD_TOOL_NAMES) == 15
     documented = set(server.TOOL_NAMES) - TOOLS_TEXT_PENDING
     assert len(documented) == 36, sorted(TOOLS_TEXT_PENDING)
@@ -155,7 +160,7 @@ def test_the_release_readme_counts_the_tools() -> None:
         for line in text.splitlines()
         if "newton_list_devices" in line and "newton_read" in line
     ]
-    assert feature, "the release README has no feature line listing newton tools"
+    assert feature, "docs/FEATURES.md has no feature line listing newton tools"
     assert "thirty-six tools" in feature[0]
     for name in sorted(documented):
         assert name in feature[0], f"the feature line does not list {name}"
@@ -305,7 +310,7 @@ FORBIDDEN_CLAIMS = (
 
 
 def _owner_docs() -> list[Path]:
-    docs = [README_MD, SECURITY_MD, SKILL_MD]
+    docs = [README_MD, SECURITY_MD, SKILL_MD, FEATURES_MD]
     if PRIVATE_LAYOUT:
         docs.append(RELEASE_README)
     return docs
@@ -351,9 +356,9 @@ def test_the_release_readme_counts_scenario_files_not_runs() -> None:
     """The virtual-lab figure is a count of scenario files; no full run of
     them is recorded, so the README says files and keeps them out of a
     "proven" heading."""
-    text = _release_readme().read_text(encoding="utf-8")
+    text = FEATURES_MD.read_text(encoding="utf-8")
     n = _scenario_files("lab/scenarios")
-    assert f"{n} scenario files in [`lab/scenarios`](lab/scenarios)" in text
+    assert f"{n} scenario files in [`lab/scenarios`](../lab/scenarios)" in text
     line = next(line for line in text.splitlines() if "scenario files in [`lab/scenarios`]" in line)
     assert "no full run of them is recorded" in line, line
 

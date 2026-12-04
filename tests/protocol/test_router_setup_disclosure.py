@@ -1,6 +1,6 @@
 """Tests of the router disclosure: the block the install action prints
 before it touches the router, the "yes" the owner has to type, and the
-copies of that block in the docs (README.md, docs/release/README-1.0.md,
+copies of that block in the docs (README.md, docs/FEATURES.md,
 docs/INSTALL.md, SETUP.md) and in SKILL.md.
 
 The block is one text.  The tool renders it from its own CODE_FILES and
@@ -49,7 +49,10 @@ UPLOADED = (
 )
 
 # the docs that carry the block, and the skill that says it in its own words
-DOCS = ("README.md", "docs/release/README-1.0.md", "docs/INSTALL.md",
+# README.md is the dev README in the source tree; in the public tree it is
+# the short release README, and the block lives in docs/FEATURES.md.
+_DEV_README = ("README.md",) if (REPO / "docs/release/README-1.0.md").exists() else ()
+DOCS = _DEV_README + ("docs/FEATURES.md", "docs/INSTALL.md",
         "SETUP.md")
 SKILL = "SKILL.md"
 
@@ -474,7 +477,7 @@ def test_lab_snapshot_prints_the_block_and_asks_nothing(setup_env):
 # -- 5. the docs carry the same block ----------------------------------------
 
 def test_the_docs_carry_the_same_block():
-	"""README.md, docs/release/README-1.0.md, docs/INSTALL.md and SETUP.md
+	"""README.md, docs/FEATURES.md, docs/INSTALL.md and SETUP.md
 	carry the block the tool prints, line for line."""
 	block = render_block(REPO)
 	assert "What Newton puts on your router" in block

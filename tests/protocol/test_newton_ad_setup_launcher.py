@@ -504,9 +504,9 @@ def test_the_installed_form_of_the_ad_setup_scripts_exists_and_the_launcher_refu
         assert "approval-key and one device name are required" in result.stderr, argv
         assert result.stdout == "", argv
 
-    readme = ROOT / "docs" / "release" / "README-1.0.md"
-    if not readme.exists():
-        readme = ROOT / "README.md"
+    # The release README is the short overview since 2026-12-04; the AD
+    # setup bullet moved to docs/FEATURES.md, which ships in both trees.
+    readme = ROOT / "docs" / "FEATURES.md"
     text = readme.read_text(encoding="utf-8")
     assert "/opt/newton/scripts/newton-ad-setup write windows|samba" in text
     assert "/opt/newton/scripts/newton-ad-setup windows|samba" in text

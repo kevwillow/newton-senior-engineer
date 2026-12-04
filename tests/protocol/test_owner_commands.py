@@ -29,6 +29,7 @@ DOCS = (
     "SKILL.md",
     "docs/INSTALL.md",
     "docs/release/README-1.0.md",
+    "docs/FEATURES.md",
     "docs/SETUP-CLIENTS.md",
     "docs/SUPPORT.md",
 )
@@ -72,8 +73,10 @@ def test_the_disclosure_block_shows_commands_the_owner_can_run():
 def test_the_docs_carry_the_runnable_commands():
     """Every doc that carries the block carries the runnable form of its
     commands."""
-    for name in ("README.md", "SETUP.md", "docs/INSTALL.md",
-                 "docs/release/README-1.0.md"):
+    # README.md is the dev README in the source tree; in the public tree it
+    # is the short release README, which points to docs/FEATURES.md.
+    dev = ("README.md",) if (REPO / RELEASE_README).exists() else ()
+    for name in dev + ("SETUP.md", "docs/INSTALL.md", "docs/FEATURES.md"):
         text = doc_path(name).read_text(encoding="utf-8")
         assert OWNER_PREFIX + " <device> upgrade" in text, name
         assert OWNER_PREFIX + " <device> uninstall" in text, name

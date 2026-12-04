@@ -95,8 +95,13 @@ def test_the_how_a_change_works_section_names_the_installed_mode():
     """The diagram is the installed mode's: the no-install way is stated
     next to it, in one line."""
     text = README.read_text(encoding="utf-8")
-    section = text[text.index("## How a change works"):
-                   text.index("The wrapper takes **probe lists**")]
+    start = text.index("## How a change works")
+    # the section ends at the probe-list paragraph (dev README) or at the
+    # next heading (the release README, which keeps the paragraph in
+    # docs/FEATURES.md since 2026-12-04)
+    ends = [i for i in (text.find("The wrapper takes **probe lists**", start),
+                        text.find("\n## ", start + 1)) if i != -1]
+    section = text[start:min(ends)]
     assert "**installed** mode" in section, section
     assert "**no-install** mode" in section, section
     assert "HTTPS" in section and "pinned" in section, section
@@ -104,14 +109,23 @@ def test_the_how_a_change_works_section_names_the_installed_mode():
     assert "read back" in section, section
 
 
+FEATURES = REPO / "docs/FEATURES.md"
+
+
 def test_the_apply_rail_names_the_installed_mode():
     """The feature line about the rollback timer is the installed mode's:
-    the no-install confirmation is named next to it."""
-    line = _line_with(README.read_text(encoding="utf-8"),
-                       "Apply-with-automatic-rollback over rpcd")
-    assert "**installed** mode" in line, line
-    assert "**no-install** mode" in line, line
-    assert "read back" in line, line
+    the no-install confirmation is named next to it.  The dev README and
+    docs/FEATURES.md (the release README's feature list since 2026-12-04)
+    carry it; every copy is checked."""
+    needle = "Apply-with-automatic-rollback over rpcd"
+    docs = [path for path in (README, FEATURES)
+            if needle in path.read_text(encoding="utf-8")]
+    assert FEATURES in docs, docs
+    for path in docs:
+        line = _line_with(path.read_text(encoding="utf-8"), needle)
+        assert "**installed** mode" in line, line
+        assert "**no-install** mode" in line, line
+        assert "read back" in line, line
 
 
 def test_the_setup_guide_scopes_its_ssh_claim_to_the_installed_mode():

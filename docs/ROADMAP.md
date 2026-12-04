@@ -30,7 +30,7 @@ numbers only go up.
 | Release | Ships |
 |---|---|
 | 1.6.3 | Two more Active Directory recipes: onboard a user (two approved stages: the account is created disabled in a delegated OU, then enabled and added to its groups) and a new department OU (an OU created under a delegated OU), with the undo armed on every step |
-| 1.6.4 | More OpenWrt recipes: SSH hardening, encrypted DNS, blocking a device, Wi-Fi settings, admin access from the LAN only, scheduled blocks, forced DNS, zones with or without internet, WireGuard peers, static routes, IPv6 and more, each proven on a lab router before it ships |
+| 1.6.4 | More OpenWrt recipes: SSH hardening, encrypted DNS, blocking a device, Wi-Fi settings, admin access from the LAN only, scheduled blocks, forced DNS, zones with or without internet, WireGuard peers, static routes, IPv6, one LAN port on its own VLAN and more, each proven on a lab router before it ships |
 | 1.6.5 | The blast radius before approval (the Wi-Fi networks, VLANs and devices that depend on what a change touches) and a recovery card before a risky change |
 | 1.6.6 | A generated network map and read-only report pages written as local files |
 | 1.7 | Hosts: Linux and Windows 11 PCs. Full environment builds (home, lab and dev machines), network configuration, the local firewall and a hardening level, and a gaming performance advisor for Windows 11 (Windows settings, drivers and installs, and curated, sourced in-game settings). Newton advises and writes a reviewed script by default; an opt-in mode lets it apply staged changes itself, behind a command blocklist, for labs where that friction is not worth it |
