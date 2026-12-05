@@ -433,7 +433,11 @@ def _inventory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_the_listing_tool_names_the_shipped_recipe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The listing tool shows the recipe, its params and its steps."""
+    """The listing tool shows the recipe, its params and its steps.
+
+    1.6.3 ships the onboarding recipe too, so the pinned list of the
+    shipped recipes moved.
+    """
     import newton_mcp.server as server
 
     _inventory(tmp_path, monkeypatch)
@@ -442,8 +446,14 @@ def test_the_listing_tool_names_the_shipped_recipe(
 
     assert result["result"] == "ok"
     recipes = result["recipes"]
-    assert [one["name"] for one in recipes] == ["ad-offboard-user"]
-    recipe = recipes[0]
+    # 1.6.3: ad-onboard-user
+    # 1.6.3: ad-department-ou
+    assert [one["name"] for one in recipes] == [
+        "ad-department-ou",
+        "ad-offboard-user",
+        "ad-onboard-user",
+    ]
+    recipe = recipes[1]
     assert recipe["title"]
     assert recipe["summary"]
     assert recipe["version"] == 1

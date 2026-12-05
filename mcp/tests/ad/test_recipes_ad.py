@@ -671,6 +671,61 @@ def test_a_group_named_twice_is_refused() -> None:
     assert str(caught.value) == "a group is named twice"
 
 
+def test_one_group_in_two_spellings_is_refused() -> None:
+    """``Sales`` and ``sales`` are one group: the directory compares names
+    without their case, so the folded name decides and the offboard is
+    refused before it plans two removals of one group (1.6.3)."""
+    recipe = _recipe()
+
+    with pytest.raises(recipes.RecipeError) as caught:
+        recipes.resolved_values(
+            recipe,
+            {
+                "user": "jsmith",
+                "disabled_ou": "af9619ff-8b86-d011-b42d-00c04fc964ff",
+                "group1": "Sales",
+                "group2": "sales",
+            },
+            ("af9619ff-8b86-d011-b42d-00c04fc964ff",),
+        )
+
+    assert str(caught.value) == recipes.GROUP_TWICE
+    assert "ales" not in str(caught.value)
+
+
+def test_two_groups_in_any_case_are_still_two_groups() -> None:
+    """``Sales`` and ``Support`` are two groups: both are kept, folded."""
+    recipe = _recipe()
+
+    resolved = recipes.resolved_values(
+        recipe,
+        {
+            "user": "jsmith",
+            "disabled_ou": "af9619ff-8b86-d011-b42d-00c04fc964ff",
+            "group1": "Sales",
+            "group2": "Support",
+        },
+        ("af9619ff-8b86-d011-b42d-00c04fc964ff",),
+    )
+
+    assert resolved["group1"] == "sales"
+    assert resolved["group2"] == "support"
+
+
+def test_named_twice_names_the_params_of_one_group_in_two_spellings() -> None:
+    """``named_twice`` folds the names too: the pair of params is named."""
+    recipe = _recipe()
+
+    pair = recipes.named_twice(
+        recipe, {"user": "jsmith", "group1": "Sales", "group3": "sales"}
+    )
+
+    assert pair == ("group1", "group3")
+    assert recipes.named_twice(
+        recipe, {"user": "jsmith", "group1": "Sales", "group3": "Support"}
+    ) is None
+
+
 def test_the_steps_whose_param_is_not_given_are_dropped_and_the_order_is_kept() -> None:
     """A step whose optional param was not given is dropped, and the steps
     that run keep the order of the file."""
@@ -696,3 +751,142 @@ def test_the_steps_whose_param_is_not_given_are_dropped_and_the_order_is_kept() 
     assert steps[1]["names"] == ["engineering", "jsmith"]
     assert steps[2]["names"] == ["sales", "jsmith"]
     assert steps[3]["value"] == "af9619ff-8b86-d011-b42d-00c04fc964ff"
+
+
+# ---- the script tier (1.6.3) -----------------------------------------------
+
+#: A script recipe of the tests: the tier, the two params, no step.
+SCRIPT = """
+id = "test-recipe"
+platform = "ad"
+version = 1
+title = "A script recipe of the tests"
+summary = "A recipe of the tests the owner runs."
+tier = "script"
+
+[params.parent]
+kind = "ou"
+help = "The objectGUID of a delegated OU."
+
+[params.ou_name]
+kind = "ou_name"
+help = "The name of the new OU."
+"""
+
+
+def test_the_shipped_department_ou_recipe_is_a_script_recipe_without_steps() -> None:
+    """The department OU recipe is an owner script: it holds no step, and
+    it takes a delegated OU and the name of the new OU."""
+    recipe = recipes.load_recipe("ad-department-ou")
+
+    assert recipe["id"] == "ad-department-ou"
+    assert recipe["platform"] == "ad"
+    assert recipe["tier"] == "script"
+    assert recipe["steps"] == []
+    assert len(recipe["title"]) <= 80
+    assert len(recipe["summary"]) <= 400
+    params = recipe["params"]
+    assert list(params) == ["parent", "ou_name"]
+    assert params["parent"]["kind"] == "ou"
+    assert params["ou_name"]["kind"] == "ou_name"
+    assert params["parent"]["optional"] is False
+    assert params["ou_name"]["optional"] is False
+    raw = (SHIPPED / "ad-department-ou.toml").read_text(encoding="utf-8")
+    assert "[[steps]]" not in raw
+
+
+def test_a_script_recipe_with_a_step_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A script recipe holds no step: Newton never runs it."""
+    _write(
+        tmp_path,
+        monkeypatch,
+        SCRIPT
+        + '\n[params.user]\nkind = "sam"\nhelp = "An account."\n'
+        + '\n[[steps]]\nkind = "ad"\nverb = "disable"\nnames = ["user"]\n',
+    )
+    with pytest.raises(recipes.RecipeError) as caught:
+        recipes.load_recipe("test-recipe")
+    assert "step" in str(caught.value)
+
+    # Even an empty steps key: a script recipe holds no steps key at all.
+    _write(
+        tmp_path,
+        monkeypatch,
+        SCRIPT.replace('tier = "script"\n', 'tier = "script"\nsteps = []\n'),
+    )
+    with pytest.raises(recipes.RecipeError) as caught:
+        recipes.load_recipe("test-recipe")
+    assert "script recipe holds no step" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        # ou_name missing
+        '[params.parent]\nkind = "ou"\nhelp = "An OU."\n',
+        # parent missing
+        '[params.ou_name]\nkind = "ou_name"\nhelp = "A name."\n',
+        # parent of another kind
+        '[params.parent]\nkind = "sam"\nhelp = "An OU."\n'
+        '[params.ou_name]\nkind = "ou_name"\nhelp = "A name."\n',
+        # the name under another param name
+        '[params.parent]\nkind = "ou"\nhelp = "An OU."\n'
+        '[params.name]\nkind = "ou_name"\nhelp = "A name."\n',
+        # a third param
+        '[params.parent]\nkind = "ou"\nhelp = "An OU."\n'
+        '[params.ou_name]\nkind = "ou_name"\nhelp = "A name."\n'
+        '[params.user]\nkind = "sam"\nhelp = "An account."\n',
+        # no param at all
+        "",
+    ],
+)
+def test_a_script_recipe_whose_params_are_not_parent_and_ou_name_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, params: str
+) -> None:
+    """This packet builds one script recipe, not an engine: its params
+    are the delegated parent and the name of the new OU, nothing else."""
+    head = SCRIPT.split("[params.parent]")[0]
+    _write(tmp_path, monkeypatch, head + params)
+
+    with pytest.raises(recipes.RecipeError) as caught:
+        recipes.load_recipe("test-recipe")
+
+    assert "a script recipe takes exactly" in str(caught.value)
+
+
+def test_a_newton_recipe_with_an_ou_name_param_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No verb takes the name of a new OU, so a recipe Newton runs may not
+    ask for one."""
+    _write(
+        tmp_path,
+        monkeypatch,
+        BASE.replace(
+            "[params.group1]",
+            '[params.ou_name]\nkind = "ou_name"\nhelp = "A name."\n\n[params.group1]',
+        ),
+    )
+
+    with pytest.raises(recipes.RecipeError) as caught:
+        recipes.load_recipe("test-recipe")
+
+    message = str(caught.value)
+    assert "ou_name" in message
+    assert "only a script recipe" in message
+
+
+def test_the_listing_names_the_tier_of_every_recipe() -> None:
+    """The agent sees the tier of a recipe before it plans one."""
+    listed = {entry["name"]: entry for entry in recipes.listing()}
+
+    assert "ad-department-ou" in listed
+    for entry in listed.values():
+        assert "error" not in entry, entry
+        assert entry["tier"] in ("newton", "script")
+    assert listed["ad-department-ou"]["tier"] == "script"
+    assert listed["ad-department-ou"]["steps"] == []
+    assert listed["ad-offboard-user"]["tier"] == "newton"
+    assert listed["ad-onboard-user"]["tier"] == "newton"

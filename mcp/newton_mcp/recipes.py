@@ -14,6 +14,13 @@ happens, and a refusal names the PARAM, never the value: a passphrase is
 never echoed back to the model.  A default is checked by the kind of its
 param when the file loads, so it can never reach the batch unchecked.  The
 substitution is one pass, so a value can never inject another placeholder.
+
+A step (and a check) waits for a param in one of two forms: ``when =
+"param"`` means "the param was given", and ``when = "param=value"`` means
+"the resolved value of that param is that value" (only a ``choice`` param
+has values to wait for).  A param with no default is required, whatever
+form of ``when`` names it.  A recipe can also refuse the no-install mode
+(``noinstall = "refuse"``), with the reason the owner reads.
 """
 
 from __future__ import annotations
@@ -53,6 +60,7 @@ PLACEHOLDER_RE = re.compile(r"\{([a-z][a-z0-9_]{0,31})\}")
 HEADER_KEYS = frozenset({
     "id", "title", "summary", "platform", "version", "risk",
     "packages", "requires_set", "owner_command", "suggest_rule",
+    "noinstall", "noinstall_reason",
     "params", "steps", "checks",
 })
 #: The keys the header needs.
@@ -69,6 +77,9 @@ PLATFORMS = ("openwrt",)
 #: The only step kind of 1.6.1.
 STEP_KINDS = ("uci",)
 
+#: The only value of the ``noinstall`` key of 1.6.3.
+NOINSTALL_VALUES = ("refuse",)
+
 MAX_TITLE = 80
 MAX_SUMMARY = 200
 MAX_RISK = 200
@@ -78,6 +89,8 @@ MAX_TEXT = 500
 #: network is about twenty UCI lines), and the plan path and the router's
 #: own limits are the real ones.
 MAX_STEP_TEXT = 16384
+#: The cap of the reason a recipe gives for refusing the no-install mode.
+MAX_NOINSTALL_REASON = 200
 
 
 # ---- the kinds -------------------------------------------------------------
@@ -89,6 +102,10 @@ _NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _IFACE_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}")
 _INT_RE = re.compile(r"(?:0|[1-9][0-9]*)")
 _CIDR4_RE = re.compile(r"([0-9]{1,3}(?:\.[0-9]{1,3}){3})/([0-9]{1,2})")
+#: A time of day: two digits each, ``hh:mm:ss``.
+_TIME_RE = re.compile(r"([0-9]{2}):([0-9]{2}):([0-9]{2})")
+#: The seven weekday names of the ``weekdays`` kind.
+WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
 def _ipv4(value: str) -> str | None:
@@ -162,6 +179,54 @@ def _wg_pubkey(value: str) -> str | None:
     return value
 
 
+def _time(value: str) -> str | None:
+    """A time of day: ``hh:mm:ss``, two digits each, ``00:00:00`` to
+    ``23:59:59``.  The text is returned as it is."""
+    match = _TIME_RE.fullmatch(value)
+    if match is None:
+        return None
+    hour, minute, second = (int(part) for part in match.groups())
+    if hour > 23 or minute > 59 or second > 59:
+        return None
+    return value
+
+
+def _weekdays(value: str) -> str | None:
+    """One to seven distinct weekday names, in lower case, separated by
+    single spaces.  The words are returned in the order they were given."""
+    if not value or value.strip() != value:
+        return None
+    words = value.split(" ")
+    if not 1 <= len(words) <= len(WEEKDAYS):
+        return None
+    if len(set(words)) != len(words):
+        return None
+    if any(word not in WEEKDAYS for word in words):
+        return None
+    return value
+
+
+def _net4(value: str) -> str | None:
+    """An IPv4 network address: a dotted address and a prefix of 1 to 32,
+    with no host bits set.  The canonical text is returned.
+
+    The prefix is plain ASCII digits: ``str.isdigit()`` is true for the
+    Unicode digits, so it would let ``²`` reach ``int()`` and raise a
+    ``ValueError`` out of ``resolve``.
+    """
+    address, _, prefix = value.partition("/")
+    if not prefix or not _INT_RE.fullmatch(prefix):
+        return None
+    length = int(prefix)
+    if not 1 <= length <= 32:
+        return None
+    try:
+        network = ipaddress.IPv4Network(f"{address}/{length}", strict=True)
+    except ValueError:
+        return None
+    return str(network)
+
+
 #: The kind of a param, the value it takes, and the reason a refusal
 #: gives (the reason never carries the value).
 KINDS: dict[str, tuple[Callable[[str], str | None], str]] = {
@@ -180,6 +245,15 @@ KINDS: dict[str, tuple[Callable[[str], str | None], str]] = {
         "not a passphrase of 8 to 63 printable characters",
     ),
     "wg_pubkey": (_wg_pubkey, "not a 44-character base64 key of 32 bytes"),
+    "time": (_time, "not a time of hh:mm:ss"),
+    "weekdays": (
+        _weekdays,
+        "not one to seven weekday names in lower case, separated by single spaces",
+    ),
+    "net4": (
+        _net4,
+        "not an IPv4 network address with a prefix of 1 to 32 and no host bits",
+    ),
 }
 
 #: The kinds whose value is checked against the param's own list.
@@ -240,6 +314,65 @@ def _unknown_keys(
 
 def _placeholders(text: str) -> set[str]:
     return {match.group(1) for match in PLACEHOLDER_RE.finditer(text)}
+
+
+def _when_param(when: str) -> str:
+    """The param a ``when`` names, of either form."""
+    return when.split("=", 1)[0]
+
+
+def _check_when(
+    recipe_id: str,
+    when: Any,
+    what: str,
+    index: int,
+    params: dict[str, dict[str, Any]],
+) -> str:
+    """The ``when`` of a step or of a check.
+
+    The bare form (``when = "param"``) means "the param was given", and
+    it is unchanged.  The form with a value (``when = "param=value"``)
+    waits for the resolved value of that param, and it is only valid for
+    a ``choice`` param and one of the values that param allows.
+
+    Every bad form has its own reason, and the reason names the recipe
+    and the step or the check, never the value.
+    """
+    if not isinstance(when, str) or not when:
+        raise RecipeError(
+            f"recipe {recipe_id}: the when of {what} {index} must name a param"
+        )
+    if "=" not in when:
+        return when
+    parts = when.split("=")
+    if len(parts) > 2:
+        raise RecipeError(
+            f"recipe {recipe_id}: the when of {what} {index} must name one param "
+            "and one value"
+        )
+    name, value = parts
+    if not name or not value:
+        raise RecipeError(
+            f"recipe {recipe_id}: the when of {what} {index} must name a param "
+            "and a value"
+        )
+    spec = params.get(name)
+    if spec is None:
+        raise RecipeError(
+            f"recipe {recipe_id}: the when of {what} {index} names the param "
+            f"{name!r}, which the recipe does not declare"
+        )
+    if spec["kind"] != CHOICE:
+        raise RecipeError(
+            f"recipe {recipe_id}: the when of {what} {index} names the param "
+            f"{name!r}, which is not of kind choice"
+        )
+    if value not in spec["values"]:
+        raise RecipeError(
+            f"recipe {recipe_id}: the when of {what} {index} names a value the "
+            f"param {name!r} does not allow"
+        )
+    return when
 
 
 def _check_param(
@@ -331,7 +464,12 @@ def _check_param(
     return checked
 
 
-def _check_step(recipe_id: str, step: Any, index: int) -> dict[str, Any]:
+def _check_step(
+    recipe_id: str,
+    step: Any,
+    index: int,
+    params: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
     if not isinstance(step, dict):
         raise RecipeError(f"recipe {recipe_id}: a step must be a table")
     _unknown_keys(step, STEP_KEYS, f"step {index}", recipe_id)
@@ -347,16 +485,18 @@ def _check_step(recipe_id: str, step: Any, index: int) -> dict[str, Any]:
     _block(text, MAX_STEP_TEXT, f"text of step {index}", recipe_id)
     checked: dict[str, Any] = {"kind": kind, "text": text}
     if "when" in step:
-        when = step["when"]
-        if not isinstance(when, str) or not when:
-            raise RecipeError(
-                f"recipe {recipe_id}: the when of step {index} must name a param"
-            )
-        checked["when"] = when
+        checked["when"] = _check_when(
+            recipe_id, step["when"], "step", index, params
+        )
     return checked
 
 
-def _check_check(recipe_id: str, check: Any, index: int) -> dict[str, Any]:
+def _check_check(
+    recipe_id: str,
+    check: Any,
+    index: int,
+    params: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
     if not isinstance(check, dict):
         raise RecipeError(f"recipe {recipe_id}: a check must be a table")
     _unknown_keys(check, CHECK_KEYS, f"check {index}", recipe_id)
@@ -371,12 +511,9 @@ def _check_check(recipe_id: str, check: Any, index: int) -> dict[str, Any]:
         )
     checked: dict[str, Any] = {"probe": list(probe)}
     if "when" in check:
-        when = check["when"]
-        if not isinstance(when, str) or not when:
-            raise RecipeError(
-                f"recipe {recipe_id}: the when of check {index} must name a param"
-            )
-        checked["when"] = when
+        checked["when"] = _check_when(
+            recipe_id, check["when"], "check", index, params
+        )
     return checked
 
 
@@ -443,6 +580,33 @@ def _check(recipe_id: str, data: Any) -> dict[str, Any]:
         data.get("suggest_rule", ""), MAX_TEXT, "suggest_rule", recipe_id
     )
 
+    # The no-install mode: a recipe whose safety rests on something that
+    # mode does not read refuses there, with the reason the owner reads.
+    noinstall = data.get("noinstall")
+    noinstall_reason = ""
+    if noinstall is None:
+        if "noinstall_reason" in data:
+            raise RecipeError(
+                f"recipe {recipe_id}: the noinstall_reason needs a noinstall key"
+            )
+    else:
+        if noinstall not in NOINSTALL_VALUES:
+            raise RecipeError(
+                f"recipe {recipe_id}: the noinstall key must be "
+                f"{', '.join(NOINSTALL_VALUES)}"
+            )
+        if "noinstall_reason" not in data:
+            raise RecipeError(
+                f"recipe {recipe_id}: a recipe that refuses the no-install mode "
+                "needs a noinstall_reason"
+            )
+        noinstall_reason = _text(
+            data["noinstall_reason"],
+            MAX_NOINSTALL_REASON,
+            "noinstall_reason",
+            recipe_id,
+        )
+
     raw_params = data.get("params", {})
     if not isinstance(raw_params, dict):
         raise RecipeError(f"recipe {recipe_id}: the params must be a table")
@@ -454,7 +618,7 @@ def _check(recipe_id: str, data: Any) -> dict[str, Any]:
     if not isinstance(raw_steps, list) or not raw_steps:
         raise RecipeError(f"recipe {recipe_id}: the recipe needs a step")
     steps = [
-        _check_step(recipe_id, step, index)
+        _check_step(recipe_id, step, index, params)
         for index, step in enumerate(raw_steps, start=1)
     ]
 
@@ -462,22 +626,23 @@ def _check(recipe_id: str, data: Any) -> dict[str, Any]:
     if not isinstance(raw_checks, list):
         raise RecipeError(f"recipe {recipe_id}: the checks must be a list")
     checks = [
-        _check_check(recipe_id, check, index)
+        _check_check(recipe_id, check, index, params)
         for index, check in enumerate(raw_checks, start=1)
     ]
 
     # Every placeholder names a declared param, every when names a
-    # declared param, and every declared param is used somewhere.
+    # declared param, and every declared param is used somewhere.  A
+    # ``when`` on a value names its param too: the param counts as used.
     used: set[str] = set()
     for step in steps:
         used |= _placeholders(step["text"])
         if "when" in step:
-            used.add(step["when"])
+            used.add(_when_param(step["when"]))
     for check in checks:
         for field in check["probe"]:
             used |= _placeholders(field)
         if "when" in check:
-            used.add(check["when"])
+            used.add(_when_param(check["when"]))
     for path in requires_set:
         used |= _placeholders(path)
     used |= _placeholders(owner_command)
@@ -495,7 +660,7 @@ def _check(recipe_id: str, data: Any) -> dict[str, Any]:
             f"recipe {recipe_id}: the param(s) {', '.join(unused)} are never used"
         )
 
-    return {
+    recipe: dict[str, Any] = {
         "id": file_id,
         "title": title,
         "summary": summary,
@@ -510,6 +675,12 @@ def _check(recipe_id: str, data: Any) -> dict[str, Any]:
         "steps": steps,
         "checks": checks,
     }
+    if noinstall is not None:
+        # The two keys travel together: a recipe that refuses the
+        # no-install mode says why.
+        recipe["noinstall"] = noinstall
+        recipe["noinstall_reason"] = noinstall_reason
+    return recipe
 
 
 def _parse(recipe_id: str, raw: bytes) -> dict[str, Any]:
@@ -615,6 +786,12 @@ def resolve(recipe: dict[str, Any], values: dict[str, str] | None) -> dict[str, 
     "suggest_rule"}``, all of them with the values substituted.  A value
     that its kind refuses is refused by the name of its param, and the
     value itself is never echoed.
+
+    A step (and a check) is used when its ``when`` says so: the bare form
+    waits for the param to be given, and the form with a value waits for
+    the resolved value of that param to be that value.  A param with no
+    default and no given value is refused as missing, whatever form of
+    ``when`` names it.
     """
     params: dict[str, dict[str, Any]] = recipe["params"]
     given = values if values is not None else {}
@@ -628,7 +805,12 @@ def resolve(recipe: dict[str, Any], values: dict[str, str] | None) -> dict[str, 
         raise RecipeError(
             f"value name(s) not in this recipe: {', '.join(extra)}"
         )
-    missing = sorted(name for name in params if name not in given and "default" not in params[name])
+    missing = sorted(
+        name
+        for name in params
+        if name not in given
+        and "default" not in params[name]
+    )
     if missing:
         raise RecipeError(
             f"missing value for param(s): {', '.join(missing)}"
@@ -656,13 +838,25 @@ def resolve(recipe: dict[str, Any], values: dict[str, str] | None) -> dict[str, 
         needs a ``when`` to say it is optional."""
         return effective.get(name, "") != ""
 
+    def is_used(when: str) -> bool:
+        """Whether a step or a check with this ``when`` is used.
+
+        The bare form waits for the param to be given; the form with a
+        value waits for the resolved value of that param to be that
+        value.
+        """
+        if "=" in when:
+            name, _, value = when.partition("=")
+            return effective.get(name, "") == value
+        return is_given(when)
+
     steps = [
         step for step in recipe["steps"]
-        if "when" not in step or is_given(step["when"])
+        if "when" not in step or is_used(step["when"])
     ]
     checks = [
         check for check in recipe["checks"]
-        if "when" not in check or is_given(check["when"])
+        if "when" not in check or is_used(check["when"])
     ]
 
     def needs_given(names: set[str], where: str) -> None:

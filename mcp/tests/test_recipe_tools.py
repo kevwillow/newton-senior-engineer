@@ -111,6 +111,35 @@ set dhcp.{name}.extra='{extra}'
 """
 '''
 
+#: A recipe whose safety rests on something the no-install mode does not
+#: read: it refuses that mode before anything is planned.
+NO_INSTALL_REFUSING_RECIPE = '''id = "refuses-no-install"
+title = "Refuses the no-install mode"
+summary = "A recipe the no-install mode cannot run."
+platform = "openwrt"
+version = 1
+risk = "LOW: adds one line."
+noinstall = "refuse"
+noinstall_reason = "this recipe reads a package the no-install mode cannot read"
+
+[params.name]
+kind = "name"
+help = "UCI section name"
+
+[[steps]]
+kind = "uci"
+text = """
+set dhcp.{name}=host
+"""
+'''
+
+#: The refusal of the no-install mode, word for word.
+NO_INSTALL_REFUSAL = (
+    "recipe refuses-no-install: this recipe refuses the no-install mode: "
+    "this recipe reads a package the no-install mode cannot read; "
+    "nothing planned"
+)
+
 
 # ---- fixtures --------------------------------------------------------------
 
@@ -304,6 +333,48 @@ def test_the_listing_names_the_param_a_step_waits_for(recipe_file) -> None:
     assert "set dhcp.{name}.extra='{extra}'" in entry["steps"][1]["text"], entry
 
 
+def test_the_listing_shows_the_noinstall_keys_of_a_recipe(recipe_file) -> None:
+    """The listing of the recipes dir shows both keys of a recipe that
+    refuses the no-install mode, and nothing for a recipe without them."""
+    (recipe_file / "refuses-no-install.toml").write_text(
+        NO_INSTALL_REFUSING_RECIPE, encoding="utf-8"
+    )
+
+    listed = recipes_mod.list_recipes("openwrt")
+
+    entries = {entry["id"]: entry for entry in listed}
+    refusing = entries["refuses-no-install"]
+    assert refusing["noinstall"] == "refuse", refusing
+    assert refusing["noinstall_reason"] == (
+        "this recipe reads a package the no-install mode cannot read"
+    ), refusing
+    # a recipe without the key carries neither of them
+    assert "noinstall" not in entries[RECIPE_ID], entries[RECIPE_ID]
+    assert "noinstall_reason" not in entries[RECIPE_ID], entries[RECIPE_ID]
+
+
+def test_the_tool_listing_shows_the_noinstall_keys_of_a_recipe(recipe_file) -> None:
+    """The tool's own listing shows both keys of a recipe that refuses the
+    no-install mode, with the reason the owner reads; a recipe without
+    them carries neither key, not an empty one."""
+    (recipe_file / "refuses-no-install.toml").write_text(
+        NO_INSTALL_REFUSING_RECIPE, encoding="utf-8"
+    )
+
+    result = server.newton_list_recipes("quasar")
+
+    entries = {entry["id"]: entry for entry in result["recipes"]}
+    refusing = entries["refuses-no-install"]
+    assert refusing["noinstall"] == "refuse", refusing
+    assert refusing["noinstall_reason"] == (
+        "this recipe reads a package the no-install mode cannot read"
+    ), refusing
+    # a recipe without the key carries neither of them
+    plain = entries[RECIPE_ID]
+    assert "noinstall" not in plain, plain
+    assert "noinstall_reason" not in plain, plain
+
+
 @pytest.mark.parametrize("recipe_id", RECIPE_IDS)
 def test_the_listed_steps_count_the_lines_of_the_resolved_batch(
     shipped_recipes, recipe_id: str
@@ -474,6 +545,60 @@ def test_a_no_install_device_gets_preconditions_unchecked(recipe_file, monkeypat
     # the no-install flow takes no probes and no _recipe
     assert "probes" not in calls[0][2]
     assert "_recipe" not in calls[0][2]
+
+
+def test_a_no_install_device_is_refused_a_recipe_that_refuses_the_mode(
+    recipe_file, monkeypatch
+) -> None:
+    """A recipe that refuses the no-install mode is refused BEFORE any
+    device call: the device is never read and nothing is planned."""
+    from newton_mcp import noinstall_flow
+
+    (recipe_file / "refuses-no-install.toml").write_text(
+        NO_INSTALL_REFUSING_RECIPE, encoding="utf-8"
+    )
+
+    def fail_if_called(self, *args, **kwargs):
+        raise AssertionError(
+            "a recipe that refuses the no-install mode must not reach the device"
+        )
+
+    monkeypatch.setattr(server.NewtonService, "read", fail_if_called)
+    monkeypatch.setattr(server.NewtonService, "run_script", fail_if_called)
+    monkeypatch.setattr(server.NewtonService, "plan", fail_if_called)
+    monkeypatch.setattr(noinstall_flow, "plan", fail_if_called)
+
+    result = server.newton_plan_recipe(
+        "lab-r1",
+        "refuses-no-install",
+        values={"name": "laptop"},
+        **explained("set dhcp.laptop=host\n"),
+    )
+
+    assert result["error"] == NO_INSTALL_REFUSAL, result
+
+
+def test_a_recipe_without_the_key_plans_as_today_on_a_no_install_device(
+    recipe_file, monkeypatch
+) -> None:
+    """A recipe without the noinstall key routes exactly as today: the
+    no-install flow plans it, as it always did."""
+    from newton_mcp import noinstall_flow
+
+    calls = []
+
+    def fake_noinstall_plan(svc, device_name, uci_batch, window_s=180, **kwargs):
+        calls.append((device_name, uci_batch))
+        return {"session_id": SID, "plan_hash": "0" * 64, "mode": "auto"}
+
+    monkeypatch.setattr(noinstall_flow, "plan", fake_noinstall_plan)
+
+    result = server.newton_plan_recipe(
+        "lab-r1", RECIPE_ID, values=VALUES, **explained(BATCH)
+    )
+
+    assert calls == [("lab-r1", BATCH)], calls
+    assert result["preconditions_unchecked"] == ["dnsmasq", "dhcp.laptop.mac"], result
 
 
 # ---- the rule the recipe suggests and the mode it needs --------------------

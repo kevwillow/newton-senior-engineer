@@ -291,8 +291,9 @@ def test_the_status_of_an_aborted_recipe_says_finished_and_aborted() -> None:
     that were armed were put back, and the status says the recipe was
     aborted.
 
-    The refused step reads unknown: the controller holds no state of the
-    change that Newton knows, so nothing says that it changed nothing.
+    The refused step reads refused: the controller records the write it
+    refused with the state ``refused``, so nothing was written for it
+    (it read unknown before).
     """
     lab = _lab()
     devices = _devices(lab)
@@ -313,7 +314,7 @@ def test_the_status_of_an_aborted_recipe_says_finished_and_aborted() -> None:
     assert [one["state"] for one in result["steps"]] == [
         "undone",
         "undone",
-        "unknown",
+        "refused",
         "not_sent",
     ]
     # the receipt of the refused step is shown, but it decides nothing
@@ -1635,3 +1636,400 @@ def test_an_abort_whose_approval_cannot_be_deleted_answers_the_token_error(
     assert "may still be there" in result["token_error"]
     # the tokens of the approval are still on the disk
     assert store.recipe_approval_path(RECIPE_ID).exists()
+
+
+# ---- abort and recovery tell the truth ------------------------------
+
+
+def _fail_the_approval_delete(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The approval of the recipe cannot be deleted (an EROFS)."""
+    monkeypatch.setattr(
+        recipe_apply,
+        "_delete_approval",
+        lambda recipe_id: recipe_apply.TOKEN_ERROR_MESSAGE,
+    )
+
+
+# fix 2: a failed approval delete is recorded by abort and by recovery
+
+
+def test_an_abort_whose_approval_delete_failed_records_the_token_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The approval cannot be deleted: the answer AND the receipt of the
+    recipe carry the token error, so the tokens left on the disk leave a
+    trace."""
+    lab, record, devices = _armed_recipe(monkeypatch)
+    _fail_the_approval_delete(monkeypatch)
+
+    result = recipe_apply.abort_recipe(
+        harness.DOMAIN, RECIPE_ID, send=Fake(lab), devices=devices
+    )
+
+    assert result["outcome"] == "aborted"
+    assert result["token_error"] == recipe_apply.TOKEN_ERROR_MESSAGE
+    receipt = store.read_json(store.recipe_receipt_path(RECIPE_ID))
+    assert receipt["token_error"] == recipe_apply.TOKEN_ERROR_MESSAGE
+
+
+def test_a_recovery_whose_approval_delete_failed_is_an_error_with_the_token_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The recovery cannot delete the approval: its entry is an error that
+    carries the token error, never ``result: ok``."""
+    lab, record, devices = _armed_recipe(monkeypatch)
+    _fail_the_approval_delete(monkeypatch)
+
+    results = recipe_apply.recover_interrupted_recipes(
+        send=Fake(lab), devices=devices
+    )
+
+    assert len(results) == 1
+    assert results[0]["result"] == "error"
+    assert results[0]["message"] == recipe_apply.RECOVERY_ERROR_MESSAGE
+    assert results[0]["token_error"] == recipe_apply.TOKEN_ERROR_MESSAGE
+    receipt = store.read_json(store.recipe_receipt_path(RECIPE_ID))
+    assert receipt["token_error"] == recipe_apply.TOKEN_ERROR_MESSAGE
+
+
+def test_an_abort_whose_approval_was_deleted_writes_no_token_error_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The approval was deleted: the receipt of the recipe has no
+    token_error key at all."""
+    lab, record, devices = _armed_recipe(monkeypatch)
+
+    result = recipe_apply.abort_recipe(
+        harness.DOMAIN, RECIPE_ID, send=Fake(lab), devices=devices
+    )
+
+    assert "token_error" not in result
+    receipt = store.read_json(store.recipe_receipt_path(RECIPE_ID))
+    assert "token_error" not in receipt
+
+
+# fix 3: a final receipt decides the phase
+
+
+def _marker() -> None:
+    store.write_json(
+        store.recipe_pending_path(RECIPE_ID),
+        {"v": 1, "recipe_id": RECIPE_ID, "steps": []},
+    )
+
+
+def test_a_final_receipt_with_a_marker_left_behind_reads_finished() -> None:
+    """The final receipt was written and the unlink of the marker failed:
+    the receipt says the run is over."""
+    _marker()
+    store.write_json(
+        store.recipe_receipt_path(RECIPE_ID),
+        {"v": 1, "recipe_id": RECIPE_ID, "outcome": "confirmed", "steps": []},
+    )
+
+    assert recipe_apply._phase_of(RECIPE_ID) == "finished"
+
+
+def test_a_final_receipt_written_during_a_held_lock_reads_running() -> None:
+    """The agent forged a final receipt while a run holds the lock: the
+    receipt is a file the agent may write, so the lock and the marker
+    decide and the phase is the live one."""
+    _marker()
+    store.write_json(
+        store.recipe_receipt_path(RECIPE_ID),
+        {"v": 1, "recipe_id": RECIPE_ID, "outcome": "aborted", "steps": []},
+    )
+    lock = _hold_the_lock()
+    try:
+        assert recipe_apply._phase_of(RECIPE_ID) == "running"
+    finally:
+        os.close(lock)
+
+
+def test_a_final_receipt_that_names_another_recipe_is_ignored() -> None:
+    """A final receipt whose recipe id is not this recipe decides nothing:
+    the marker with no lock held reads interrupted."""
+    _marker()
+    store.write_json(
+        store.recipe_receipt_path(RECIPE_ID),
+        {"v": 1, "recipe_id": "c" * 32, "outcome": "confirmed", "steps": []},
+    )
+
+    assert recipe_apply._phase_of(RECIPE_ID) == "interrupted"
+
+
+def test_a_pending_receipt_with_a_marker_reads_interrupted() -> None:
+    """The receipt of an interruption is pending: the marker decides."""
+    _marker()
+    store.write_json(
+        store.recipe_receipt_path(RECIPE_ID),
+        {
+            "v": 1,
+            "recipe_id": RECIPE_ID,
+            "outcome": "interrupted",
+            "token_error": recipe_apply.TOKEN_ERROR_MESSAGE,
+            "pending": True,
+        },
+    )
+
+    assert recipe_apply._phase_of(RECIPE_ID) == "interrupted"
+
+
+def test_a_marker_with_the_lock_held_and_no_receipt_reads_running() -> None:
+    """A run is under way: the marker is there and the lock is held."""
+    _marker()
+    lock = _hold_the_lock()
+    try:
+        assert recipe_apply._phase_of(RECIPE_ID) == "running"
+    finally:
+        os.close(lock)
+
+
+# fix 4: an unread step never overwrites a receipt that said more
+
+
+def test_an_unread_step_leaves_its_receipt_byte_identical(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The controller cannot be resolved: the abort reads every step
+    unknown and never writes ``unknown`` over a receipt that said more."""
+    lab, record, devices = _armed_recipe(monkeypatch)
+    path = store.receipt_path(str(record["steps"][0]["plan_id"]))
+    receipt = store.read_json(path)
+    receipt["state"] = "confirmed"
+    store.write_json(path, receipt)
+    before = path.read_bytes()
+    other = store.receipt_path(str(record["steps"][1]["plan_id"]))
+    other_before = other.read_bytes()
+    record["pdc"] = "win-dc9"
+    for step in record["steps"]:
+        step["pdc"] = "win-dc9"
+    store.write_json(store.recipe_path(RECIPE_ID), dict(record))
+
+    result = recipe_apply.abort_recipe(
+        harness.DOMAIN, RECIPE_ID, send=Fake(lab), devices=devices
+    )
+
+    assert result["outcome"] == "partial"
+    assert [one["state"] for one in result["steps"]] == ["unknown"] * 4
+    assert path.read_bytes() == before
+    assert other.read_bytes() == other_before
+    receipt = store.read_json(store.recipe_receipt_path(RECIPE_ID))
+    assert receipt["outcome"] == "partial"
+
+
+# section 3: the lock check never blocks
+
+
+def _status_with_a_marker(lab: harness.Lab, devices: dict[str, Any]) -> None:
+    record = _record(lab, devices)
+    _written(record, _approval(record))
+    store.write_json(
+        store.recipe_pending_path(RECIPE_ID),
+        {"v": 1, "recipe_id": RECIPE_ID, "steps": []},
+    )
+
+
+def test_a_fifo_at_the_lock_name_never_blocks_the_status() -> None:
+    """An agent planted a FIFO at the name of the lock: the status returns
+    at once, and the FIFO reads as a held lock (no receipt decides)."""
+    import threading
+
+    lab = _lab()
+    devices = _devices(lab)
+    _status_with_a_marker(lab, devices)
+    lock = store.recipes_state_dir() / f".{RECIPE_ID}.lock"
+    os.mkfifo(lock, 0o600)
+    answers: list[dict[str, Any]] = []
+
+    def status() -> None:
+        answers.append(
+            recipe_apply.recipe_status(
+                harness.DOMAIN, RECIPE_ID, send=Fake(lab), devices=devices
+            )
+        )
+
+    worker = threading.Thread(target=status, daemon=True)
+    worker.start()
+    worker.join(10.0)
+    blocked = worker.is_alive()
+    if blocked:
+        # free the blocked open of the old code, so the test ends
+        writer = os.open(lock, os.O_WRONLY | os.O_NONBLOCK)
+        os.close(writer)
+        worker.join(10.0)
+
+    assert not blocked
+    assert [one["phase"] for one in answers] == ["running"]
+
+
+def test_a_directory_at_the_lock_name_reads_held_and_is_refused() -> None:
+    """A directory at the name of the lock: the status reads it as a held
+    lock, and the take of the lock refuses it as before."""
+    lab = _lab()
+    devices = _devices(lab)
+    _status_with_a_marker(lab, devices)
+    (store.recipes_state_dir() / f".{RECIPE_ID}.lock").mkdir()
+
+    assert recipe_apply._lock_held(RECIPE_ID) is True
+    with pytest.raises(WriteError) as caught:
+        recipe_apply._take_lock(RECIPE_ID)
+    assert str(caught.value) == recipe_apply.NOT_RECORDED
+
+
+# known limit: recovery reads not_found as not_sent at once
+
+
+def test_a_step_not_found_at_recovery_reads_not_sent_with_no_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The controller holds no record of two steps: the recovery reads them
+    not_sent at once, asks about each one once, and aborts the recipe.  A
+    request still in flight is the documented known limit; the recovery has
+    no wait to make (no sleep seam, no settle period)."""
+    lab, record, devices = _armed_recipe(monkeypatch)
+    recovery_fake = Fake(lab)
+
+    results = recipe_apply.recover_interrupted_recipes(
+        send=recovery_fake, devices=devices
+    )
+
+    assert [one["result"] for one in results] == ["ok"]
+    assert results[0]["outcome"] == "aborted"
+    receipt = store.read_json(store.recipe_receipt_path(RECIPE_ID))
+    assert [one["state"] for one in receipt["steps"]] == _states_after(2)
+    assert not store.recipe_pending_path(RECIPE_ID).exists()
+    asked = [body["txid"] for body in recovery_fake.requests("status")]
+    assert asked.count(record["steps"][2]["txid"]) == 1
+    assert asked.count(record["steps"][3]["txid"]) == 1
+    assert not hasattr(recipe_apply, "_sleep")
+    assert not hasattr(recipe_apply, "RECOVERY_SETTLE_S")
+    assert "not_sent of the recovery is a reading at one instant" in (
+        recipe_apply.__doc__ or ""
+    )
+
+
+# fix 6: the DC state refused is read as refused
+
+
+def test_a_dc_record_refused_reads_refused() -> None:
+    assert recipe_apply._dc_step_state(
+        {"v": 1, "code": "ok", "state": "refused"}
+    ) == ("refused", "refused")
+    assert recipe_apply._may_stay_written("refused", "refused") is False
+    assert recipe_apply._may_stay_written("unknown", "refused") is False
+
+
+def test_the_abort_of_a_step_the_controller_refused_is_aborted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The controller holds the third step refused: nothing was written
+    for it, so the abort is an aborted one with no reverse for it, and the
+    armed steps next to it are still put back."""
+    lab, record, devices = _armed_recipe(monkeypatch)
+    abort_fake = Fake(lab)
+    refused_txid = record["steps"][2]["txid"]
+
+    def answer(name: str, body: dict[str, Any]) -> dict[str, Any] | None:
+        if body["mode"] == "status" and body["txid"] == refused_txid:
+            return {"v": 1, "code": "ok", "state": "refused"}
+        return None
+
+    abort_fake.answer = answer
+
+    result = recipe_apply.abort_recipe(
+        harness.DOMAIN, RECIPE_ID, send=abort_fake, devices=devices
+    )
+
+    assert [body["txid"] for body in abort_fake.requests("abort")] == [
+        record["steps"][1]["txid"],
+        record["steps"][0]["txid"],
+    ]
+    assert [one["state"] for one in result["steps"]] == [
+        "undone",
+        "undone",
+        "refused",
+        "not_sent",
+    ]
+    assert result["outcome"] == "aborted"
+    assert result["result"] == "ok"
+    assert "reverse" not in result
+
+
+# triage: an interrupted abort leaves no password on the disk (CLOSED)
+
+
+def test_an_abort_cut_off_after_the_password_drop_leaves_the_hash_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The abort drops the password BEFORE it deletes the approval: a cut
+    between the two leaves the hash of the password and no password, and
+    the approval of the owner is still there."""
+    from test_recipe_onboard import (  # type: ignore[import-not-found]
+        _approval as onboard_approval,
+        _devices as onboard_devices,
+        _lab as onboard_lab,
+        _plan as onboard_plan,
+        _values as onboard_values,
+    )
+
+    lab = onboard_lab()
+    planned = onboard_plan(lab, onboard_values())
+    recipe_id = str(planned["recipe_id"])
+    record = store.read_json(store.recipe_path(recipe_id))
+    assert isinstance(record["steps"][0].get("secret"), str)
+    store.write_json(store.recipe_approval_path(recipe_id), onboard_approval(record))
+
+    def killed(recipe_id: str) -> str | None:
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(recipe_apply, "_delete_approval", killed)
+    with pytest.raises(KeyboardInterrupt):
+        recipe_apply.abort_recipe(
+            harness.DOMAIN, recipe_id, send=lab.send, devices=onboard_devices(lab)
+        )
+
+    kept = store.read_json(store.recipe_path(recipe_id))
+    assert "secret" not in kept["steps"][0]
+    assert isinstance(kept["steps"][0].get("secret_sha256"), str)
+    assert store.recipe_approval_path(recipe_id).exists()
+
+
+# a receipt with no marker
+
+
+def test_a_final_receipt_with_no_marker_and_the_lock_held_is_not_finished() -> None:
+    """No marker, a final receipt of this recipe and a held lock: the
+    receipt is a file the agent may write, so it says nothing."""
+    store.write_json(
+        store.recipe_receipt_path(RECIPE_ID),
+        {"v": 1, "recipe_id": RECIPE_ID, "outcome": "confirmed", "steps": []},
+    )
+    lock = _hold_the_lock()
+    try:
+        assert recipe_apply._phase_of(RECIPE_ID) == "planned"
+    finally:
+        os.close(lock)
+
+
+def test_a_final_receipt_with_no_marker_naming_another_recipe_is_ignored() -> None:
+    """No marker and a final receipt that names another recipe: ignored,
+    the approval on the disk decides."""
+    store.write_json(
+        store.recipe_receipt_path(RECIPE_ID),
+        {"v": 1, "recipe_id": "c" * 32, "outcome": "confirmed", "steps": []},
+    )
+    store.write_json(store.recipe_approval_path(RECIPE_ID), {"recipe_id": RECIPE_ID})
+
+    assert recipe_apply._phase_of(RECIPE_ID) == "approved"
+
+
+def test_a_final_receipt_with_no_marker_and_no_lock_reads_finished() -> None:
+    """No marker, a final receipt of this recipe and no lock held: the run
+    is over."""
+    store.write_json(
+        store.recipe_receipt_path(RECIPE_ID),
+        {"v": 1, "recipe_id": RECIPE_ID, "outcome": "confirmed", "steps": []},
+    )
+
+    assert recipe_apply._phase_of(RECIPE_ID) == "finished"

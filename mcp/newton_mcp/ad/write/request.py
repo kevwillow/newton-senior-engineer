@@ -96,6 +96,11 @@ SAM_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,19}$")
 COMPUTER_SAM_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,19}\$$")
 #: The int form of the contract: no sign, no fraction, no exponent.
 INT_RE = re.compile(r"^(0|[1-9][0-9]*)$")
+#: The hash of a password that left the record of a recipe: 64 lowercase
+#: hexadecimal characters.  The canonical bytes of a step take their
+#: secret line from it, so the digest of the step does not move when the
+#: password of the step goes.
+SECRET_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 #: The approval window is ten digits of UNIX seconds.
 EPOCH_RE = re.compile(r"^[0-9]{10}$")
 
@@ -579,6 +584,12 @@ def canonical_bytes(req: Mapping[str, Any]) -> bytes:
     only.  The secret never appears: its line holds the sha256 of its
     ASCII bytes, or a dash when there is no secret.  The risk is in the
     bytes, so the owner approves the level they were shown.
+
+    A step whose password left the record holds the hash of it under
+    ``secret_sha256``: its secret line is that hash, so the digest of the
+    step is the digest the owner approved.  A step that holds a secret
+    and its hash, or a hash that is not 64 lowercase hexadecimal
+    characters, is a schema refusal.
     """
     for field in ("device", "txid", "verb"):
         value = req.get(field)
@@ -588,7 +599,17 @@ def canonical_bytes(req: Mapping[str, Any]) -> bytes:
     if not isinstance(risk, str) or RISK_RE.fullmatch(risk) is None:
         raise _refuse("schema", "the request does not hold a risk level")
     secret = req.get("secret")
-    if secret is None:
+    hashed = req.get("secret_sha256")
+    if secret is not None and hashed is not None:
+        raise _refuse("schema", "the request holds a secret and its hash")
+    if hashed is not None:
+        if not isinstance(hashed, str) or SECRET_SHA256_RE.fullmatch(hashed) is None:
+            raise _refuse(
+                "schema",
+                "the hash of the secret is not 64 lowercase hexadecimal characters",
+            )
+        secret_line = hashed
+    elif secret is None:
         secret_line = "-"
     else:
         if not isinstance(secret, str):

@@ -1640,10 +1640,23 @@ class NewtonService:
         device: str,
         recipe: str,
         values: dict[str, str] | None = None,
+        after: str | None = None,
     ) -> dict[str, Any]:
-        """Plan every step of one AD recipe and write one record (1.6.2)."""
+        """Plan every step of one AD recipe and write one record (1.6.2).
+
+        The ``after`` names the stage-1 record whose stage 2 is planned
+        (1.6.3): the recipe and the values are then read from that
+        record, and the device must be the device of that stage 1.
+        """
         self.device_for("newton_ad_plan_recipe", device)
         try:
+            if after is not None:
+                return _ad_recipe.plan_stage_two(
+                    after,
+                    device=device,
+                    recipe=recipe,
+                    devices=self.devices,
+                )
             return _ad_recipe.plan_recipe(
                 device,
                 recipe,
@@ -3151,6 +3164,10 @@ class NewtonService:
         placeholders left in, and the param a step waits for.  The plan
         of a recipe needs one explanation step per change line, so the
         listing has to show the lines the plan will make.
+
+        A recipe that refuses the no-install mode says so in the
+        listing, with the reason the owner reads; a recipe without that
+        key carries neither of the two.
         """
         device = self.device_for("newton_list_recipes", device_name)
         listed: list[dict[str, Any]] = []
@@ -3188,6 +3205,16 @@ class NewtonService:
                     for step in entry["steps"]
                 ],
                 "suggest_rule": entry["suggest_rule"],
+                # a recipe that refuses the no-install mode says so here,
+                # with the reason the owner reads
+                **(
+                    {
+                        "noinstall": entry["noinstall"],
+                        "noinstall_reason": entry["noinstall_reason"],
+                    }
+                    if "noinstall" in entry
+                    else {}
+                ),
             })
         note = (
             "A recipe is a reviewed file in the recipes dir; `newton_plan_recipe` "
@@ -3233,7 +3260,15 @@ class NewtonService:
             raise NewtonError(str(exc)) from exc
         recipe_id = loaded["id"]
         no_install = device.access == "no-install"
-        if not no_install:
+        if no_install:
+            # A recipe whose safety rests on something the no-install
+            # mode does not read refuses there, before any device call.
+            if loaded.get("noinstall") == "refuse":
+                raise NewtonError(
+                    f"recipe {recipe_id}: this recipe refuses the no-install "
+                    f"mode: {loaded['noinstall_reason']}; nothing planned"
+                )
+        else:
             self._check_recipe_preconditions(
                 device_name, recipe_id, loaded, resolved
             )
@@ -5791,23 +5826,25 @@ def newton_ad_list_recipes(device: str) -> dict[str, Any]:
 
 @_off_loop_tool(description=_envelope_pointer_docstring(
     "Plan every step of one Active Directory recipe against the domain now "
-    "and write one record of the whole recipe. The device is the write entry "
-    "that stands for the domain; `recipe` is the name of a recipe file "
+    "and write one record. The device is the write entry of the domain; "
+    "`recipe` is the name of a recipe file "
     "(newton_ad_list_recipes lists them) and `values` holds the values of "
-    "its params. Every step is planned now, in the order of the file, with "
-    "one window and one signature each. This tool approves nothing: the "
-    "owner approves every step on one screen with the command the result "
-    "names, and newton_ad_apply_recipe applies it."
+    "its params; `after` names the stage 1 of the onboarding whose stage 2 "
+    "is planned. Every step is planned now, in the order of the file, with "
+    "one window. This tool approves nothing: the owner approves every "
+    "step on one screen with the command the result names, and "
+    "newton_ad_apply_recipe applies it."
 ))
 def newton_ad_plan_recipe(
     device: str,
     recipe: str,
     values: dict[str, str] | None = None,
+    after: str | None = None,
 ) -> dict[str, Any]:
     return call_tool(
         "newton_ad_plan_recipe",
         device,
-        lambda s: s.ad_plan_recipe(device, recipe, values),
+        lambda s: s.ad_plan_recipe(device, recipe, values, after),
     )
 
 

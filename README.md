@@ -23,7 +23,7 @@ Install Newton from https://github.com/kevwillow/newton-senior-engineer and foll
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![OpenWrt 25.12](https://img.shields.io/badge/OpenWrt-25.12-00B5E2)](#supported-devices)
-[![Status: 1.6.2](https://img.shields.io/badge/Status-1.6.2-2f9a54)](#status)
+[![Status: 1.6.3](https://img.shields.io/badge/Status-1.6.3-2f9a54)](#status)
 
 ## Who it is for, and the safety model
 
@@ -230,14 +230,15 @@ The full table, with versions and what is not tested, is generated from the test
 
 ## Status
 
-**Released: 1.6.2.** [`CHANGELOG.md`](CHANGELOG.md) lists what each version added, and
-[`docs/FEATURES.md`](docs/FEATURES.md#release-history) has the release history.
+**Released: 1.6.3.** [`CHANGELOG.md`](CHANGELOG.md) lists what each version added, and
+[`docs/FEATURES.md`](docs/FEATURES.md#release-history) has the release history. The Active Directory recipes are
+`ad-offboard-user`, `ad-onboard-user` (two approvals, or both in one sitting) and `ad-department-ou` (an owner script:
+Newton returns the commands and runs nothing); the last two were proven live on Samba 4.22 only.
 
 Planned, with no dates:
 
 There is no 1.2 or 1.3 release: those numbers were planning labels, and release numbers only go up.
 
-- **1.6.3:** more Active Directory recipes: onboard a user and a new department OU.
 - **1.6.4:** more OpenWrt recipes: SSH hardening, encrypted DNS, blocking a device, Wi-Fi settings, one LAN port on
   its own VLAN and more, each proven on a lab router before it ships.
 - **1.6.5:** the blast radius before approval, and a recovery card before a risky change.
