@@ -442,6 +442,8 @@ def make_install_repo(tmp_path):
     """A git repo with every path the installer's snapshot needs.
 
     1.6.2: the installer ships the AD recipe file, so the pinned list moved.
+    1.6.3: the installer ships the AD onboarding recipe file too, so the
+    pinned list moved again.
     """
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
@@ -471,6 +473,8 @@ def make_install_repo(tmp_path):
         "profiles/openwrt/recipes/wireguard.toml",
         "profiles/ad/fixes.toml",
         "profiles/ad/recipes/ad-offboard-user.toml",
+        "profiles/ad/recipes/ad-onboard-user.toml",  # 1.6.3: ad-onboard-user
+        "profiles/ad/recipes/ad-department-ou.toml",  # 1.6.3: ad-department-ou
     ):
         path = repo / rel
         path.parent.mkdir(parents=True, exist_ok=True)

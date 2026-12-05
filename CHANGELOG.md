@@ -13,6 +13,58 @@ Two version numbers exist and are separate:
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-12-05
+
+### Added
+- Onboard an Active Directory user with the recipe `ad-onboard-user`, in two approvals. Stage 1 creates the account
+  disabled in a delegated OU and shows its password once. Stage 2 plans the account's groups (up to five) and its
+  enable on the account the domain controller made. Each approval asks the DC first: stage 1 that its transaction is
+  new, stage 2 that stage 1 created the account. The owner's stage-1 approval binds stage 2, for seven days, to the
+  account, groups and device approved at stage 1. A stage 2 is approved once per parent, and a stage 1 whose password
+  is gone cannot be approved. A privileged group is refused. `newton-approve ad-recipe --one-sitting` approves both
+  stages in one sitting.
+- The department-OU recipe `ad-department-ou` is an owner script (tier `script`). `newton_ad_plan_recipe` returns the
+  reviewed one-line Windows and Samba commands that create a department OU under a delegated OU, and their reverts.
+  The owner runs them as their own admin, and Newton runs nothing. This is because Samba does not enforce an OWNER
+  RIGHTS entry (measured), so whoever creates an OU could change its permissions. The commands stop when the parent
+  lookup finds nothing. The Windows revert changes only an empty OU, and it puts the OU's accidental-deletion
+  protection back if it cannot remove the OU.
+- Recipe params gain three kinds: `time` (`hh:mm:ss`), `weekdays` (`mon` to `sun`) and `net4` (an IPv4 prefix; a
+  prefix that is not plain ASCII digits is refused). A recipe step or check can depend on a choice value
+  (`when = "param=value"`); a choice param that a `when` names stays required unless it has a default. A recipe
+  can refuse the no-install mode (`noinstall = "refuse"`, with a reason for the owner), and `newton_list_recipes`
+  shows that.
+
+### Fixed
+- An AD recipe refuses two group params that name one group in different case ("Sales" and "sales"); before, it
+  planned two steps against the one group.
+- `newton-approve ad-recipe` (and `--one-sitting`) takes the recipe's lock and checks again under it that the recipe
+  has not run or been aborted. A run or an abort that starts while the owner reads the screen refuses the approval;
+  a held lock answers "a run or an abort of this recipe is under way; try again when it is over".
+- The lock of an AD recipe is opened without following a symlink, and a run refuses a FIFO, directory or device
+  planted at its name; a status read counts such a file as a held lock instead of hanging on it.
+- A step the domain controller refused reads `refused` in status and abort (it read `unknown`) and counts as no
+  change. An abort that cannot reach the DC no longer writes `unknown` over a step's older receipt.
+- When Newton cannot delete a recipe's approval file, the receipt records it and start-up recovery reports an error
+  instead of ok. A final receipt marks a recipe finished only while no run holds its lock.
+- Known limit, now documented: start-up recovery reads a step the DC answers `not_found` as not sent at once, and
+  says a request may still be in flight; the DC's own deadline undo is the backstop.
+
+### Changed
+- The README is a short overview: what Newton is, who makes it, the safety model, quick start and links. The full
+  feature list, Active Directory, approvals, test suites, layout and release history moved to `docs/FEATURES.md`.
+
+### Known limits
+- Measured live on the Samba lab DC (2026-12-05):
+  - Approving an aborted recipe is refused with the text for an applied one, which says to abort it.
+  - The department-OU answer ends with "run the audit again to see the finding gone", though a recipe has no audit
+    finding.
+  - Aborting a recipe that sent nothing still prints the domain controller deadline note.
+  - The one-sitting stage-2 screen prints two near-identical warnings.
+  - A group whose name holds a space cannot be named in a recipe.
+- The onboard and department-OU recipes were proven live on Samba 4.22 only, with one domain controller. No Windows
+  domain controller run exists for them.
+
 ## [1.6.2] - 2026-12-03
 
 ### Added

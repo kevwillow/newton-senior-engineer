@@ -1,0 +1,14 @@
+id = "ad-department-ou"
+platform = "ad"
+version = 1
+title = "Create a department OU (owner script)"
+summary = "It answers with the reviewed Windows and Samba commands that create one OU of the name the owner gives, directly under a delegated OU. Newton never creates the OU: the owner runs the commands as their own admin. The new OU is not delegated to Newton until the write setup runs again."
+tier = "script"
+
+[params.parent]
+kind = "ou"
+help = "The objectGUID of the delegated OU the new OU is created under."
+
+[params.ou_name]
+kind = "ou_name"
+help = "The name of the new OU: 1 to 64 letters, digits, '.', '_', '-' and single spaces, starting and ending with a letter or digit."

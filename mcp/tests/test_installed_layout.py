@@ -466,6 +466,9 @@ def test_installed_server_finds_the_ad_recipes(installed_venv):
     A recipe is a reviewed file of Newton's own, next to the manifest:
     an installed server that cannot find it would plan no recipe at all,
     and the refusal would name a file the owner never sees.
+
+    1.6.3 ships the onboarding recipe too, so the pinned list of the
+    installed recipe files moved.
     """
     base, venv, home = (
         installed_venv["base"], installed_venv["venv"], installed_venv["home"],
@@ -481,7 +484,12 @@ def test_installed_server_finds_the_ad_recipes(installed_venv):
     assert proc.returncode == 0, proc.stderr
     path_line, ids_line, broken_line = proc.stdout.strip().splitlines()
     assert Path(path_line) == home / "profiles" / "ad" / "recipes", path_line
-    assert ids_line.split(",") == ["ad-offboard-user"], ids_line
+    # 1.6.3: ad-onboard-user, ad-department-ou
+    assert ids_line.split(",") == [
+        "ad-department-ou",
+        "ad-offboard-user",
+        "ad-onboard-user",
+    ], ids_line
     assert int(broken_line) == 0, (
         "an installed server found an AD recipe file that does not load: "
         "the launcher did not ship the recipe files next to the manifest."

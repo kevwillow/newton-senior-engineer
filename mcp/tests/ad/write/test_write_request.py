@@ -891,3 +891,66 @@ def test_the_token_is_the_router_token() -> None:
     assert request.token(k_hex, digest, 1800000000, 1800000600) == approve.approval_token(
         k_hex, digest, 1800000000, 1800000600
     )
+
+
+# --------------------------------------------------------------------------
+# The hash of a password that left the record (1.6.3)
+# --------------------------------------------------------------------------
+
+
+#: The password of the tests.
+STEP_PW = "s3cret-pass-word-24-chars"
+
+
+def _user_create() -> dict[str, Any]:
+    """The request of a user-create, with its password."""
+    payload = apply_request(
+        "user-create",
+        {"parent_guid": "6f9619ff-8b86-d011-b42d-00c04fc964ff", "sam": "newuser"},
+        {"object": "absent"},
+        {"object": "present"},
+    )
+    payload["secret"] = STEP_PW
+    return payload
+
+
+def test_the_canonical_bytes_take_the_secret_line_from_the_hash_of_it() -> None:
+    """A step whose password left the record keeps the digest of the owner.
+
+    The password of a new account leaves the record the moment its apply
+    goes out.  The record keeps the hash of it, and the canonical bytes
+    of the step take the secret line from that hash: the digest of the
+    step is the digest the owner approved.
+    """
+    import hashlib
+
+    payload = _user_create()
+    hashed = hashlib.sha256(STEP_PW.encode("ascii")).hexdigest()
+    dropped = {key: value for key, value in payload.items() if key != "secret"}
+    dropped["secret_sha256"] = hashed
+
+    assert request.canonical_bytes(dropped) == request.canonical_bytes(payload)
+    assert request.digest(dropped) == request.digest(payload)
+    assert f"secret={hashed}\n" in request.canonical_bytes(dropped).decode("ascii")
+
+
+def test_the_canonical_bytes_refuse_a_request_with_a_password_and_its_hash() -> None:
+    """A step that holds both is a schema refusal."""
+    payload = _user_create()
+    payload["secret_sha256"] = "a" * 64
+
+    with pytest.raises(request.RequestRefused) as caught:
+        request.canonical_bytes(payload)
+
+    assert caught.value.code == "schema"
+
+
+def test_the_canonical_bytes_refuse_a_hash_that_is_not_64_lowercase_hex() -> None:
+    """The hash of a password is 64 lowercase hexadecimal characters."""
+    payload = _user_create()
+    payload["secret_sha256"] = "A" * 64
+
+    with pytest.raises(request.RequestRefused) as caught:
+        request.canonical_bytes(payload)
+
+    assert caught.value.code == "schema"

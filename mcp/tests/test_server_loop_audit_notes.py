@@ -377,7 +377,9 @@ def test_the_tool_descriptions_fit_their_budget():
     (1.6.2) carry the short pointer too: the descriptions came to 35037
     characters, so the ceiling moved to 36000.  The status and the abort of
     an AD recipe (1.6.2) carry the short pointer too: the descriptions came
-    to 36514 characters, so the ceiling moved to 37000.
+    to 36514 characters, so the ceiling moved to 37000.  The plan tool of
+    an AD recipe (1.6.3) says what its `after` argument does, and the
+    descriptions came to 36901 characters: the ceiling stays at 37000.
 
     1.6.2 adds the AD recipe tools newton_ad_list_recipes and newton_ad_plan_recipe, so the pinned count moved.
     1.6.2 adds newton_ad_recipe_status and newton_ad_abort_recipe, so the pinned count moved.

@@ -1,0 +1,86 @@
+id = "ad-onboard-user"
+platform = "ad"
+version = 1
+title = "Onboard a user"
+summary = "It creates the account disabled in a delegated OU, and shows its password once, at the first approval. The groups of the account and its enable are a second approval: they are planned after the domain controller confirms the account. A privileged group is refused. Everything is undone by the domain controller if Newton does not confirm the change."
+tier = "newton"
+
+[params.user]
+kind = "sam"
+help = "The sAMAccountName of the new account."
+
+[params.ou]
+kind = "ou"
+help = "The objectGUID of the delegated OU the account is created in."
+
+[params.group1]
+kind = "group"
+help = "A group the account is added to."
+optional = true
+
+[params.group2]
+kind = "group"
+help = "Another group the account is added to."
+optional = true
+
+[params.group3]
+kind = "group"
+help = "Another group the account is added to."
+optional = true
+
+[params.group4]
+kind = "group"
+help = "Another group the account is added to."
+optional = true
+
+[params.group5]
+kind = "group"
+help = "Another group the account is added to."
+optional = true
+
+[[steps]]
+kind = "ad"
+verb = "user-create"
+names = ["user"]
+value = "ou"
+
+[[steps]]
+kind = "ad"
+verb = "member-add"
+names = ["group1", "user"]
+when = "group1"
+stage = 2
+
+[[steps]]
+kind = "ad"
+verb = "member-add"
+names = ["group2", "user"]
+when = "group2"
+stage = 2
+
+[[steps]]
+kind = "ad"
+verb = "member-add"
+names = ["group3", "user"]
+when = "group3"
+stage = 2
+
+[[steps]]
+kind = "ad"
+verb = "member-add"
+names = ["group4", "user"]
+when = "group4"
+stage = 2
+
+[[steps]]
+kind = "ad"
+verb = "member-add"
+names = ["group5", "user"]
+when = "group5"
+stage = 2
+
+[[steps]]
+kind = "ad"
+verb = "enable"
+names = ["user"]
+stage = 2

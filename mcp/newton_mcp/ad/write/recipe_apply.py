@@ -89,18 +89,46 @@ owner plans the reverse changes of it.  A recipe that never ran is
 cancelled, so it can never be applied later.  The approval of the recipe
 is deleted on every path, so no token of it stays on the disk.
 
+The abort of a recipe drops the password of the new account from its
+record, whatever the state of its step is: a step that was never sent
+holds a password that nobody but the owner may use, and it does not stay
+on the disk.  The start-up recovery shares the abort, and it drops the
+password the same way.
+
 A run is never resumed: at the start of the server every recipe that
 holds the marker of a run is aborted, its armed steps are put back and
 the approval of the recipe is deleted, so no token of it stays on the
 disk.  The record of the recipe is checked the way the run checks it,
 and the recipe is recovered on the device of its own record.
+
+Known limit: the not_sent of the recovery is a reading at one instant.
+A request the server sent just before it stopped may still reach the
+domain controller after the recovery has read not_found, and nothing on
+this host can rule that out; the deadline undo of the controller puts
+such a step back.  The recovery does one read at the controller per step
+of every interrupted recipe before the server starts, so a very large
+planted record slows the start (a bound on the steps of a record and a
+deadline on the whole pass are 1.6.5 backlog).
+
+The locks of this host are files of a directory the agent may write
+(known limit of the trust model).  The lock of a recipe and the locks of
+its steps (``apply.py``) are flocks on files there: an agent running as
+the same user can unlink a lock file and create a new one under a live
+run, and a second run, abort or recovery then takes a lock of its own
+next to it.  ``O_NOFOLLOW`` and the regular-file check only stop a
+symlink, a FIFO or a directory planted at the name; nothing here stops
+that replacement.  The defence is the record of the domain controller,
+which the run, the abort and the recovery all read, and the deadline
+undo of the controller, which puts back whatever stays armed.
 """
 
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import math
 import os
+import stat
 import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
@@ -124,9 +152,10 @@ RUN_RESERVE_S = 120
 CONFIRM_RESERVE_S = 30
 
 #: The states the record of the domain controller may hold for a step: the
-#: four the helpers write.  Any other word is not a state of the domain
-#: controller, so it says nothing about the change it holds.
-DC_RECORD_STATES = ("undone", "undo_failed", "confirmed", "armed")
+#: five the helpers write.  ``refused`` is the record of a write the server
+#: refused: nothing was written.  Any other word is not a state of the
+#: domain controller, so it says nothing about the change it holds.
+DC_RECORD_STATES = ("undone", "undo_failed", "confirmed", "armed", "refused")
 
 #: The word the status of a step carries when the domain controller could
 #: not be asked about it: nothing says what it holds for the step.
@@ -295,6 +324,15 @@ CONFIRMED_ABORT_MESSAGE = (
     "this recipe is confirmed; plan the reverse changes to undo it"
 )
 
+#: The refusal of a run whose step holds the hash of the password and
+#: not the password itself: the request of that step would carry no
+#: password at all, and the domain controller would create an account
+#: with none.
+PASSWORD_GONE = (
+    "the password of the new account is no longer in the record of this "
+    "recipe, so nothing was sent"
+)
+
 #: What the domain controller does with a step that is still armed when
 #: its undo window ends: it runs the undo of the step.  The undo window
 #: of an apply is at most 1800 seconds, so the backstop of a step Newton
@@ -336,6 +374,40 @@ RECEIPT_ERROR_MESSAGE = (
     "full disk, say), so the result above is not kept here: the pending "
     "marker of the recipe is kept, and the recipe cannot run again until it "
     "is removed. Fix the state directory of the Newton host."
+)
+
+#: The answer to a run whose record could not be rewritten without the
+#: password of the new account.  The password went to the domain
+#: controller and may still be on this host.
+SECRET_ERROR_MESSAGE = (
+    "Newton sent the new user's initial password to the domain controller "
+    "but could not remove it from the recipe record on this host (a full or "
+    "read-only state directory, say): the password is still stored there. "
+    "Fix the state directory of the Newton host and delete that recipe "
+    "record, or change the user's password with the admin tools."
+)
+
+#: The answer of an abort whose record could not be rewritten without the
+#: password of the new account.  The password never left this host, and it
+#: is still on the disk.
+SECRET_ERROR_ABORT_MESSAGE = (
+    "Newton could not remove the password of the new account from the "
+    "recipe record on this host (a full or read-only state directory, say): "
+    "the password is still stored there. Fix the state directory of the "
+    "Newton host and delete that recipe record."
+)
+
+#: The answer of a stage 1 that is confirmed and whose stage 2 could not
+#: be planned.  The account stays disabled.
+STAGE_TWO_FAILED = (
+    "Stage 1 is confirmed, but stage 2 could not be planned: {error}. The "
+    "account stays disabled. Plan stage 2 again with "
+    'newton_ad_plan_recipe("{device}", "ad-onboard-user", after="{parent}").'
+)
+
+#: The command that plans the stage 2 of a recipe again.
+STAGE_TWO_AGAIN = (
+    'newton_ad_plan_recipe("{device}", "ad-onboard-user", after="{parent}")'
 )
 
 #: The answer to a run that was interrupted on this host.
@@ -382,6 +454,13 @@ def _reverse_of(plan: Mapping[str, Any]) -> str:
     verb = plan.get("verb")
     if verb == "move":
         return "a move back to the parent of the before-image"
+    if verb == "user-create":
+        # The delete of an account is the script tier: Newton never
+        # deletes, so the owner runs it with the admin tools.
+        return (
+            "the delete of the new account, which the owner runs with the "
+            "admin tools"
+        )
     if verb in REVERSE_VERBS:
         return REVERSE_VERBS[verb]
     if verb == "uac-clear":
@@ -398,15 +477,35 @@ def _take_lock(recipe_id: str) -> int:
     0600.  A lock that is held is another run of this recipe.  The
     descriptor of the lock is closed whatever the taking of the lock does,
     so a failure never leaves the file of it held open.
+
+    Known limit (see the module docstring): the agent may unlink the lock
+    file and create a new one under a live run; nothing here stops that,
+    and the record of the domain controller stays the defence.
     """
     directory = store.recipes_state_dir()
     try:
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # The name of the lock is never followed: a symlink an agent
+        # planted there would make this host create or lock a file
+        # somewhere else.  A symlink or a directory at the name is refused.
+        # The open never blocks: a FIFO at the name is opened at once and
+        # refused below.
         lock = os.open(
-            directory / f".{recipe_id}.lock", os.O_RDWR | os.O_CREAT, 0o600
+            directory / f".{recipe_id}.lock",
+            os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+            0o600,
         )
     except OSError:
         raise WriteError(NOT_RECORDED) from None
+    try:
+        regular = stat.S_ISREG(os.fstat(lock).st_mode)
+    except OSError:
+        regular = False
+    if not regular:
+        # A FIFO, a device or anything else that is not a regular file is
+        # no lock of this recipe.
+        os.close(lock)
+        raise WriteError(NOT_RECORDED)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -507,15 +606,56 @@ def _check_the_steps(record: Mapping[str, Any], device: str) -> None:
         if step.get("device") != device:
             raise WriteError(RECORD_INVALID)
         if "secret" in step:
-            # No verb of a recipe takes a secret, and a secret is not
-            # signed: a step that carries one is not a step of this recipe.
-            raise WriteError(RECORD_INVALID)
+            # Only a user-create carries the password of the new account.
+            # It is bound by the digest of the step, and it leaves the
+            # record the moment the apply has sent it.
+            if step.get("verb") != "user-create":
+                raise WriteError(RECORD_INVALID)
+            step_secret = step.get("secret")
+            if not isinstance(step_secret, str) or not step_secret:
+                raise WriteError(RECORD_INVALID)
+        if "secret_sha256" in step:
+            # The hash of the password of a new account stays in the
+            # record when the password itself has gone: the digest of
+            # the step holds the same hash, so the step is still the one
+            # the owner approved.
+            if step.get("verb") != "user-create":
+                raise WriteError(RECORD_INVALID)
+            hashed = step.get("secret_sha256")
+            if (
+                not isinstance(hashed, str)
+                or request.SECRET_SHA256_RE.fullmatch(hashed) is None
+            ):
+                raise WriteError(RECORD_INVALID)
         window = step.get("window")
         if type(window) is not int or window != recipe.RECIPE_WINDOW_S:
             raise WriteError(RECORD_INVALID)
     window = record.get("window")
     if type(window) is not int or window != recipe.RECIPE_WINDOW_S:
         raise WriteError(RECORD_INVALID)
+
+
+def _check_the_passwords(record: Mapping[str, Any]) -> None:
+    """Every user-create of the record must still hold its password.
+
+    The password of a new account leaves the record the moment its
+    apply goes out: the step keeps the hash of it, and the hash is what
+    the digest of the step holds.  A step that holds only the hash
+    cannot be sent: the request of it would carry no password, and the
+    domain controller would create an account with none.
+
+    The run is refused before anything is sent and before the marker of
+    the run is written, and the approval of the recipe is left as it is.
+    """
+    for step in record["steps"]:
+        if not isinstance(step, dict) or step.get("verb") != "user-create":
+            continue
+        if "secret_sha256" not in step:
+            continue
+        held = step.get("secret")
+        if isinstance(held, str) and held:
+            continue
+        raise WriteError(PASSWORD_GONE)
 
 
 def _check_the_record(
@@ -727,14 +867,23 @@ def _lock_held(recipe_id: str) -> bool:
 
     The lock file is opened without creating it: the status of a recipe
     writes nothing at all.  A lock file that cannot be opened is no lock
-    a run holds.
+    a run holds.  The open never blocks: a FIFO at the name of the lock,
+    or anything else that is not a regular file, reads as a held lock, the
+    answer that lets no receipt decide the phase.
     """
     path = store.recipes_state_dir() / f".{recipe_id}.lock"
     try:
-        descriptor = os.open(path, os.O_RDONLY)
+        # A symlink at the name of the lock is not followed: it is no lock
+        # of this recipe.
+        descriptor = os.open(
+            path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+        )
     except OSError:
         return False
     try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            # Not a regular file: no lock this host can read.
+            return True
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         # The lock is held: another run of this recipe is under way.
@@ -925,7 +1074,9 @@ def _may_stay_written(state: str, dc_state: str | None) -> bool:
     until the undo of the controller runs, and a step whose undo failed
     stays written.
     """
-    if dc_state == "undone":
+    if dc_state in ("undone", "refused"):
+        # The controller put the step back, or it refused the write and
+        # wrote nothing.
         return False
     if dc_state == "undo_failed":
         return True
@@ -1151,14 +1302,57 @@ def _phase_of(recipe_id: str) -> str:
     that a crash or a restart cut off.  A receipt of the recipe says the
     run is over, and an approval with no marker says the recipe was
     approved and never ran.
+
+    A final receipt decides first when no run holds the lock: the receipt
+    is written before the marker is removed, and a removal of the marker
+    that failed leaves the marker of a run that is over.  The receipt is a
+    file the agent may write, so it decides only when it names this recipe
+    and no run of the recipe holds the lock; otherwise the marker decides.
+    A pending receipt (the receipt of an interruption) leaves the decision
+    to the marker.  With no marker the same rule holds: a receipt that is
+    not final, names another recipe or is read while the lock is held
+    decides nothing, and the approval decides.
     """
+    receipt = _read_recipe_receipt(recipe_id)
+    if (
+        isinstance(receipt, dict)
+        and receipt.get("pending") is not True
+        and receipt.get("recipe_id") == recipe_id
+        and not _lock_held(recipe_id)
+    ):
+        return "finished"
     if _exists(store.recipe_pending_path(recipe_id)):
         return "running" if _lock_held(recipe_id) else "interrupted"
-    if _exists(store.recipe_receipt_path(recipe_id)):
-        return "finished"
     if _exists(store.recipe_approval_path(recipe_id)):
         return "approved"
     return "planned"
+
+
+def _child_of(recipe_id: str) -> dict[str, Any] | None:
+    """The stage 2 of a recipe, when it is planned.
+
+    The child is the record that names the recipe as its parent: the
+    stage 2 of a recipe of two stages is a record of its own.  A file
+    under the recipes that names no record of a recipe is skipped: the
+    bind file of a stage 1 and a file the agent wrote are not children.
+    """
+    try:
+        paths = sorted(store.recipes_state_dir().glob("*.json"))
+    except OSError:
+        return None
+    for path in paths:
+        child_id = recipe.record_id_of(path)
+        if child_id is None:
+            continue
+        try:
+            record = store.read_json(path)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict) or record.get("recipe_id") != child_id:
+            continue
+        if record.get("parent") == recipe_id:
+            return record
+    return None
 
 
 def _check_no_step_receipt(record: Mapping[str, Any]) -> None:
@@ -1205,6 +1399,51 @@ def _update_receipt(plan_id: str, fields: Mapping[str, Any]) -> str | None:
         store.write_json(path, receipt)
     except OSError:
         return RECEIPT_ERROR_MESSAGE
+    return None
+
+
+def _drop_the_password(
+    record: Mapping[str, Any], recipe_id: str, error: str
+) -> str | None:
+    """The password of the new account leaves the record of the recipe.
+
+    The step keeps every other field, and the password is replaced by
+    the hash of it: the canonical bytes of a step take their secret line
+    from that hash, so the digest of the step does not move and the step
+    is still the one the owner approved.
+
+    The password leaves the record whatever the state of its step is: a
+    step that was never sent holds a password that nobody but the owner
+    may use, and it does not stay on the disk.
+
+    The answer is the text of a failure: a record that cannot be
+    rewritten keeps the password, and the owner is told.
+    """
+    changed = False
+    for step in record.get("steps", []):
+        if not isinstance(step, dict) or "secret" not in step:
+            continue
+        step_secret = step.get("secret")
+        if not isinstance(step_secret, str) or not step_secret:
+            return error
+        try:
+            hashed = hashlib.sha256(step_secret.encode("ascii")).hexdigest()
+        except (UnicodeEncodeError, ValueError):
+            return error
+        kept = {key: value for key, value in step.items() if key != "secret"}
+        kept["secret_sha256"] = hashed
+        # The digest of the step is not computed again: the canonical
+        # bytes of the step hold the hash of the password, so the digest
+        # is the one the owner approved.
+        step.clear()
+        step.update(kept)
+        changed = True
+    if not changed:
+        return None
+    try:
+        store.write_json(store.recipe_path(recipe_id), dict(record))
+    except OSError:
+        return error
     return None
 
 
@@ -1288,8 +1527,49 @@ class _Run:
         self.stop_message: str | None = None
         self.receipt_error: str | None = None
         self.token_error: str | None = None
+        #: The text of a failure to take the password of the new account
+        #: out of the record of the recipe.
+        self.password_error: str | None = None
 
     # -- the steps -----------------------------------------------------
+
+    def _send_step(self, target: Any, body: Mapping[str, Any]) -> dict[str, Any]:
+        """One request of a step of the run.
+
+        The password of a user-create leaves the record of the recipe the
+        moment its apply goes out: the transaction is spent then, and
+        nothing needs the password again.  A request that never left
+        this host keeps it: nothing was sent.
+
+        A request never carries the hash of the password.  It carries
+        the password itself, or nothing at all.  A body that carries
+        the hash is refused here, where the body is built.
+        """
+        if isinstance(body, Mapping) and "secret_sha256" in body:
+            raise WriteError(PASSWORD_GONE)
+        carries = isinstance(body, Mapping) and isinstance(body.get("secret"), str)
+        try:
+            answer = self.sender(target, body)
+        except BaseException as exc:
+            if carries and not apply._refused_before_send(exc):
+                self._forget_the_password()
+            raise
+        if carries:
+            self._forget_the_password()
+        return answer
+
+    def _forget_the_password(self) -> None:
+        """The password of the new account leaves the record of the recipe.
+
+        The step keeps every other field, and its digest is computed
+        again: the digest of a step binds the hash of the password, and
+        the record of the recipe is checked against itself.
+        """
+        if self.password_error is not None:
+            return
+        error = _drop_the_password(self.record, self.recipe_id, SECRET_ERROR_MESSAGE)
+        if error is not None:
+            self.password_error = error
 
     def _approval_of(self, index: int) -> dict[str, Any]:
         """The approval of one step: the window and the token."""
@@ -1333,7 +1613,7 @@ class _Run:
                 self._approval_of(index),
                 hold=True,
                 deadline=cutoff,
-                send=self.send,
+                send=self._send_step,
                 devices=self.devices,
                 poll_s=self.poll_s,
                 timeout_s=self.timeout_s,
@@ -1782,6 +2062,10 @@ class _Run:
         }
         if message is not None:
             receipt["message"] = message
+        if self.token_error is not None:
+            # The approval of the recipe could not be deleted: its tokens
+            # may still be on the disk, and the receipt says so.
+            receipt["token_error"] = self.token_error
         return receipt
 
     def _write_recipe_receipt(
@@ -1864,7 +2148,60 @@ class _Run:
             result["token_error"] = self.token_error
         if self.receipt_error is not None:
             result["receipt_error"] = self.receipt_error
+        if self.password_error is not None:
+            result["secret_error"] = self.password_error
         return result
+
+
+def _is_a_stage_one(record: Mapping[str, Any]) -> bool:
+    """Whether a record is the first stage of a recipe of two stages.
+
+    A record of one stage holds no stage at all, and it is planned and
+    approved as it always was.
+    """
+    return record.get("stage") == 1 and record.get("stages") == 2
+
+
+def _plan_the_second_stage(
+    record: Mapping[str, Any],
+    device: str,
+    *,
+    send: apply.Send | None,
+    devices: Mapping[str, Any],
+) -> dict[str, Any]:
+    """The second stage of an onboarding, planned after the first confirmed.
+
+    The second stage is a record of its own: it has its own approval, its
+    own pending marker, its own receipt and its own lock.  A stage 2
+    that cannot be planned never changes the outcome of the stage 1: the
+    account stays disabled, and the answer says how to plan the stage 2
+    again.
+    """
+    parent_id = str(record.get("recipe_id"))
+    try:
+        planned = recipe.plan_stage_two(parent_id, send=send, devices=devices)
+    except WriteError as exc:
+        return {
+            "result": "error",
+            "stage": 2,
+            "stages": 2,
+            "parent": parent_id,
+            "message": STAGE_TWO_FAILED.format(
+                error=exc, device=device, parent=parent_id
+            ),
+            "error": str(exc),
+            "plan_again": STAGE_TWO_AGAIN.format(device=device, parent=parent_id),
+        }
+    return {
+        "result": "ok",
+        "stage": 2,
+        "stages": 2,
+        "parent": parent_id,
+        "recipe_id": planned["recipe_id"],
+        "steps": planned["steps"],
+        "risk": planned["risk"],
+        "approve": planned["approve"],
+    }
 
 
 def apply_recipe(
@@ -1911,6 +2248,7 @@ def apply_recipe(
         approval = _read_approval(recipe_id)
         _check_the_record(record, approval, device)
         _check_the_digests(record, approval)
+        _check_the_passwords(record)
         inventory_devices = _plan.load_devices(devices)
         recipe._standing_device(inventory_devices, device)
         # The run talks to the domain controller the record pinned: that is
@@ -2008,7 +2346,15 @@ def apply_recipe(
                 # that the steps were put back, which is true only when
                 # the run is aborted.
                 message = run.stop_message
-            return run.finish(outcome, message)
+            result = run.finish(outcome, message)
+            if outcome == "confirmed" and _is_a_stage_one(record):
+                # The stage 1 is confirmed: the stage 2 is planned now, as
+                # a record of its own.  A stage 2 that cannot be planned
+                # never changes the outcome of the stage 1.
+                result["next_stage"] = _plan_the_second_stage(
+                    record, device, send=send, devices=inventory_devices
+                )
+            return result
         except Exception as exc:
             # The run stopped on an error of this host: the steps that may
             # be written are put back and the marker of the run is kept.
@@ -2159,6 +2505,21 @@ def recipe_status(
             entry["receipt_state"] = str(local["receipt_state"])
         named.append(entry)
     result["steps"] = named
+    stage = record.get("stage")
+    if isinstance(stage, int) and not isinstance(stage, bool):
+        result["stage"] = stage
+    stages = record.get("stages")
+    if isinstance(stages, int) and not isinstance(stages, bool):
+        result["stages"] = stages
+    child = _child_of(recipe_id)
+    if child is not None:
+        # The stage 2 of a recipe of two stages: the record of the child
+        # and where it stands.
+        child_id = str(child.get("recipe_id"))
+        result["next_stage"] = {
+            "recipe_id": child_id,
+            "phase": _phase_of(child_id),
+        }
     reverse = _reverse_entries(record, steps)
     if reverse:
         result["reverse"] = reverse
@@ -2210,6 +2571,15 @@ def _abort_locked(
     # resolved says nothing about the steps, so every one of them reads
     # unknown and it may stay written.
     pdc = _pdc_or_none(record, inventory_devices, device)
+    # The password of the new account leaves the record of the recipe,
+    # whatever the state of its step is: the abort of a stage 1 that
+    # never ran leaves no password on the disk.  The password leaves the
+    # record BEFORE the approval of the recipe is deleted: an abort that
+    # is cut off between the two leaves no password on the disk, and the
+    # approval of the owner is still there.
+    secret_error = _drop_the_password(
+        record, recipe_id, SECRET_ERROR_ABORT_MESSAGE
+    )
     # The record passed its checks, so the tokens of the approval never
     # stay on the disk, whatever the abort does with the steps.
     token_error = _delete_approval(recipe_id)
@@ -2228,6 +2598,9 @@ def _abort_locked(
         now=datetime.now(timezone.utc),
         pdc=pdc,
     )
+    # The receipt of the recipe records a failed delete of the approval:
+    # its tokens may still be on the disk.
+    run.token_error = token_error
     receipt_error: str | None = None
     if steps and all(one["state"] == "confirmed" for one in steps):
         # The domain controller holds every step of the recipe confirmed:
@@ -2259,6 +2632,8 @@ def _abort_locked(
         }
         if token_error is not None:
             result["token_error"] = token_error
+        if secret_error is not None:
+            result["secret_error"] = secret_error
         run._write_recipe_receipt(
             run._recipe_receipt("confirmed", message), keep_pending=False
         )
@@ -2278,11 +2653,15 @@ def _abort_locked(
             one["code"] = code
         else:
             fields = {"state": str(one["state"]), "code": one.get("code")}
-        # The receipt of the step carries the state it settled on, so a
-        # later status that shows the receipt state agrees with it.
-        error = _write_step_receipt(record["steps"][index], fields)
-        if error is not None and receipt_error is None:
-            receipt_error = error
+        if one["state"] != "unknown":
+            # The receipt of the step carries the state it settled on, so a
+            # later status that shows the receipt state agrees with it.  A
+            # step that reads unknown (the controller could not be asked
+            # about it) settled on nothing: its receipt is left as it is,
+            # never overwritten with unknown.
+            error = _write_step_receipt(record["steps"][index], fields)
+            if error is not None and receipt_error is None:
+                receipt_error = error
         run._state(index, str(one["state"]), one.get("code"))
     outcome = "aborted"
     if any(_may_stay_written(str(step["state"]), step.get("dc_state")) for step in steps):
@@ -2315,6 +2694,8 @@ def _abort_locked(
         result["note"] = DC_DEADLINE_NOTE
     if token_error is not None:
         result["token_error"] = token_error
+    if secret_error is not None:
+        result["secret_error"] = secret_error
     run._write_recipe_receipt(run._recipe_receipt(outcome, message), keep_pending=False)
     if run.receipt_error is not None:
         result["receipt_error"] = run.receipt_error
@@ -2458,7 +2839,10 @@ def recover_interrupted_recipes(
                 send=send,
                 devices=devices,
             )
-            if aborted.get("outcome") == "aborted":
+            token_error = aborted.get("token_error")
+            if aborted.get("outcome") == "aborted" and not isinstance(
+                token_error, str
+            ):
                 entry: dict[str, Any] = {
                     "result": "ok",
                     "recipe_id": recipe_id,
@@ -2477,6 +2861,16 @@ def recover_interrupted_recipes(
                 # names the deadline of the domain controller, which puts
                 # back whatever is still armed there.
                 entry["note"] = note
+            secret_error = aborted.get("secret_error")
+            if isinstance(secret_error, str):
+                # The record of the recipe could not be rewritten without
+                # the password of the new account: it is still on the disk.
+                entry["secret_error"] = secret_error
+            if isinstance(token_error, str):
+                # The approval of the recipe could not be deleted: its
+                # tokens may still be on the disk, so the recovery is an
+                # error that names it.
+                entry["token_error"] = token_error
             results.append(entry)
         except WriteError:
             # The record of the recipe fails a check: the recipe is left

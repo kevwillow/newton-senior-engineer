@@ -32,4 +32,4 @@ Known limits:
 - the guest network's DHCP range starts at host 100 and holds 150 addresses, which fits a `/24` or a larger network: give it one of those (a smaller network was not tested).
 - give the guest network a wired port, a Wi-Fi name, or both: with neither, the plan builds a network nothing can join.
 - the guest network's wired port must be one no other bridge uses, like a VLAN device (`eth3.30`). On most routers the LAN ports (`lan1` to `lan4`) are in `br-lan` already, and the recipe does not take a port out of `br-lan`: take it out first, or use a VLAN device.
-- the recipes are OpenWrt only; the Active Directory recipes are 1.6.2.
+- the recipes are OpenWrt only; the Active Directory recipes (`ad-offboard-user` since 1.6.2; `ad-onboard-user` and `ad-department-ou` since 1.6.3) are separate: see `newton_ad_list_recipes`.

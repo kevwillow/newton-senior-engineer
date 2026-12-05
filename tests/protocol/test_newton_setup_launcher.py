@@ -182,6 +182,10 @@ DEVICE_SOURCE_ROWS = [
     ("profiles/openwrt/recipes/wireguard.toml", "0o644"),
     ("profiles/ad/fixes.toml", "0o644"),
     ("profiles/ad/recipes/ad-offboard-user.toml", "0o644"),
+    # 1.6.3: ad-onboard-user
+    ("profiles/ad/recipes/ad-onboard-user.toml", "0o644"),
+    # 1.6.3: ad-department-ou
+    ("profiles/ad/recipes/ad-department-ou.toml", "0o644"),
 ]
 
 SCRIPT_SOURCE_ROWS = [
@@ -231,7 +235,11 @@ def run_install_code_root(tmp_path):
 
 
 def test_install_code_root_copies_router_sources_with_modes(tmp_path):
-    """1.6.2: the installer ships the AD recipe file, so the pinned list moved."""
+    """1.6.2: the installer ships the AD recipe file, so the pinned list moved.
+
+    1.6.3: the installer ships the AD onboarding recipe file, so the pinned
+    list moved.
+    """
     code = tmp_path / "code"
     result = run_install_code_root(tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr

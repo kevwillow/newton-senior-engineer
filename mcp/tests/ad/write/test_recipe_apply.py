@@ -3613,3 +3613,98 @@ def test_a_recipe_of_eight_steps_is_refused_before_it_starts() -> None:
     assert fake.sent == []
     assert not store.recipe_pending_path(str(record["recipe_id"])).exists()
     assert store.recipe_approval_path(str(record["recipe_id"])).exists()
+
+
+# ---- the lock of the recipe never follows a symlink ------------
+
+
+def _recipe_apply() -> Any:
+    """The module under test, imported the way this file imports it."""
+    from newton_mcp.ad.write import recipe_apply
+
+    return recipe_apply
+
+
+def _lock_name(recipe_id: str = RECIPE_ID) -> Path:
+    directory = store.recipes_state_dir()
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return directory / f".{recipe_id}.lock"
+
+
+def test_a_dangling_symlink_at_the_lock_name_is_refused_and_creates_nothing(
+    tmp_path: Path,
+) -> None:
+    """An agent planted a dangling symlink at the name of the lock: the
+    take is refused and no file is created at its target."""
+    target = tmp_path / "planted-target"
+    _lock_name().symlink_to(target)
+
+    with pytest.raises(WriteError) as caught:
+        _recipe_apply()._take_lock(RECIPE_ID)
+
+    assert str(caught.value) == _recipe_apply().NOT_RECORDED
+    assert not target.exists()
+
+
+def test_a_symlink_to_a_file_at_the_lock_name_is_refused_and_leaves_it(
+    tmp_path: Path,
+) -> None:
+    """A symlink to an existing file at the name of the lock is refused,
+    and the file it points at is not changed."""
+    target = tmp_path / "planted-file"
+    target.write_bytes(b"kept\n")
+    before = os.stat(target)
+    _lock_name().symlink_to(target)
+
+    with pytest.raises(WriteError) as caught:
+        _recipe_apply()._take_lock(RECIPE_ID)
+
+    assert str(caught.value) == _recipe_apply().NOT_RECORDED
+    assert target.read_bytes() == b"kept\n"
+    after = os.stat(target)
+    assert (after.st_mode, after.st_mtime_ns) == (before.st_mode, before.st_mtime_ns)
+
+
+def test_a_directory_at_the_lock_name_is_refused() -> None:
+    _lock_name().mkdir()
+
+    with pytest.raises(WriteError) as caught:
+        _recipe_apply()._take_lock(RECIPE_ID)
+
+    assert str(caught.value) == _recipe_apply().NOT_RECORDED
+
+
+def test_a_plain_lock_is_taken_and_a_second_take_is_busy() -> None:
+    first = _recipe_apply()._take_lock(RECIPE_ID)
+    try:
+        assert not _lock_name().is_symlink()
+        with pytest.raises(WriteError) as caught:
+            _recipe_apply()._take_lock(RECIPE_ID)
+        assert str(caught.value) == _recipe_apply().BUSY
+    finally:
+        os.close(first)
+
+
+def test_a_fifo_at_the_lock_name_is_refused_by_the_take() -> None:
+    """A FIFO at the name of the lock is no regular file: the take refuses
+    it at once."""
+    os.mkfifo(_lock_name(), 0o600)
+
+    with pytest.raises(WriteError) as caught:
+        _recipe_apply()._take_lock(RECIPE_ID)
+
+    assert str(caught.value) == _recipe_apply().NOT_RECORDED
+
+
+def test_the_status_never_follows_a_symlink_at_the_lock_name(tmp_path: Path) -> None:
+    """The status opens the lock without following a symlink: a symlink to
+    a file another process holds locked is no lock of this recipe."""
+    target = tmp_path / "held-elsewhere"
+    target.write_bytes(b"")
+    held = os.open(target, os.O_RDWR)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _lock_name().symlink_to(target)
+        assert _recipe_apply()._lock_held(RECIPE_ID) is False
+    finally:
+        os.close(held)
