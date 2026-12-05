@@ -1,0 +1,67 @@
+name: ai-review
+
+# MiniMax reviews each push to main and hunts for bugs in one slice of the shipped code each night.
+# Findings go to the run summary and the ai-report artifact only; nothing is posted anywhere.
+# No pull_request trigger: a fork's code never runs next to the API key.
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+    inputs:
+      slice:
+        description: "Hunt slice 0-13 (empty = today's)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-review-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  review:
+    if: ${{ !github.event.repository.private && github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Review the push
+        env:
+          MINIMAX_API_KEY: ${{ secrets.MINIMAX_API_KEY }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: python3 .github/scripts/ai_review.py push "$BEFORE" "$AFTER"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ai-review
+          path: ai-report.md
+          retention-days: 30
+
+  hunt:
+    if: ${{ !github.event.repository.private && github.event_name != 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Hunt one slice
+        env:
+          MINIMAX_API_KEY: ${{ secrets.MINIMAX_API_KEY }}
+          HUNT_SLICE: ${{ inputs.slice }}
+        run: |
+          if [ -z "$HUNT_SLICE" ]; then unset HUNT_SLICE; fi
+          python3 .github/scripts/ai_review.py hunt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ai-hunt
+          path: ai-report.md
+          retention-days: 30

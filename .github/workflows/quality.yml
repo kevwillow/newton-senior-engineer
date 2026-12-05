@@ -1,0 +1,94 @@
+name: quality
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekly: the external links in the docs (a site can move without a commit here).
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ruff:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Report-only until the release that carries the lint fixes (1.6.4); then this line goes.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Unused names, undefined names and syntax errors in the shipped Python
+        run: uvx ruff@0.17.6 check --isolated --select F,E9 --exclude '*/tests/*,tests/*,lab/*' --output-format github .
+
+  shellcheck:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Report-only until the release that carries the lint fixes (1.6.4); then this line goes.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install shellcheck 0.11.0
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/sc.tar.xz" \
+            https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
+          echo "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198  $RUNNER_TEMP/sc.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/sc.tar.xz" -C "$RUNNER_TEMP"
+          sudo install -m 0755 "$RUNNER_TEMP/shellcheck-v0.11.0/shellcheck" /usr/local/bin/shellcheck
+      - name: Every shipped shell script, at warning level
+        run: |
+          # A shell script is any tracked file outside the tests whose first line names sh, ash or bash.
+          git ls-files -- ':!:*/tests/*' ':!:tests/*' ':!:lab/*' \
+            | while IFS= read -r f; do
+                head -n1 "$f" 2>/dev/null | grep -qE '^#!.*\b(sh|ash|bash)\b' && printf '%s\n' "$f"
+              done | tee "$RUNNER_TEMP/scripts.txt"
+          echo "$(wc -l < "$RUNNER_TEMP/scripts.txt") scripts"
+          xargs -a "$RUNNER_TEMP/scripts.txt" -d '\n' shellcheck -S warning -f gcc
+
+  actionlint:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install actionlint 1.7.12
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/al.tar.gz" \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/al.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/al.tar.gz" -C "$RUNNER_TEMP" actionlint
+      - name: The workflow files
+        run: '"$RUNNER_TEMP/actionlint" -color'
+
+  links:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Links between the repo's own files (every push)
+        if: ${{ github.event_name != 'schedule' }}
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          args: --offline --no-progress --include-fragments './**/*.md'
+          fail: true
+      - name: External links in the docs (weekly, report only)
+        if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          args: --no-progress --accept 200,206,429 --max-retries 3 './**/*.md'
+          fail: false

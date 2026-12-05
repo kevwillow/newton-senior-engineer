@@ -64,7 +64,7 @@ jobs:
           # Short on purpose: tests bind Unix sockets under it (limit 107 bytes).
           export PYTEST_DEBUG_TEMPROOT=/tmp/pt
           # The AD setup tests run their PowerShell under the runner's pwsh.
-          export NEWTON_PWSH="$(command -v pwsh)"
+          NEWTON_PWSH="$(command -v pwsh)"; export NEWTON_PWSH
           mkdir -p "$PYTEST_DEBUG_TEMPROOT"
           if [ "$SUITE" = mcp ]; then
             cd mcp && .venv/bin/python -m pytest -q -p no:cacheprovider
