@@ -1,0 +1,64 @@
+name: coverage
+
+# Line and branch coverage of the MCP server's own tests, written to the run summary and kept as
+# an HTML report. It measures; it does not fail a build on a number.
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "11 8 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mcp:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: System tools the tests use
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q busybox-static
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          git config --global user.name ci
+          git config --global user.email ci@example.invalid
+      - name: Install the test environment
+        working-directory: mcp
+        run: |
+          uv sync --locked --extra test --python 3.13
+          uv pip install --python .venv/bin/python pytest-cov==7.1.0
+          uv venv -q "$RUNNER_TEMP/warm" --python .venv/bin/python
+          uv pip install -q --python "$RUNNER_TEMP/warm/bin/python" .
+      - name: The mcp suite under coverage
+        working-directory: mcp
+        run: |
+          export PYTEST_DEBUG_TEMPROOT=/tmp/pt
+          NEWTON_PWSH="$(command -v pwsh)"; export NEWTON_PWSH
+          mkdir -p "$PYTEST_DEBUG_TEMPROOT"
+          .venv/bin/python -m pytest -q -p no:cacheprovider \
+            --cov=newton_mcp --cov-branch --cov-report=html:"$GITHUB_WORKSPACE/htmlcov" --cov-report=
+      - name: Summary
+        if: ${{ always() }}
+        working-directory: mcp
+        run: |
+          {
+            echo "# Coverage of newton_mcp (mcp suite, Python 3.13)"
+            echo
+            .venv/bin/python -m coverage report --format=markdown --sort=cover 2>/dev/null | head -n 80 || echo "no data"
+            echo
+            echo "The least-covered files come first (up to 78 shown); the full HTML report is the htmlcov artifact."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: htmlcov
+          path: htmlcov/
+          retention-days: 14
