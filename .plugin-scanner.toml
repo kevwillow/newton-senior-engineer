@@ -1,0 +1,6 @@
+# HOL plugin-scanner settings (https://github.com/hashgraph-online/awesome-ai-plugins/blob/main/SCANNER_GUIDE.md).
+# The test suites and lab scenarios hold fake secrets on purpose (markers such as "S3cretMark" that prove Newton
+# masks secrets) and strings like "eval(" that tests assert never appear in the code. They ship to no user, so the
+# scan skips them. Everything Newton installs or runs is still scanned.
+[scanner]
+ignore_paths = ["*/tests/*", "tests/*", "lab/*"]
