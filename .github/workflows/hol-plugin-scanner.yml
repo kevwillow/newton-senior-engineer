@@ -19,6 +19,8 @@ concurrency:
 
 jobs:
   scan:
+    # Runs in the public repository only (free there; a private copy would spend paid minutes).
+    if: ${{ !github.event.repository.private }}
     name: HOL Plugin Scanner
     runs-on: ubuntu-latest
     timeout-minutes: 15

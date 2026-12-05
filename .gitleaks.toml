@@ -1,0 +1,14 @@
+# gitleaks settings: the default rules, minus fake secrets kept on purpose.
+# The test suites and lab scenarios hold made-up secrets and a test key (mcp/tests/fixtures/redact/key.pem) that
+# prove Newton masks secrets; the AD helper's TokenPrefix is a fixed label, not a key.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "test and lab fixtures"
+paths = ['''(^|/)tests/''', '''^lab/''']
+
+[[allowlists]]
+description = "the approval token's fixed message prefix"
+regexTarget = "line"
+regexes = ['''TokenPrefix = 'newton-approval-v2'$''']
