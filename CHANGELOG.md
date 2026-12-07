@@ -13,6 +13,8 @@ Two version numbers exist and are separate:
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-12-07
+
 ### Added
 - Keep one device off the internet with the recipe `block-device`: a firewall rule rejects traffic from its MAC
   address to the wan zone, while it still reaches the LAN and the router. Use the MAC the router sees now (phones may
@@ -2135,7 +2137,7 @@ Early work on the safe apply path, in short:
   from a verified commit).
 - **Profiles:** Standard, Hardened and Lockdown tier files generated from `profiles/openwrt/manifest.toml`.
 
-[Unreleased]: https://github.com/kevwillow/newton-senior-engineer/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/kevwillow/newton-senior-engineer/compare/v1.6.4...HEAD
 [1.4.1]: https://github.com/kevwillow/newton-senior-engineer/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/kevwillow/newton-senior-engineer/releases/tag/v1.4.0
 [1.1.3]: https://github.com/kevwillow/newton-senior-engineer/releases/tag/v1.1.3
