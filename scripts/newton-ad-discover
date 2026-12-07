@@ -68,7 +68,7 @@
 # are printed, the write commands are not.
 set -eu
 
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(dirname -- "$SCRIPT_DIR")
 
 if [ -n "${NEWTON_PYTHON:-}" ]; then

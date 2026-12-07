@@ -88,7 +88,7 @@ import re
 import time
 from collections.abc import Callable, Sequence
 from datetime import date, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .vendor_write import LintError, SessionSpec, StageResult
 

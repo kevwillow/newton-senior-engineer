@@ -1417,3 +1417,46 @@ def test_a_reapply_of_an_already_applied_session_says_unknown_not_not_applied(co
     line = notice.result_line(result, "quasar", SID, "summary")
     assert line.startswith("NEWTON RESULT: UNKNOWN  quasar")
     assert "Check the router before doing anything else." in line
+
+
+def _env_inventory(tmp_path, monkeypatch, body):
+    inv = tmp_path / "devices.toml"
+    inv.write_text(body)
+    inv.chmod(0o644)
+    monkeypatch.setenv("NEWTON_INVENTORY", str(inv))
+    monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path / "state"))
+
+
+def test_inherited_password_file_does_not_reach_a_key_device(tmp_path, monkeypatch):
+    _env_inventory(tmp_path, monkeypatch, '[devices.k]\nplatform="openwrt"\nhost="192.0.2.1"\nuser="root"\n')
+    monkeypatch.setenv("OWRT_SSH_PASSWORD_FILE", "/tmp/inherited-password")
+    svc = server.NewtonService()
+    assert "OWRT_SSH_PASSWORD_FILE" not in svc.script_env(svc.device("k"))
+
+
+def test_password_device_gets_its_own_password_file(tmp_path, monkeypatch):
+    password = tmp_path / "pw"
+    password.write_text("secret\n")
+    password.chmod(0o600)
+    _env_inventory(
+        tmp_path, monkeypatch,
+        f'[devices.p]\nplatform="openwrt"\nhost="192.0.2.1"\nuser="root"\nauth="password"\npassword_file="{password}"\n',
+    )
+    monkeypatch.setenv("OWRT_SSH_PASSWORD_FILE", "/tmp/inherited-password")
+    svc = server.NewtonService()
+    assert svc.script_env(svc.device("p"))["OWRT_SSH_PASSWORD_FILE"] == str(password)
+
+
+@pytest.mark.parametrize("name", ["OWRT_SSH_PROXY", "OWRT_SSH_KEY", "OWRT_KNOWN_HOSTS", "OWRT_LOCAL_CHECK", "OWRT_APPROVAL_TOKEN"])
+def test_inherited_owrt_settings_do_not_leak_into_the_script_env(tmp_path, monkeypatch, name):
+    _env_inventory(tmp_path, monkeypatch, '[devices.k]\nplatform="openwrt"\nhost="192.0.2.1"\nuser="root"\n')
+    monkeypatch.setenv(name, "inherited")
+    svc = server.NewtonService()
+    assert name not in svc.script_env(svc.device("k"))
+
+
+def test_non_owrt_environment_still_reaches_the_script(tmp_path, monkeypatch):
+    _env_inventory(tmp_path, monkeypatch, '[devices.k]\nplatform="openwrt"\nhost="192.0.2.1"\nuser="root"\n')
+    monkeypatch.setenv("NEWTON_PROBE_VAR", "kept")
+    svc = server.NewtonService()
+    assert svc.script_env(svc.device("k"))["NEWTON_PROBE_VAR"] == "kept"

@@ -464,6 +464,7 @@ def make_install_repo(tmp_path):
         "profiles/openwrt/hardened.uci",
         "profiles/openwrt/lockdown.uci",
         "profiles/openwrt/intents.toml",
+        "profiles/openwrt/recipes/block-device.toml",
         "profiles/openwrt/recipes/bufferbloat.toml",
         "profiles/openwrt/recipes/dhcp-reservation.toml",
         "profiles/openwrt/recipes/dns-host.toml",

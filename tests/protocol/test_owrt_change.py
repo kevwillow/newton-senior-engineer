@@ -3683,6 +3683,100 @@ def test_handshake_profile_mismatch_names_the_default_inventory(protocol):
     )
 
 
+KEY_LANE_DOOR_REFUSAL = "reached the router as root, not through Newton's restricted key"
+
+
+def test_key_lane_refuses_a_hello_whose_door_is_root_with_a_key_set(protocol, tmp_path):
+    key = tmp_path / "id_made_up"
+    key.write_text("made-up-key\n")
+    key.chmod(0o600)
+    set_router_state(protocol, hello_overrides={"door": "root"})
+    result = run_status(protocol, extra_env={"OWRT_SSH_KEY": str(key)})
+    assert_hello_only(protocol, result, KEY_LANE_DOOR_REFUSAL)
+    assert "hello door=root, expected door=ssh" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "door", ["root", "", "SSH", "rpcd", "ssh2"], ids=["root", "empty", "upper", "rpcd", "ssh2"]
+)
+def test_key_lane_refuses_every_door_but_ssh(protocol, door):
+    set_router_state(protocol, hello_overrides={"door": door})
+    assert_hello_only(protocol, run_status(protocol), KEY_LANE_DOOR_REFUSAL)
+
+
+def test_key_lane_plan_apply_and_abort_send_nothing_after_a_root_door(protocol, tmp_path):
+    set_router_state(protocol, hello_overrides={"door": "root"})
+
+    plan = protocol["run_plan"](write_changes(tmp_path))
+    assert plan.returncode == 1
+    assert KEY_LANE_DOOR_REFUSAL in plan.stdout
+    assert f"{PROG} stage" not in remote_calls(protocol)
+    assert "ROUTER version=" not in protocol["audit"].read_text()
+
+    protocol["calls"].write_text("")
+    applied = protocol["run"]()
+    assert applied.returncode == 1
+    assert KEY_LANE_DOOR_REFUSAL in applied.stdout
+    assert not any(c.startswith(f"{PROG} apply ") for c in remote_calls(protocol))
+    assert "APPLIED" not in applied.stdout
+    assert "APPLIED" not in protocol["audit"].read_text()
+
+    protocol["calls"].write_text("")
+    aborted = run_script(protocol, ["abort", "root@192.0.2.1", SID])
+    assert aborted.returncode == 1
+    assert not any(c.startswith(f"{PROG} abort") for c in remote_calls(protocol))
+
+
+def test_key_lane_door_refusal_is_in_the_audit_log(protocol):
+    set_router_state(protocol, hello_overrides={"door": "root"})
+    run_status(protocol)
+    assert "ERROR: this key-lane session reached the router as root" in protocol["audit"].read_text()
+
+
+def test_password_lane_accepts_door_root(protocol, tmp_path):
+    password_file = tmp_path / "password"
+    password_file.write_text("made-up-password\n")
+    password_file.chmod(0o600)
+    set_router_state(protocol, hello_overrides={"door": "root"})
+    result = run_status(protocol, extra_env={"OWRT_SSH_PASSWORD_FILE": str(password_file)})
+    assert result.returncode == 0, result.stdout
+
+
+def test_key_lane_stale_program_is_reported_before_the_door(protocol):
+    set_router_state(protocol, hello_overrides={"door": "root", "prog": "0" * 64})
+    assert_hello_only(protocol, run_status(protocol), "differs from this controller's")
+
+
+@pytest.mark.parametrize(
+    "held_until", [4102444800, 1], ids=["window-open", "window-closed"]
+)
+def test_key_lane_confirm_refuses_a_root_door_at_both_handshake_sites(protocol, held_until):
+    """`confirm` has two handshake sites, and a root door stops each one
+    before its first router call: the handshake before the last verify
+    round and the confirm call, and the one of the closed-window branch
+    before it reads the router's status."""
+    record = plan_record(protocol, ".held")
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(f"0 0 {held_until}\n")
+    set_router_state(protocol, hello_overrides={"door": "root"})
+
+    result = run_script(protocol, ["confirm", "root@192.0.2.1", SID])
+
+    assert_hello_only(protocol, result, KEY_LANE_DOOR_REFUSAL)
+    assert f"{PROG} confirm {SID}" not in remote_calls(protocol)
+
+
+def test_key_lane_backup_refuses_a_root_door_and_sends_no_backup_call(protocol):
+    """`backup` refuses a root door before it reads the hostname or asks
+    for the archive: nothing but the hello reaches the router."""
+    set_router_state(protocol, hello_overrides={"door": "root"})
+
+    result = run_script(protocol, ["backup", "root@192.0.2.1"])
+
+    assert_hello_only(protocol, result, KEY_LANE_DOOR_REFUSAL)
+    assert f"{PROG} backup" not in remote_calls(protocol)
+
+
 def test_handshake_allows_busy_router_at_apply(protocol):
     set_router_state(protocol, hello_overrides={"busy": "another-agent"})
 
@@ -5368,3 +5462,30 @@ def test_a_real_running_field_still_gives_exactly_one_running_line(protocol):
         if line == f"RUNNING session={SID} differs"
     ]
     assert machine_lines == [f"RUNNING session={SID} differs"], result.stdout
+
+
+def test_inherited_password_file_cannot_put_a_key_device_on_the_password_lane(protocol, tmp_path, monkeypatch):
+    sys.path.insert(0, str(SCRIPT.parents[1] / "mcp"))
+    from newton_mcp import server as mcp_server
+
+    key = tmp_path / "id_made_up"
+    key.write_text("made-up-key\n")
+    key.chmod(0o600)
+    inventory = tmp_path / "devices.toml"
+    inventory.write_text(
+        f'[devices.lab-r1]\nplatform="openwrt"\nhost="192.0.2.1"\nuser="root"\nkey_file="{key}"\n'
+    )
+    inventory.chmod(0o644)
+    inherited_file = tmp_path / "inherited-pw"
+    inherited_file.write_text("secret\n")
+    inherited_file.chmod(0o600)
+    for name, value in protocol["env"].items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("NEWTON_INVENTORY", str(inventory))
+    monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("OWRT_SSH_PASSWORD_FILE", str(inherited_file))
+    svc = mcp_server.NewtonService()
+    env = svc.script_env(svc.device("lab-r1"))
+    set_router_state(protocol, hello_overrides={"door": "root"})
+    result = run_status(protocol, extra_env=env)
+    assert_hello_only(protocol, result, KEY_LANE_DOOR_REFUSAL)

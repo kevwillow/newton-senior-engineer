@@ -13,6 +13,42 @@ Two version numbers exist and are separate:
 
 ## [Unreleased]
 
+### Added
+- Keep one device off the internet with the recipe `block-device`: a firewall rule rejects traffic from its MAC
+  address to the wan zone, while it still reaches the LAN and the router. Use the MAC the router sees now (phones may
+  use a random one per network); a connection already open may keep going until it closes. Do not block the
+  machine Newton runs on: Newton still reaches the router over the LAN, so the change is confirmed and stays, and
+  that machine loses the internet. Measured on OpenWrt 25.12.
+
+### Fixed
+- A key-login change no longer runs as root on a router whose root password is blank. OpenSSH always tries a
+  password-less login first, and such a router lets it into root's shell instead of Newton's restricted key, so the
+  change script now refuses every command (plan, apply, confirm, status, abort, backup) unless the router's hello
+  says the session came in through the restricted key; nothing but the hello reaches the router. Set a root password
+  (`newton-doctor` already fails such a router). Reads still run on that router, as before.
+- The change script no longer inherits `OWRT_` settings from the shell that started the MCP server: only the device's
+  own inventory entry sets the login lane, so an exported password file can no longer put a key device on the
+  password lane. The audit log, backup folder and source-root paths still pass through.
+- A plan that adds, changes or deletes a static route now refuses a target that equals or lies inside a network the
+  router is connected to, or that holds the address Newton reaches the router from, in both installed and no-install
+  mode. Such a route replaced the router's own connected route, and the rollback restored the config but not the
+  kernel route, so the router stayed cut off. Default routes are still allowed, and so are supernets that do not hold
+  Newton's own address or whose part holding it is a more specific connected network, which keeps Newton's path. A
+  plan that renames an address or network into place, or whose rename destination the secret masker hid, is refused
+  with the route. If Newton cannot read what it needs to judge the route, it refuses rather than guesses.
+- The approval screen and receipts show dropbear's `PasswordAuth` and `RootPasswordAuth` switches instead of masking
+  them, so the owner can see whether a change turns password logins on or off. Real secrets on the same screen stay
+  masked.
+- A change to any layer-2 section (a `device`, `bridge-vlan`, `switch`, `switch_vlan` or `switch_port`) now
+  counts as a change to the management interface. Turning VLAN filtering on a bridge, or changing its ports, could cut
+  the management LAN, yet the approval screen gave no management warning and the no-install mode wrote the owner a
+  script for it. Now the approval says the change can cut the management interface, and the no-install mode refuses
+  it: Newton cannot yet tell which bridge or port carries the management interface, so every layer-2 change counts,
+  MTU included. A plan that renames a section onto a name the same batch deletes or renames needs the owner's
+  approval in the installed mode (no grant skips it) and is refused in the no-install mode, because Newton cannot
+  tell which section the later lines change. Known limit: a section retyped or renamed in place still
+  hides its old type from this check; a later release closes it.
+
 ## [1.6.3] - 2026-12-05
 
 ### Added

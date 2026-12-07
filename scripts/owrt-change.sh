@@ -125,7 +125,16 @@ mkdir -p "$BACKUPS" "$PLANS" "$(dirname "$AUDIT")"
 # also tightens dirs created 775 by older versions (does not touch dirname of $AUDIT — may be shared)
 chmod 700 "$STATE" "$BACKUPS" "$PLANS"
 PORT=${OWRT_SSH_PORT:-22}; [[ $PORT =~ ^[0-9]+$ ]] || { echo "ERROR: OWRT_SSH_PORT must be numeric" >&2; exit 1; }
+# KEY_LANE=1: the restricted key's forced command must answer (the hello's door must be ssh); the
+# password lane is direct mode through root's shell, where door=root is the expected answer
+# Known limits, by design under the trust model: the lane follows OWRT_SSH_PASSWORD_FILE alone, so whoever
+# sets it in this script's environment skips the door check, but that actor can already run ssh directly;
+# an operator who leaves it set by mistake is on the password lane, which is direct mode on purpose.
+# The door is proved once, by the command's own hello: MCP reads and the verify rounds open later sessions
+# without a hello, so a router whose login state changes mid-command is covered only by that first proof.
+KEY_LANE=1
 if [[ -n ${OWRT_SSH_PASSWORD_FILE:-} ]]; then
+	KEY_LANE=0
 	[[ -r $OWRT_SSH_PASSWORD_FILE ]] || { echo "ERROR: password file not readable" >&2; exit 1; }
 	[[ $(stat -c %a "$OWRT_SSH_PASSWORD_FILE") == 600 ]] || { echo "ERROR: password file must be mode 600" >&2; exit 1; }
 	ASKPASS=$TMPD/askpass
@@ -434,6 +443,11 @@ handshake() {
 		rsha=${H[$comp]-}
 		[[ $rsha == "$hsha" ]] || die "router ${comp/prog/program} $(oneline "${H[version]:-?}") ($comp $(oneline "${rsha:0:8}")...) differs from this controller's (${hsha:0:8}...); run: $setup"
 	done
+	if (( KEY_LANE == 1 )); then
+		# abort is refused here too: on a blank-root-password router no early abort can be sent from this host,
+		# and the router's own rollback timer still runs, so no rollback is lost
+		[[ ${H[door]-} == ssh ]] || die "this key-lane session reached the router as root, not through Newton's restricted key (hello door=$(oneline "${H[door]:-?}"), expected door=ssh): either the router's root password is empty, so ssh's first login, which carries no key, was accepted, or the key in use is not the restricted key newton-router-setup installed; set a root password on the router (passwd at its console, or System > Administration in LuCI) or fix the key, then run this again; Newton sent nothing after the hello"
+	fi
 	if [[ -n ${OWRT_EXPECT_DEVICE:-} ]]; then
 		[[ ${H[device]-} == "$OWRT_EXPECT_DEVICE" ]] || die "router device=$(oneline "${H[device]:-?}") is not the expected $OWRT_EXPECT_DEVICE; check OWRT_EXPECT_DEVICE and the router address $ROUTER"
 	else

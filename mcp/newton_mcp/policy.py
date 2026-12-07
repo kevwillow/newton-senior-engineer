@@ -83,7 +83,7 @@ WAN_ZONE_EXEMPT_OPTIONS = ("output", "log", "log_limit", "mtu_fix", "masq", "mas
 ZONE_EXPOSURE_CAPTURE_OPTIONS = ("device", "subnet", "family", "extra", "extra_src", "extra_dest")
 ZONE_EXPOSURE_POLICY_OPTIONS = ("input", "forward")
 WAN_NETWORK_NAMES = ("wan", "wan6")
-BRIDGE_SECTION_TYPES = ("device", "bridge-vlan")
+BRIDGE_SECTION_TYPES = ("device", "bridge-vlan", "switch", "switch_vlan", "switch_port")
 ROUTE_SECTION_TYPES = ("route", "route6")
 EXEC_OPTION_NAMES = {
     "dhcp": ("dhcpscript", "leasetrigger"),
@@ -557,6 +557,14 @@ def _group_reasons(
         reasons.append(f"unknown-package: change to a config no known package owns: {snippet}")
 
     section_type = group.resolved_type()
+    # A section is judged by the diff's type and by the router fact's type when they differ.  The router
+    # (newton-router 1.3.4) reports the STAGED type, so a retype of an existing section is not seen here
+    # yet: the old type is hidden until the section facts carry the committed type too.
+    # `resolved_type` stays the staged type for every other caller.
+    judged_types = [section_type]
+    fact_type = group.fact[0] if group.fact is not None else None
+    if fact_type is not None and fact_type != section_type:
+        judged_types.append(fact_type)
 
     if group.config == "network":
         named_mgmt = group.section == mgmt_interface
@@ -565,71 +573,86 @@ def _group_reasons(
             and group.fact[1] is not None
             and group.fact[1] == mgmt_interface
         )
-        if section_type is None:
-            if named_mgmt or fact_named_mgmt:
-                # a section the diff names like the mgmt interface, or whose
-                # router fact names the mgmt interface even with no type, is
-                # the mgmt interface (R2-POL-01)
-                reasons.append(f"mgmt-interface: change to the management interface '{mgmt_interface}' (network.{group.section}): {snippet}")
-            elif group.fact is not None or group.is_new:
-                # the router looked at both views and found no type, OR the
-                # diff's new-section line had a value the masker could only
-                # render as a placeholder (`<masked>` / `<redacted:...>`);
-                # in the latter case ``_groups`` left ``section_type`` as
-                # None and ``is_new`` is set because the new-section line
-                # was present.  Either way the policy cannot tell whether
-                # the section is an interface, a bridge member or a route,
-                # so it fails safe (the raw diff
-                # ``network.br_auth='device'`` fires bridge-member; the
-                # masked diff must also require approval).
-                reasons.append(f"section-unidentified: network.{group.section} change; the diff does not show what the section is: {snippet}")
-            # a facts-absent existing (non-new) named section of unknown
-            # type stays free, as before
-        elif section_type == "interface":
-            if named_mgmt or fact_named_mgmt:
-                reasons.append(f"mgmt-interface: change to the management interface '{mgmt_interface}' (network.{group.section}): {snippet}")
-            elif group.fact is None and ANON_SECTION_RE.fullmatch(group.section):
-                # fail-safe as before the router facts: an @interface[N] the
-                # facts do not resolve may be the management interface
-                reasons.append(
-                    f"mgmt-interface: network change on an unidentified interface that may be the management interface '{mgmt_interface}': {snippet}"
+        for judged_type in judged_types:
+            found: list[str] = []
+            if judged_type is None:
+                if named_mgmt or fact_named_mgmt:
+                    # a section the diff names like the mgmt interface, or whose
+                    # router fact names the mgmt interface even with no type, is
+                    # the mgmt interface (R2-POL-01)
+                    found.append(f"mgmt-interface: change to the management interface '{mgmt_interface}' (network.{group.section}): {snippet}")
+                elif group.fact is not None or group.is_new:
+                    # the router looked at both views and found no type, OR the
+                    # diff's new-section line had a value the masker could only
+                    # render as a placeholder (`<masked>` / `<redacted:...>`);
+                    # in the latter case ``_groups`` left ``section_type`` as
+                    # None and ``is_new`` is set because the new-section line
+                    # was present.  Either way the policy cannot tell whether
+                    # the section is an interface, a bridge member or a route,
+                    # so it fails safe (the raw diff
+                    # ``network.br_auth='device'`` fires bridge-member; the
+                    # masked diff must also require approval).
+                    found.append(f"section-unidentified: network.{group.section} change; the diff does not show what the section is: {snippet}")
+                # a facts-absent existing (non-new) named section of unknown
+                # type stays free, as before
+            elif judged_type == "interface":
+                if named_mgmt or fact_named_mgmt:
+                    found.append(f"mgmt-interface: change to the management interface '{mgmt_interface}' (network.{group.section}): {snippet}")
+                elif group.fact is None and ANON_SECTION_RE.fullmatch(group.section):
+                    # fail-safe as before the router facts: an @interface[N] the
+                    # facts do not resolve may be the management interface
+                    found.append(
+                        f"mgmt-interface: network change on an unidentified interface that may be the management interface '{mgmt_interface}': {snippet}"
+                    )
+            elif judged_type in BRIDGE_SECTION_TYPES:
+                found.append(f"bridge-member: change to network.{group.section}, a '{judged_type}' section (bridge/VLAN membership): {snippet}")
+                # kiss: every layer-2 section change counts; narrow to the management interface's own bridge or port
+                # once the router facts carry that interface's `device`.
+                found.append(
+                    f"mgmt-interface: change to network.{group.section}, a '{judged_type}' section: a layer-2 change (bridge, VLAN or switch) can cut the management interface '{mgmt_interface}' (Newton cannot tell which bridge or port carries it): {snippet}"
                 )
-        elif section_type in BRIDGE_SECTION_TYPES:
-            reasons.append(f"bridge-member: change to network.{group.section}, a '{section_type}' section (bridge/VLAN membership): {snippet}")
-        elif section_type in ROUTE_SECTION_TYPES:
-            # The router checks the committed `interface` too; it is not on
-            # the host, so only the staged (diff) value counts here.
-            state, interface = group.option_state("interface")
-            if state == "set" and interface == mgmt_interface:
-                reasons.append(f"mgmt-route: route for the management interface '{mgmt_interface}': {snippet}")
+            elif judged_type in ROUTE_SECTION_TYPES:
+                # The router checks the committed `interface` too; it is not on
+                # the host, so only the staged (diff) value counts here.
+                state, interface = group.option_state("interface")
+                if state == "set" and interface == mgmt_interface:
+                    found.append(f"mgmt-route: route for the management interface '{mgmt_interface}': {snippet}")
+            for reason in found:
+                if reason not in reasons:
+                    reasons.append(reason)
     elif group.config == "firewall":
-        if section_type is None:
-            reasons.append(
-                f"section-unidentified: firewall.{group.section} change; the diff does not show what the section is "
-                f"(it may be the management zone '{mgmt_zone}', a forwarding, a redirect or a rule from wan): {snippet}"
-            )
-        elif section_type == "zone":
-            reasons.extend(_zone_reasons(group, mgmt_interface, mgmt_zone, wan_zones))
-            if not _zone_names(group):
-                reasons.append(
-                    f"section-unidentified: firewall.{group.section} is a zone with no name the diff or the router facts can show "
-                    f"(an unnamed zone escapes every name test): {snippet}"
+        for judged_type in judged_types:
+            found: list[str] = []
+            if judged_type is None:
+                found.append(
+                    f"section-unidentified: firewall.{group.section} change; the diff does not show what the section is "
+                    f"(it may be the management zone '{mgmt_zone}', a forwarding, a redirect or a rule from wan): {snippet}"
                 )
-        elif section_type == "forwarding":
-            reasons.extend(_forwarding_reasons(group, mgmt_zone, wan_zones))
-        elif section_type == "redirect":
-            reasons.extend(_redirect_reasons(group, wan_zones))
-        elif section_type == "rule":
-            reasons.extend(_rule_reasons(group, wan_zones))
-        elif section_type == "defaults":
-            reasons.extend(_defaults_reasons(group))
-        elif section_type == "include":
-            reasons.append(f"exec-include: change to firewall.{group.section}, an include section (it can run arbitrary scripts): {snippet}")
-        else:
-            reasons.append(
-                f"firewall-type: firewall.{group.section} is of unknown type '{section_type}' "
-                f"(only defaults/zone/forwarding/rule/redirect/include are known): {snippet}"
-            )
+            elif judged_type == "zone":
+                found.extend(_zone_reasons(group, mgmt_interface, mgmt_zone, wan_zones))
+                if not _zone_names(group):
+                    found.append(
+                        f"section-unidentified: firewall.{group.section} is a zone with no name the diff or the router facts can show "
+                        f"(an unnamed zone escapes every name test): {snippet}"
+                    )
+            elif judged_type == "forwarding":
+                found.extend(_forwarding_reasons(group, mgmt_zone, wan_zones))
+            elif judged_type == "redirect":
+                found.extend(_redirect_reasons(group, wan_zones))
+            elif judged_type == "rule":
+                found.extend(_rule_reasons(group, wan_zones))
+            elif judged_type == "defaults":
+                found.extend(_defaults_reasons(group))
+            elif judged_type == "include":
+                found.append(f"exec-include: change to firewall.{group.section}, an include section (it can run arbitrary scripts): {snippet}")
+            else:
+                found.append(
+                    f"firewall-type: firewall.{group.section} is of unknown type '{judged_type}' "
+                    f"(only defaults/zone/forwarding/rule/redirect/include are known): {snippet}"
+                )
+            for reason in found:
+                if reason not in reasons:
+                    reasons.append(reason)
 
     # per-option codes, every config
     for change in group.changes:
@@ -735,6 +758,37 @@ def _index_shift_reasons(groups: dict[tuple[str, str], SectionGroup]) -> list[st
     return []
 
 
+def _rename_collision_reasons(groups: dict[tuple[str, str], SectionGroup]) -> list[str]:
+    """A section rename onto a name the same batch deletes or renames.
+
+    ``@cfg.src=D`` moves ``src`` onto the name ``D``, while the batch's own
+    ``-cfg.D`` or ``@cfg.D=...`` line takes ``D`` away: the lines that name
+    ``D`` may then belong to either section, so the change fails safe.
+    """
+    changes = [change for group in groups.values() for change in group.changes]
+    reasons: list[str] = []
+    for change in changes:
+        if change.op != "@" or change.option is not None or change.value is None:
+            continue
+        destination = change.value
+        if not SECTION_NAME_RE.fullmatch(destination):
+            continue
+        freed = any(
+            other is not change
+            and other.config == change.config
+            and other.section == destination
+            and other.option is None
+            and other.op in ("-", "@")
+            for other in changes
+        )
+        if freed:
+            reasons.append(
+                f"section-unidentified: {change.config}.{change.section} is renamed onto '{destination}', "
+                f"a name the same batch deletes or renames, so Newton cannot tell which section later lines change: {change.line[:120]}"
+            )
+    return reasons
+
+
 def classify(
     device: Any,
     uci_batch: str,
@@ -778,6 +832,9 @@ def classify(
             reasons.append(reason)
             critical = True
     for reason in _index_shift_reasons(groups):
+        reasons.append(reason)
+        critical = True
+    for reason in _rename_collision_reasons(groups):
         reasons.append(reason)
         critical = True
     if profile == "prod" and writes:

@@ -169,6 +169,8 @@ def test_line_endings_and_trailing_spaces_are_preserved():
         "wireless.r.rsn_preauth='1'",
         "dropbear.d.MaxAuthTries='3'",
         "uhttpd.main.no_ubusauth='0'",
+        "dropbear.@dropbear[0].PasswordAuth='0'",
+        "dropbear.@dropbear[0].RootPasswordAuth='off'",
     ],
     ids=[
         "authoritative",
@@ -180,10 +182,33 @@ def test_line_endings_and_trailing_spaces_are_preserved():
         "rsn-preauth",
         "maxauthtries",
         "no-ubusauth",
+        "passwordauth",
+        "rootpasswordauth",
     ],
 )
 def test_catalog_allow_names_are_not_secret_options(text):
     assert redact.redact_text(text, KEY) == text
+
+
+def test_dropbear_login_switches_survive_and_real_secrets_stay_masked():
+    """The owner must see whether password logins are turned on or off, and
+    the real secrets on the same receipt must still be masked."""
+    switches = (
+        "dropbear.@dropbear[0].PasswordAuth='0'",
+        "dropbear.@dropbear[0].RootPasswordAuth='off'",
+    )
+    value = "hunter2"
+    secrets = (
+        f"system.@system[0].password='{value}'",
+        f"wireless.default_radio0.key='{value}'",
+    )
+    for line in switches:
+        assert redact.redact_text(line, KEY) == line
+    for line in secrets:
+        out = redact.redact_text(line, KEY)
+        name = line.split("=", 1)[0]
+        assert re.fullmatch(re.escape(name) + r"='<redacted:[0-9a-f]{8}>'", out), out
+        assert value not in out, out
 
 
 @pytest.mark.parametrize(

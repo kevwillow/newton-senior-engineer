@@ -341,6 +341,70 @@ def test_a_change_to_the_management_interface_is_refused() -> None:
     assert "mgmt-interface" in str(caught.value)
 
 
+def test_a_bridge_vlan_change_is_refused_and_never_becomes_an_owner_script() -> None:
+    """A bridge-vlan change can cut the path Newton confirms from.
+
+    VLAN filtering on a bridge can cut the management interface, and the
+    policy cannot tell which bridge carries it, so the owner flow refuses
+    the change instead of handing the owner a script that can lock them
+    out.
+    """
+    batch = "\n".join(
+        [
+            _line("set", "network.vlan55", "bridge-vlan"),
+            _line("set", "network.vlan55.ports", "lan1:t"),
+        ]
+    )
+    with pytest.raises(OwnerScriptError) as caught:
+        owner_ops.parse_batch(batch, _backup(), _device())
+    assert "mgmt-interface" in str(caught.value)
+
+
+def test_a_bridge_device_vlan_filtering_change_is_refused_and_never_becomes_an_owner_script() -> None:
+    """VLAN filtering on a bridge device needs no bridge-vlan section.
+
+    Switching it on can cut the path Newton confirms from, and the policy
+    cannot tell which bridge carries the management interface, so the owner
+    flow refuses the change instead of handing the owner a script that can
+    lock them out.
+    """
+    with pytest.raises(OwnerScriptError) as caught:
+        owner_ops.parse_batch(
+            "set network.@device[0].vlan_filtering='1'", _backup(), _device()
+        )
+    assert "mgmt-interface" in str(caught.value)
+
+
+def test_a_bridge_device_name_change_is_refused_and_never_becomes_an_owner_script() -> None:
+    """The management interface names its bridge by the device section's ``name`` option.
+
+    Renaming the bridge device leaves the management interface without a
+    device, which can cut the path Newton confirms from, so the owner flow
+    refuses the change instead of handing the owner a script that can lock
+    them out.
+    """
+    with pytest.raises(OwnerScriptError) as caught:
+        owner_ops.parse_batch(
+            _line("set", "network.cfg030f15.name", "br-lan2"), _backup(), _device()
+        )
+    assert "mgmt-interface" in str(caught.value)
+
+
+def test_a_bridge_device_mtu_change_is_refused_and_never_becomes_an_owner_script() -> None:
+    """Any change of a bridge device section can cut the path Newton confirms from.
+
+    The policy cannot tell which bridge or port carries the management
+    interface, so every change of a layer-2 section counts as a change to
+    it and the owner flow refuses the change instead of handing the owner a
+    script that can lock them out.
+    """
+    with pytest.raises(OwnerScriptError) as caught:
+        owner_ops.parse_batch(
+            _line("set", "network.cfg030f15.mtu", "1400"), _backup(), _device()
+        )
+    assert "mgmt-interface" in str(caught.value)
+
+
 def test_a_change_to_the_management_zone_is_refused() -> None:
     with pytest.raises(OwnerScriptError) as caught:
         owner_ops.parse_batch(

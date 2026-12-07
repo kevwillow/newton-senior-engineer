@@ -420,6 +420,7 @@ def test_installed_list_recipes_finds_the_seven_recipes(installed_venv):
     assert proc.returncode == 0, proc.stderr
     ids_line, broken_line = proc.stdout.strip().splitlines()
     assert ids_line.split(",") == [
+        "block-device",
         "bufferbloat",
         "dhcp-reservation",
         "dns-host",

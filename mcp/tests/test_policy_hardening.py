@@ -251,6 +251,190 @@ def test_f6_bridge_and_vlan_membership_changes_require_approval(diff):
     assert any("bridge/VLAN membership" in reason for reason in result["reasons"])
 
 
+@pytest.mark.parametrize("diff", [
+    "network.@bridge-vlan[0].ports='lan1:t'",
+    "network.vlan10=bridge-vlan\nnetwork.vlan10.ports='lan1:t'",
+    "-network.@bridge-vlan[0]",
+])
+def test_f6_a_bridge_vlan_change_also_counts_as_a_management_interface_change(diff):
+    result = decide(diff)
+    assert result["requires_approval"] is True
+    assert any(reason.startswith("bridge-member:") for reason in result["reasons"]), result["reasons"]
+    assert any(reason.startswith("mgmt-interface:") for reason in result["reasons"]), result["reasons"]
+
+
+@pytest.mark.parametrize("diff", [
+    "network.@device[0].vlan_filtering='1'",
+    "network.@device[0].ports='lan2'",
+    "network.@device[0].ports-='lan1'",
+    "network.br_x=device\nnetwork.br_x.ports='lan1'",
+    "-network.@device[0]",
+])
+def test_f6_a_bridge_device_ports_or_vlan_filtering_change_also_counts_as_a_management_interface_change(diff):
+    """A bridge device's ports and VLAN filtering can cut the management LAN.
+
+    Turning VLAN filtering on needs no bridge-vlan section, and taking a port
+    out of a bridge drops whatever is plugged into it; Newton cannot tell
+    which bridge carries the management interface, so every such change of a
+    'device' section counts as a change to it.  A new or deleted device
+    section counts too: a new bridge can take ports from br-lan and a deleted
+    one drops them.
+    """
+    result = decide(diff)
+    assert result["requires_approval"] is True
+    assert any(reason.startswith("bridge-member:") for reason in result["reasons"]), result["reasons"]
+    assert any(reason.startswith("mgmt-interface:") for reason in result["reasons"]), result["reasons"]
+
+
+@pytest.mark.parametrize("diff", [
+    "network.@device[0].name='br-lan2'",
+    "network.@device[0].type='8021q'",
+    "@network.@device[0]=br_lan2",
+])
+def test_f6_a_bridge_device_name_type_or_rename_change_also_counts_as_a_management_interface_change(diff):
+    """A bridge device's name or type, and a renamed device section, can cut the management LAN.
+
+    ``network.lan.device='br-lan'`` names the device section's ``name``
+    option, so renaming it or changing its type away from ``bridge``
+    leaves the management interface without a device; a renamed or
+    reordered device section moves the bridge's ports with it.  Newton
+    cannot tell which bridge carries the management interface, so every
+    such change of a 'device' section counts as a change to it.
+    """
+    result = decide(diff)
+    assert result["requires_approval"] is True
+    assert any(reason.startswith("bridge-member:") for reason in result["reasons"]), result["reasons"]
+    assert any(reason.startswith("mgmt-interface:") for reason in result["reasons"]), result["reasons"]
+
+
+def test_f6_a_switch_vlan_change_also_counts_as_a_management_interface_change():
+    """A swconfig VLAN change can cut the management LAN, so it counts as a bridge/VLAN change.
+
+    Newton cannot tell which VLAN carries the management interface, so a
+    ``switch_vlan`` change gets the same two reasons a ``bridge-vlan``
+    change gets.
+    """
+    result = decide("network.vlan1.vlan='2'", section_facts={("network", "vlan1"): ("switch_vlan", None)})
+    assert result["requires_approval"] is True
+    assert any(reason.startswith("bridge-member:") for reason in result["reasons"]), result["reasons"]
+    assert any(reason.startswith("mgmt-interface:") for reason in result["reasons"]), result["reasons"]
+
+
+@pytest.mark.parametrize("diff, facts, codes", [
+    ("network.vlan1=foo", {("network", "vlan1"): ("bridge-vlan", None)}, ("bridge-member:", "mgmt-interface:")),
+    ("network.lan=foo", {("network", "lan"): ("interface", "lan")}, ("mgmt-interface:",)),
+    (
+        "network.br_lan=foo\nnetwork.br_lan.vlan_filtering='1'",
+        {("network", "br_lan"): ("device", "br-lan")},
+        ("mgmt-interface:",),
+    ),
+])
+def test_a_retyped_section_is_also_judged_by_the_type_the_router_still_holds(diff, facts, codes):
+    """A staged retype is a change to the section the router still holds.
+
+    uci retypes an existing section silently, so the diff's
+    ``cfg.sec=type`` line is judged by the old type the router fact
+    reports as well as by the staged one: the section keeps every reason
+    its old type carried, and a type that is free on its own cannot hide
+    a bridge-vlan, bridge device or management interface section.
+    """
+    result = decide(diff, section_facts=facts)
+    assert result["requires_approval"] is True
+    for code in codes:
+        assert any(reason.startswith(code) for reason in result["reasons"]), result["reasons"]
+
+
+def test_f6_a_device_section_mtu_change_also_gets_a_mgmt_interface_line():
+    """Reversed by the 2026-12-06 ruling: a device section change used to keep
+    bridge-member only; every layer-2 section change is now a management change."""
+    result = decide("network.@device[0].mtu='1400'")
+    assert result["requires_approval"] is True
+    assert any(reason.startswith("bridge-member:") for reason in result["reasons"]), result["reasons"]
+    assert any(reason.startswith("mgmt-interface:") for reason in result["reasons"]), result["reasons"]
+
+
+@pytest.mark.parametrize("section_type", ["device", "bridge-vlan", "switch", "switch_vlan", "switch_port"])
+@pytest.mark.parametrize("shape", ["staged", "anonymous"])
+def test_f6_each_layer_2_type_counts_when_shown_by_a_staged_line_or_an_anonymous_token(section_type, shape):
+    """The type can reach the policy without a router fact: from the diff's
+    new-section line or from an ``@type[N]`` token.  Both count."""
+    if shape == "staged":
+        diff = "\n".join([f"network.l2x={section_type}", "network.l2x.enabled='0'"])
+    else:
+        diff = f"network.@{section_type}[0].enabled='0'"
+    result = decide(diff)
+    assert result["requires_approval"] is True
+    assert any(reason.startswith("bridge-member:") for reason in result["reasons"]), result["reasons"]
+    assert any(reason.startswith("mgmt-interface:") for reason in result["reasons"]), result["reasons"]
+
+
+@pytest.mark.parametrize("section_type", ["device", "bridge-vlan", "switch", "switch_vlan", "switch_port"])
+@pytest.mark.parametrize("option_line", [
+    "network.cfg1.enabled='0'",
+    "network.cfg1.mtu='1400'",
+    "network.cfg1.vid='20'",
+])
+def test_f6_every_layer_2_section_option_change_also_counts_as_a_management_interface_change(section_type, option_line):
+    """Any option of a layer-2 section can cut the management LAN.
+
+    Newton cannot tell which bridge or port carries the management
+    interface, so every option change of a ``device``, ``bridge-vlan``,
+    ``switch``, ``switch_vlan`` or ``switch_port`` section counts as a
+    change to it.
+    """
+    result = decide(option_line, section_facts={("network", "cfg1"): (section_type, None)})
+    assert result["requires_approval"] is True
+    assert any(reason.startswith("bridge-member:") for reason in result["reasons"]), result["reasons"]
+    assert any(reason.startswith("mgmt-interface:") for reason in result["reasons"]), result["reasons"]
+
+
+@pytest.mark.parametrize("diff, section_type", [
+    ("network.cfg1.pvid='5'", "switch_port"),
+    ("network.cfg1.enable_vlan='0'", "switch"),
+])
+def test_f6_a_switch_port_or_switch_change_also_counts_as_a_management_interface_change(diff, section_type):
+    """A swconfig port or switch change can cut the management LAN.
+
+    Newton cannot tell which port or switch carries the management
+    interface, so a ``switch_port`` or ``switch`` change gets the same two
+    reasons a ``bridge-vlan`` change gets.
+    """
+    result = decide(diff, section_facts={("network", "cfg1"): (section_type, None)})
+    assert result["requires_approval"] is True
+    assert any(reason.startswith("bridge-member:") for reason in result["reasons"]), result["reasons"]
+    assert any(reason.startswith("mgmt-interface:") for reason in result["reasons"]), result["reasons"]
+
+
+@pytest.mark.parametrize("diff, facts", [
+    (
+        "\n".join(["-network.br_lan", "@network.guest=br_lan"]),
+        {("network", "br_lan"): ("device", None), ("network", "guest"): ("interface", None)},
+    ),
+    (
+        "\n".join(["@network.vlan1=vlan2", "@network.guest=vlan1"]),
+        {("network", "vlan1"): ("bridge-vlan", None), ("network", "guest"): ("interface", None)},
+    ),
+])
+def test_a_rename_onto_a_name_the_same_batch_deletes_or_renames_is_refused(diff, facts):
+    """A rename onto a name the same batch frees hides which section later lines change.
+
+    The freed name belongs to a section the batch deletes or renames, so
+    the lines that name it may belong to either section and Newton cannot
+    tell which one they change.
+    """
+    result = decide(diff, section_facts=facts)
+    assert result["requires_approval"] is True
+    assert any(
+        reason.startswith("section-unidentified:") and "renamed onto" in reason
+        for reason in result["reasons"]
+    ), result["reasons"]
+
+
+def test_a_plain_rename_onto_a_free_name_gets_no_rename_collision_reason():
+    result = decide("@network.guest=guest2")
+    assert not any("renamed onto" in reason for reason in result["reasons"]), result["reasons"]
+
+
 def test_f6_named_non_mgmt_interface_without_a_shown_type_stays_free():
     assert free("network.guest.ipaddr='10.9.0.1'", "set network.guest.ipaddr='10.9.0.1'")
 

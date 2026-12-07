@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-from collections.abc import Iterable
 
 from ..catalogue import Check
 from ..dnsdata import (

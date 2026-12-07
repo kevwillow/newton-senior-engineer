@@ -54,6 +54,10 @@ RECIPE_IDS = (
     "wireguard",
 )
 
+#: The recipes whose golden batch is pinned in a test file of their own
+#: (``test_recipe_<id>.py``); the listing below still expects them.
+OWN_FILE_RECIPE_IDS = ("block-device",)
+
 
 @pytest.fixture(autouse=True)
 def the_real_recipes_dir(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -364,7 +368,7 @@ def _resolve(recipe_id: str) -> dict:
 # ---- the listing -----------------------------------------------------------
 
 
-def test_the_seven_recipes_load() -> None:
+def test_every_recipe_loads() -> None:
     """Every recipe of the repo loads, and none of them is broken.
 
     A file that does not load is listed with its error, never skipped:
@@ -374,7 +378,7 @@ def test_the_seven_recipes_load() -> None:
 
     broken = [entry for entry in listed if "error" in entry]
     assert not broken, broken
-    assert [entry["id"] for entry in listed] == list(RECIPE_IDS)
+    assert [entry["id"] for entry in listed] == sorted(RECIPE_IDS + OWN_FILE_RECIPE_IDS)
 
 
 # ---- the golden batches ----------------------------------------------------
