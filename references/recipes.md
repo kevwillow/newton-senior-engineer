@@ -10,7 +10,7 @@ Two tools:
 
 The flow is the change protocol's: list the recipes, read the router for the values the recipe asks for (`newton_read`), explain the change to the owner and wait for their yes, plan it, let the owner approve it out of band (`newton-approve`), apply it with `newton_apply_change` (with `hold=true`, the owner tests it and you confirm it with `newton_confirm_change`). Every value is checked by the kind of its parameter before any device call. On an installed router the plan goes through the same path as `newton_plan_change`: the seal, the checks of the touched settings, the recipe's own checks, the network rules, the approval gate, the undo.
 
-The seven recipes, one line each:
+The eight recipes, one line each:
 - `guest-network`: a separate network for guests or IoT devices, on a wired port, a Wi-Fi name or both; parameters `purpose` (guest or iot), `addr`, `port`, `radio`, `net_ssid`, `net_key`, `isolate`.
 - `dhcp-reservation`: one device always gets the same IPv4 address; parameters `name`, `host`, `mac`, `ip`.
 - `port-forward`: a service inside your network answers on a port of the outside interface; parameters `name`, `proto`, `outside_port`, `inside_ip`, `inside_port`.
@@ -18,6 +18,7 @@ The seven recipes, one line each:
 - `dns-upstream`: the router forwards every DNS question to the servers you name (version 2); parameters `server1`, `server2`.
 - `wireguard`: one peer reaches your network through a tunnel on the internet side; parameters `addr`, `port`, `peer`, `peer_key`, `peer_ip`.
 - `bufferbloat`: shapes the traffic of the WAN device to the speeds you give; parameters `device`, `down`, `up`.
+- `block-device`: one device, by its MAC address, can no longer reach the internet but still reaches the LAN and the router; parameters `name`, `mac`, `zone` (default `lan`). Never block the machine Newton runs on: the change is confirmed and stays.
 
 Refusals, each before anything is staged:
 - a package the recipe needs is missing: the plan is refused with the `apk add` line for the owner. Newton installs no package.
