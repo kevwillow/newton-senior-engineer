@@ -173,6 +173,7 @@ DEVICE_SOURCE_ROWS = [
     ("profiles/openwrt/hardened.uci", "0o644"),
     ("profiles/openwrt/lockdown.uci", "0o644"),
     ("profiles/openwrt/intents.toml", "0o644"),
+    ("profiles/openwrt/recipes/block-device.toml", "0o644"),
     ("profiles/openwrt/recipes/bufferbloat.toml", "0o644"),
     ("profiles/openwrt/recipes/dhcp-reservation.toml", "0o644"),
     ("profiles/openwrt/recipes/dns-host.toml", "0o644"),

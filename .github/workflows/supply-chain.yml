@@ -40,10 +40,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - name: semgrep 1.188.0 (Python and Bash rules)
+      - name: semgrep 1.188.0 (Python and secrets rules; the registry has no p/bash, shellcheck covers shell)
         run: |
           uvx semgrep==1.188.0 scan --metrics=off \
-            --config p/python --config p/bash --config p/secrets \
+            --config p/python --config p/secrets \
             --exclude 'tests' --exclude 'lab' \
             --sarif --output semgrep.sarif .
       - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5

@@ -56,6 +56,8 @@ ALLOW_NAMES = frozenset(
         "rsn_preauth",
         "maxauthtries",
         "no_ubusauth",
+        "passwordauth",
+        "rootpasswordauth",
     }
 )
 
@@ -208,6 +210,26 @@ def test_allow_names_are_normalized_before_both_maskers(name, tmp_path):
     line = f"pkg.sec.{name}='{SECRET_VALUE}'"
     (out,) = bash_mask([line], tmp_path)
     assert out == line
+
+
+def test_dropbear_login_switches_show_and_real_secrets_stay_masked(tmp_path):
+    """The owner must see whether password logins are turned on or off, and
+    the real secrets on the same diff must still be masked."""
+    value = "hunter2"
+    lines = [
+        "dropbear.@dropbear[0].PasswordAuth='0'",
+        "dropbear.@dropbear[0].RootPasswordAuth='off'",
+        f"system.@system[0].password='{value}'",
+        f"wireless.default_radio0.key='{value}'",
+    ]
+    out = bash_mask(lines, tmp_path)
+    assert out == [
+        "dropbear.@dropbear[0].PasswordAuth='0'",
+        "dropbear.@dropbear[0].RootPasswordAuth='off'",
+        "system.@system[0].password='<masked>'",
+        "wireless.default_radio0.key='<masked>'",
+    ]
+    assert value not in "\n".join(out)
 
 
 # ---- new contains rules (added 2026-10-10): token / community / uuid / pwd

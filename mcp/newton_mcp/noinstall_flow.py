@@ -46,6 +46,8 @@ from . import plan as _plan
 from . import rpcd_txn
 from . import owner_script
 from . import policy
+from . import route_guard
+from . import scans as _scans
 from . import server as _server
 from .adapters import openwrt_rpcd as rpcd
 from .server import NewtonError
@@ -273,6 +275,118 @@ def _grant_could_cover(device_name: str, uci_batch: str) -> bool:
 # ---- the plan --------------------------------------------------------------
 
 
+def _text_of(entry: Any, option: str) -> str | None:
+    """One option of a section as text; None when it holds none or a list."""
+    if not isinstance(entry, Mapping):
+        return None
+    value = entry.get(option)
+    return value if isinstance(value, str) else None
+
+
+def _route_sections(
+    ops: Sequence[owner_ops.OwnerOp], backup: Any
+) -> list[route_guard.RouteSection]:
+    """The route sections a batch touches, as they hold after it.
+
+    A deleted section is judged by the values it held.  A section with no
+    type in either view that sets a target is a route too: a section
+    Newton cannot type is not trusted to be harmless.
+    """
+    names = sorted({op.section for op in ops if op.config == "network"})
+    if not names:
+        return []
+    before = getattr(backup, "configs", {}).get("network", {})
+    after = owner_ops.after_configs(backup, ops).get("network", {})
+    found: list[route_guard.RouteSection] = []
+    for name in names:
+        was = before.get(name)
+        now = after.get(name)
+        kind = _text_of(now, ".type") or _text_of(was, ".type")
+        entry = now if isinstance(now, Mapping) else was
+        if kind not in ("route", "route6"):
+            if kind is not None or _text_of(entry, "target") is None:
+                continue
+            kind = "route6" if ":" in (_text_of(entry, "target") or "") else "route"
+        found.append(
+            route_guard.RouteSection(
+                name,
+                kind,
+                _text_of(entry, "target"),
+                _text_of(entry, "netmask") if kind == "route" else None,
+            )
+        )
+    return found
+
+
+def _staged_interface_networks(
+    ops: Sequence[owner_ops.OwnerOp], backup: Any
+) -> list[Any]:
+    """The networks a batch gives the interfaces it touches."""
+    after = owner_ops.after_configs(backup, ops).get("network", {})
+    found: list[Any] = []
+    for name in sorted({op.section for op in ops if op.config == "network"}):
+        entry = after.get(name)
+        if _text_of(entry, ".type") != "interface":
+            continue
+
+        def words(option: str, entry: Any = entry) -> list[str]:
+            value = entry.get(option) if isinstance(entry, Mapping) else None
+            if isinstance(value, str):
+                return value.split()
+            if isinstance(value, (list, tuple)):
+                return [v for item in value if isinstance(item, str) for v in item.split()]
+            return []
+
+        netmask = words("netmask")
+        found += route_guard.interface_networks(
+            words("ipaddr"), netmask[0] if netmask else None, words("ip6addr")
+        )
+    return found
+
+
+def _refuse_route_over_connected(
+    device: Any,
+    ops: Sequence[owner_ops.OwnerOp],
+    backup: Any,
+    factory: Callable[[Any], Any],
+) -> None:
+    """Refuse a batch whose static route would cut the router off.
+
+    A batch with no route section makes no read.  Nothing is written to
+    the router or to the state: the refusal comes before any record.
+
+    Known limit: the controller's address is the one this machine uses
+    toward the device.  Behind NAT, or for a device reached through a
+    proxy command or by a name this machine cannot route to, that is not
+    the address the router sees, or cannot be found at all (the plan is
+    then refused as unreadable).  The connected-network rule still covers
+    a controller on the router's own LAN.
+    """
+    routes = _route_sections(ops, backup)
+    if not routes:
+        return
+    try:
+        try:
+            dump = _scans.read_json(
+                noinstall_read.read_noinstall(
+                    device, "ubus call network.interface dump", factory
+                ),
+                "interface dump",
+            )
+        except Exception:
+            raise route_guard.RouteGuardError(
+                route_guard.ROUTE_CONNECTED_UNREADABLE
+            ) from None
+        connected = route_guard.connected_networks(dump)
+        connected += _staged_interface_networks(ops, backup)
+        controller = route_guard.local_address_toward(
+            getattr(device, "https_host", None) or device.host
+        )
+        route_guard.check(routes, connected, controller)
+    except route_guard.RouteGuardError as exc:
+        raise NewtonError(str(exc)) from None
+
+
 def plan(
     svc: Any,
     device_name: str,
@@ -365,7 +479,7 @@ def plan(
 
     try:
         configs = sorted(owner_flow.configs_of(uci_batch))
-        creates = owner_flow.creates_of(uci_batch)
+        owner_flow.creates_of(uci_batch)
     except owner_flow.OwnerFlowError as exc:
         raise NewtonError(str(exc)) from None
     if backup is None:
@@ -375,6 +489,7 @@ def plan(
         ops = owner_ops.parse_batch(uci_batch, backup, device)
     except owner_ops.OwnerScriptError as exc:
         raise NewtonError(str(exc)) from None
+    _refuse_route_over_connected(device, ops, backup, factory)
     diff = owner_ops.render_diff(ops, backup)
     facts = owner_flow.section_facts(backup)
     try:

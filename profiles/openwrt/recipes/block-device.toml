@@ -1,0 +1,40 @@
+id = "block-device"
+title = "Block a device from the internet"
+summary = "One device, named by its MAC address, can no longer reach the internet."
+platform = "openwrt"
+version = 1
+risk = "LOW: the device keeps LAN and router, loses the internet; use the MAC the router sees now (phones randomise MACs); MACs can change; open connections may keep going; do not block Newton's own machine."
+
+[params.name]
+kind = "name"
+help = "The UCI section name of the rule, like kids_tablet."
+
+[params.mac]
+kind = "mac"
+help = "The MAC address of the device, as the router's DHCP leases show it now."
+
+[params.zone]
+kind = "name"
+default = "lan"
+help = "The zone the device is in, like lan."
+
+[[steps]]
+kind = "uci"
+text = """
+set firewall.{name}=rule
+set firewall.{name}.name='Block-{name}'
+set firewall.{name}.src='{zone}'
+set firewall.{name}.src_mac='{mac}'
+set firewall.{name}.dest='wan'
+set firewall.{name}.proto='all'
+set firewall.{name}.target='REJECT'
+"""
+
+[[checks]]
+probe = ["uci-equals", "firewall.{name}.target", "REJECT"]
+
+[[checks]]
+probe = ["uci-equals", "firewall.{name}.src_mac", "{mac}"]
+
+[[checks]]
+probe = ["nft-rule", "inet", "fw4", "forward_{zone}", "present", "Block-{name}", "jump reject_to_wan"]

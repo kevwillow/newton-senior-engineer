@@ -461,7 +461,7 @@ def test_vc04_04_server_has_one_local_check_assignment_from_local_check_string()
     assert "local_check_string" in assignments[0]
 
 
-def test_vc04_05_apply_without_client_claims_leaves_the_local_check_env_untouched(
+def test_vc04_05_apply_without_client_claims_sets_no_local_check_and_drops_an_inherited_one(
     tmp_path, monkeypatch
 ):
     write_inventory(tmp_path, monkeypatch)
@@ -486,7 +486,7 @@ def test_vc04_05_apply_without_client_claims_leaves_the_local_check_env_untouche
     monkeypatch.setattr(server.NewtonService, "run_script", fake_run)
     result = server.NewtonService().apply("quasar", SID)
     assert result["result"] == "confirmed"
-    assert seen["env"]["OWRT_LOCAL_CHECK"] == "sentinel-local-check"
+    assert "OWRT_LOCAL_CHECK" not in seen["env"]
     assert "NEWTON_VANTAGE_SPEC_DIR" not in seen["env"]
 
 

@@ -19,7 +19,6 @@ import os
 import re
 import tempfile
 import tomllib
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -1232,8 +1231,8 @@ def _validate_vendor_intent_entry(
     audit = list(entry.get("audit") or [])
     _validate_audit_against_enabled_getters(platform, audit)
 
-    check = _require_required_sentence(entry, intent_id, "check")
-    good = _require_required_sentence(entry, intent_id, "good")
+    _require_required_sentence(entry, intent_id, "check")
+    _require_required_sentence(entry, intent_id, "good")
 
     snippet = entry.get("snippet")
     confirm = entry.get("confirm")

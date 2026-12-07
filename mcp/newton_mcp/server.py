@@ -24,7 +24,7 @@ import traceback
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, Mapping
+from typing import Any, Callable, Literal, Mapping
 
 from mcp.server.fastmcp import Context, FastMCP
 
@@ -42,6 +42,7 @@ from . import inventory_file as _inventory_file
 from . import net_rules as _net_rules
 from . import probes as _probes
 from . import redact as _redact
+from . import route_guard as _route_guard
 from . import recipes as _recipes
 from . import ad_forward as _ad_forward
 from . import scans as _scans
@@ -75,7 +76,7 @@ from .adapters.ssh_cli import (
     PROXY_COMMAND_RE,
     RunnerRefused,
     SshCliRunner,
-    USER_RE,
+    USER_RE,  # noqa: F401  (re-exported for mcp/tests/test_inventory_host_user_grammar.py)
     shape_of,
     user_grammar,
 )
@@ -441,6 +442,9 @@ def _log_unexpected_error(tool: str, device: str) -> None:
             f.write(entry)
     except Exception:
         pass
+
+
+SCRIPT_PATH_SETTINGS = frozenset({"OWRT_AUDIT_LOG", "OWRT_BACKUP_DIR", "OWRT_SRC_ROOT"})
 
 
 def script_path() -> Path:
@@ -1340,7 +1344,16 @@ class NewtonService:
         write_audit(tool, device, result)
 
     def script_env(self, device: Device) -> dict[str, str]:
-        env = os.environ.copy()
+        # The script reads its lane, door and target from OWRT_* variables:
+        # none may come from whatever shell started this server, or an
+        # inherited password file would put a key device on the password
+        # lane.  Only the path settings that name where it keeps its log,
+        # backups and sources pass through.
+        env = {
+            name: value
+            for name, value in os.environ.items()
+            if not name.startswith("OWRT_") or name in SCRIPT_PATH_SETTINGS
+        }
         env["OWRT_OPERATOR"] = "mcp"
         if device.auth == "password" and device.password_file:
             env["OWRT_SSH_PASSWORD_FILE"] = str(device.password_file)
@@ -2865,6 +2878,22 @@ class NewtonService:
                 )
         except ValueError as exc:
             raise NewtonError(str(exc)) from exc
+        # A static route over a network the router is connected to, or
+        # over the address Newton reaches it from, can cut the router
+        # off.  The plan is refused and the stage is dropped; a stage the
+        # abort cannot reach expires on its own.
+        try:
+            self._refuse_route_over_connected(
+                device_name, parsed["diff"], section_facts
+            )
+        except Exception:
+            try:
+                self.abort(device_name, parsed["session_id"])
+            except Exception:
+                # whatever the abort raises, the refusal is what the owner
+                # must see; the stage expires on its own
+                pass
+            raise
         # A grant covers the KIND of change, but the policy's own
         # verdict on this plan still stands.  A plan the policy calls
         # critical is never waived by a grant: it goes back to the owner
@@ -3091,7 +3120,7 @@ class NewtonService:
         ``plan()`` choose -- 90 s, or the 150 s a plan with client checks
         needs.
         """
-        device = self.device_for("newton_plan_tier", device_name)
+        self.device_for("newton_plan_tier", device_name)
         if tier not in _tiers.TIER_NAMES:
             raise NewtonError("tier must be one of: standard, hardened, lockdown")
         if isinstance(batch_index, bool) or not isinstance(batch_index, int):
@@ -3407,6 +3436,127 @@ class NewtonService:
             owner_confirmed_in_chat=owner_confirmed_in_chat,
         )
         return {**planned, "ad_forward": shown}
+
+    def _refuse_route_over_connected(
+        self,
+        device_name: str,
+        diff: str,
+        section_facts: Mapping[tuple[str, str], tuple[str | None, str | None]],
+    ) -> None:
+        """Refuse a plan whose static route would cut the router off.
+
+        A change with no route section makes no device call here.  For
+        one that touches a route, the router is read for the route's
+        committed values (only those the diff does not settle), for its
+        connected networks, and for the address Newton reaches it from.
+        Every read that fails refuses: the check never lets a route
+        through on a guess.
+
+        Known limits: the dump goes through the read lane's size cap, so
+        a router whose dump exceeds it refuses every route plan (it
+        fails closed); and a route whose target lies inside a connected
+        network is refused even when it is a legitimate on-link host
+        route, as is the deletion of one.
+        """
+        if _route_guard.unreadable_network_change(diff):
+            raise NewtonError(_route_guard.ROUTE_UNREADABLE_CHANGE)
+        groups = _route_guard.route_groups(diff, section_facts)
+        if not groups:
+            return
+
+        def committed_reader(section: str) -> Callable[[str], str | None]:
+            def committed(option: str) -> str | None:
+                try:
+                    result = self.read(
+                        device_name, f"uci get network.{section}.{option}"
+                    )
+                    code = result.get("exit_code")
+                    if code == 1:
+                        # uci's own answer for an option the router does not hold
+                        return None
+                    return _scans.router_text(result, "route option").strip()
+                except Exception:
+                    raise _route_guard.CommittedUnreadable from None
+
+            return committed
+
+        try:
+            routes = [
+                _route_guard.build_section(group, committed_reader(group.section))
+                for group in groups
+            ]
+            try:
+                dump = _scans.read_json(
+                    self.read(device_name, "ubus call network.interface dump"),
+                    "interface dump",
+                )
+            except Exception:
+                raise _route_guard.RouteGuardError(
+                    _route_guard.ROUTE_CONNECTED_UNREADABLE
+                ) from None
+            connected = _route_guard.connected_networks(dump)
+            connected += self._staged_interface_networks(
+                device_name, diff, section_facts, committed_reader
+            )
+            try:
+                controller = _route_guard.controller_from_hello(
+                    _scans.router_text(self.read_hello(device_name), "hello line")
+                )
+            except _route_guard.RouteGuardError:
+                raise
+            except Exception:
+                raise _route_guard.RouteGuardError(
+                    _route_guard.ROUTE_CONTROLLER_UNREADABLE
+                ) from None
+            _route_guard.check(routes, connected, controller)
+        except _route_guard.RouteGuardError as exc:
+            raise NewtonError(str(exc)) from None
+
+    def _staged_interface_networks(
+        self,
+        device_name: str,
+        diff: str,
+        section_facts: Mapping[tuple[str, str], tuple[str | None, str | None]],
+        committed_reader: Callable[[str], Callable[[str], str | None]],
+    ) -> list[Any]:
+        """The networks this same plan gives an interface of the router.
+
+        A route over a subnet the plan moves an interface into is as
+        harmful as one over a subnet the router holds now.  An address
+        option the diff does not set is read from the router.
+        """
+        found: list[Any] = []
+        for group in _route_guard.interface_groups(diff, section_facts):
+            read = committed_reader(group.section)
+
+            def staged(option: str, group: Any = group, read: Any = read) -> list[str]:
+                values = [
+                    c.value
+                    for c in group.changes
+                    if c.option == option and c.op != "-" and c.value is not None
+                ]
+                if any(
+                    c.option == option and c.op != "-" and c.value is None
+                    for c in group.changes
+                ):
+                    raise _route_guard.RouteGuardError(
+                        _route_guard.ROUTE_CONNECTED_UNREADABLE
+                    )
+                if group.option_state(option)[0] != "unknown":
+                    return [v for value in values for v in value.split()]
+                try:
+                    text = read(option)
+                except _route_guard.CommittedUnreadable:
+                    raise _route_guard.RouteGuardError(
+                        _route_guard.ROUTE_CONNECTED_UNREADABLE
+                    ) from None
+                return text.split() if text else []
+
+            netmask = staged("netmask")
+            found += _route_guard.interface_networks(
+                staged("ipaddr"), netmask[0] if netmask else None, staged("ip6addr")
+            )
+        return found
 
     def _refuse_failing_fw4(self, device_name: str) -> None:
         """Refuse plan() up front when `fw4 check` on the router already fails.

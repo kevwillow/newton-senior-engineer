@@ -57,7 +57,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import errno
 import hashlib
 import hmac
 import ipaddress

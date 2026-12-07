@@ -67,9 +67,10 @@ jobs:
         run: |
           "$PY" -c "import newton_mcp.server, newton_mcp.approve, newton_mcp.enrol, newton_mcp.redact, newton_mcp.policy; print('imports ok')"
           "$BIN/newton-rpcd" --help > /dev/null
-          # These two print their usage and exit 2 when given nothing to do.
-          "$BIN/newton-approve" --help 2>&1 | grep -q 'newton-approve'
-          "$BIN/newton-enrol" --help 2>&1 | grep -q 'usage: newton-enrol'
+          # These two print their usage and exit 2 when given nothing to do. The step's shell runs
+          # with pipefail, so capture the output first rather than piping a status-2 command to grep.
+          out=$("$BIN/newton-approve" --help 2>&1 || true); grep -q 'newton-approve' <<<"$out"
+          out=$("$BIN/newton-enrol" --help 2>&1 || true); grep -q 'usage: newton-enrol' <<<"$out"
           echo "commands ok"
 
   attest:

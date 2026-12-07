@@ -186,9 +186,8 @@ run_ad_check() {
 		exit 2
 	fi
 	local py inventory state setup_command code_dir
-	local -a expect=()
 	if (( NEWTON_DOCTOR_SEAMS )); then
-		code_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+		code_dir=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 		if [[ -x $code_dir/mcp/.venv/bin/python ]]; then
 			py=$code_dir/mcp/.venv/bin/python
 		else

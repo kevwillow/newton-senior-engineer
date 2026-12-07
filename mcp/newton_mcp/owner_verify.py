@@ -39,13 +39,12 @@ from __future__ import annotations
 
 import select
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from . import approve
-from . import envelope
 from . import noinstall_checks
 from . import noinstall_read
 from . import owner_backup
@@ -1071,7 +1070,6 @@ def settle(
     # values are not in ``expected``: a section that is gone holds no
     # options.
     touched = owner_ops.touched_units(ops, backup)
-    configs = sorted({config for config, _section, _option in touched})
     started_at = run.get("started_at")
     if isinstance(started_at, bool) or not isinstance(started_at, (int, float)):
         raise VerifyError("the run record carries no start time")

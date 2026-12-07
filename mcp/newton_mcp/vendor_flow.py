@@ -26,12 +26,11 @@ from .adapters.junos_write import JunosOps
 from .adapters.routeros_write import MIN_WINDOW_S as ROUTEROS_MIN_WINDOW_S
 from .adapters.routeros_write import RouterosOps
 from .adapters.vendor_ssh import SshSessionRunner
-from .adapters.vendor_write import LintError, StageResult, VyosOps, minutes_for
+from .adapters.vendor_write import LintError, VyosOps, minutes_for
 from .plan import compute_plan_hash
 from .vendor_change import (
     ApplyOutcome,
     Run,
-    Snapshot,
     VendorOps,
     VendorRefusal,
     abort_change,
