@@ -94,6 +94,8 @@ jobs:
           format: spdx-json
           output-file: newton-mcp.spdx.json
           upload-artifact: true
+          # the job token is read-only: keep the SBOM as a run artifact, never attach it to the release
+          upload-release-assets: false
       - name: Build provenance for the wheel and the sdist
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
