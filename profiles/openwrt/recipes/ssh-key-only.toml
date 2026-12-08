@@ -1,0 +1,21 @@
+id = "ssh-key-only"
+title = "Turn off SSH passwords"
+summary = "The router's SSH stops accepting passwords, so only keys can log in."
+platform = "openwrt"
+version = 1
+requires_hold = true
+requires_unset = ["dropbear.@dropbear[1]"]
+risk = "HIGH: if your key does not work you lock yourself out of SSH. Test a new key login before you confirm."
+
+[[steps]]
+kind = "uci"
+text = """
+set dropbear.@dropbear[0].PasswordAuth='0'
+set dropbear.@dropbear[0].RootPasswordAuth='0'
+"""
+
+[[checks]]
+probe = ["proc-args", "dropbear", "-s"]
+
+[[checks]]
+probe = ["proc-args", "dropbear", "-g"]

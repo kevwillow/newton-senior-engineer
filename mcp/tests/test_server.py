@@ -78,6 +78,7 @@ def test_plan_output_fixture_parses_host_reservation():
         "probes_sha": PROBES_SHA,
         "profile": "lab",
         "sections": ["dhcp skilltest host-reservation skilltest"],
+        "sections_was": [],
         "leash": ["wan-rule firewall.wan_rule.src"],
         "approval_required": False,
         "digest": ROUTER_DIGEST,

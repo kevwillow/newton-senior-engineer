@@ -400,12 +400,11 @@ def test_installed_guided_recommend_finds_intents_toml(installed_venv):
     assert "OW-ZONE-01" in ids2, ids2
 
 
-def test_installed_list_recipes_finds_the_seven_recipes(installed_venv):
+def test_installed_list_recipes_finds_every_shipped_recipe(installed_venv):
     """``newton_mcp.recipes.list_recipes`` (what the ``newton_list_recipes``
     tool calls) reads the recipe files from ``NEWTON_HOME/profiles/openwrt/
-    recipes``; proving the launcher ships the seven recipe files next to
-    the manifest in a real install, and that every one of them loads
-    there.
+    recipes``; proving the launcher ships the recipe files next to the
+    manifest in a real install, and that every one of them loads there.
     """
     base, venv, home = (
         installed_venv["base"], installed_venv["venv"], installed_venv["home"],
@@ -420,14 +419,27 @@ def test_installed_list_recipes_finds_the_seven_recipes(installed_venv):
     assert proc.returncode == 0, proc.stderr
     ids_line, broken_line = proc.stdout.strip().splitlines()
     assert ids_line.split(",") == [
+        "admin-lan-only",
         "block-device",
+        "block-device-schedule",
         "bufferbloat",
         "dhcp-reservation",
+        "dns-alias",
+        "dns-block-domain",
         "dns-host",
         "dns-upstream",
+        "force-dns",
         "guest-network",
+        "ipv6",
+        "lan-to-zone",
         "port-forward",
+        "ssh-hardening",
+        "ssh-key-only",
+        "static-route",
+        "wifi-settings",
         "wireguard",
+        "zone-allow",
+        "zone-no-internet",
     ], ids_line
     assert int(broken_line) == 0, (
         "an installed server found a recipe file that does not load: the "

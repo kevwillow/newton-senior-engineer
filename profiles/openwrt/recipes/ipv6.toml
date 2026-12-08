@@ -1,0 +1,49 @@
+id = "ipv6"
+title = "Turn IPv6 off or on"
+summary = "Turns IPv6 off on the LAN and on the WAN side, or back on."
+platform = "openwrt"
+version = 1
+risk = "LOW: devices stop or start getting IPv6 from the router; addresses age out slowly; a device that reaches the router only over IPv6 loses it. If wan6 stays up, the check fails and the router undoes it."
+
+[params.state]
+kind = "choice"
+values = ["off", "on"]
+help = "off stops the router handing out IPv6 on the LAN and stops its own WAN IPv6 client; on turns both back on."
+
+# Nothing is deleted and no section is added: both steps only set options
+# that are already there, so the router undoes either one by setting them
+# back.
+
+[[steps]]
+kind = "uci"
+when = "state=off"
+text = """
+set dhcp.lan.ra='disabled'
+set dhcp.lan.dhcpv6='disabled'
+set network.wan6.auto='0'
+"""
+
+[[steps]]
+kind = "uci"
+when = "state=on"
+text = """
+set dhcp.lan.ra='server'
+set dhcp.lan.dhcpv6='server'
+set network.wan6.auto='1'
+"""
+
+[[checks]]
+when = "state=off"
+probe = ["ra-absent", "lan"]
+
+[[checks]]
+when = "state=off"
+probe = ["uci-equals", "network.wan6.auto", "0"]
+
+[[checks]]
+when = "state=off"
+probe = ["iface-field", "wan6", "up", "false"]
+
+[[checks]]
+when = "state=on"
+probe = ["uci-equals", "network.wan6.auto", "1"]

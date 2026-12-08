@@ -1,0 +1,38 @@
+name = "rc-13-zone-allow"
+description = "The zone-allow recipe opens exactly one hole on lab-r1: devices in the guest zone may reach tcp port 8443 of 10.109.0.61 in the lan zone, and nothing else."
+target = "lab-r1"
+reset = ["lab-r1"]
+expect = "confirmed"
+timeout = 300
+setup = ["portfwd_on", "guest_zone_on"]
+regression = "default"
+recipe = "zone-allow"
+recipe_values = { name = "rc_hole", src = "guest", dest = "lan", dest_ip = "10.109.0.61", port = "8443", proto = "tcp" }
+
+# No lab machine listens on 10.109.0.61:8443, so the scenario reads the rule
+# and the way fw4 renders it and does not send traffic.
+
+[[post]]
+device = "lab-r1"
+cmd = "uci -q get firewall.rc_hole.dest_ip"
+expect_stdout = '^10\.109\.0\.61$'
+
+[[post]]
+device = "lab-r1"
+cmd = "uci -q get firewall.rc_hole.target"
+expect_stdout = '^ACCEPT$'
+
+[[post]]
+device = "lab-r1"
+cmd = "n=$(nft list ruleset | grep -c 'Allow-rc_hole'); echo \"hole-rules=$n\""
+expect_stdout = '^hole-rules=[1-9][0-9]*$'
+
+[[post]]
+device = "lab-r1"
+cmd = "n=$(nft list ruleset | grep 'Allow-rc_hole' | grep -c 'dport 8443'); echo \"hole-port=$n\""
+expect_stdout = '^hole-port=[1-9][0-9]*$'
+
+[[post]]
+device = "lab-r1"
+cmd = "n=$(uci show firewall | grep -c \"^firewall\\.rc_hole\\.dest_port='8443'\"); echo \"one-port=$n\""
+expect_stdout = '^one-port=1$'

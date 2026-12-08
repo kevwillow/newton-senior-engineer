@@ -4,13 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "newton-mcp"
-version = "1.6.4"
+version = "1.6.5"
 description = "Safe OpenWrt change-protocol MCP server"
 requires-python = ">=3.11"
 dependencies = ["mcp>=1.0,<2", "dnspython>=2.6,<3"]
 
 [project.optional-dependencies]
-test = ["pytest>=8.0", "pyserial"]
+test = ["pytest>=8.0", "pyserial", "pytest-xdist>=3.6"]
 
 [project.scripts]
 newton-mcp = "newton_mcp.server:main"

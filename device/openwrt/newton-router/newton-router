@@ -1493,7 +1493,7 @@ cmd_hello() {
 		'') agentv=0 ;;
 		*) agentv=1 ;;
 	esac
-	printf 'hello %s api=1 version=1.3.4 mode=%s prog=%s helper=%s guard=%s init=%s device=%s profile=%s approval-key=%s guard-state=%s busy=%s caller=%s role=%s door=%s tty=%s agent=%s from=%s\n' \
+	printf 'hello %s api=1 version=1.3.5 mode=%s prog=%s helper=%s guard=%s init=%s device=%s profile=%s approval-key=%s guard-state=%s busy=%s caller=%s role=%s door=%s tty=%s agent=%s from=%s\n' \
 		"$nonce" "$MODE_STR" "$prog" "$helper" "$guard" "$init" "$device" "$profile" "$key" "$gstate" "$busy" "$CALLER" "$ROLE" "$DOOR" "$ttyv" "$agentv" "$FROM_ADDR"
 	if [ "$DOOR" = ssh ]; then
 		hello_record "$nonce"
@@ -2134,8 +2134,23 @@ leash_classify() {
 			key = grp(P_CFG, P_SEC)
 			if (P_OPT == "") {
 				if (P_OP == "-") gdeleted[key] = 1
-				else if (P_OP == "@") grenamed[key] = 1
+				else if (P_OP == "@") {
+					grenamed[key] = 1
+					cfgren[P_CFG] = 1
+				}
 				else if (P_OP == "^") greordered[key] = 1
+				# a type line for a group the batch already deleted or
+				# renamed away (a new section under the old name: its
+				# staged lines are dropped with those of the rename), or whose
+				# section token is a @TYPE[N] selector: what the section
+				# is now cannot be judged from either view, so the section
+				# is not judged exactly (leash_rules)
+				else if (P_OP == "" && P_VAL != "" && ((key in gdeleted) || (key in grenamed) || selt != "")) gunid[key] = 1
+				# every section type line, per config (see leash_rules)
+				if (P_OP == "" && P_VAL != "") {
+					gtyped[key] = 1
+					cfgtyp[P_CFG] = 1
+				}
 			}
 			ncg = ncg + 1
 			c_g[ncg] = key
@@ -2339,14 +2354,9 @@ leash_classify() {
 			if (typ == "-") fire("section-unidentified", wh)
 			else if (typ == "zone" && named == 0) fire("section-unidentified", wh)
 		}
-		function leash_rules(key, cfg, sec, typ, nam, deleted, wh, owh, ixs, arr, n, k, o, opx, val, i) {
-			cfg = gcfg[key]
-			sec = gsec[key]
-			typ = gtyp[key]
-			nam = gnam[key]
-			deleted = (key in gdeleted)
-			wh = rf(cfg "." gdisp[key])
-			if (cfg == "dropbear" || cfg == "rpcd" || cfg == "uhttpd") fire("mgmt-config", wh)
+		# the type-dependent rules of the network and system configs, run
+		# once per type (design 5.2)
+		function leash_type_rules(key, cfg, sec, typ, nam, wh) {
 			if (cfg == "network") {
 				if (typ == "interface" && (st_name[key] == mgif || cm_name[key] == mgif)) fire("mgmt-interface", wh)
 				if (typ == "device" || typ == "bridge-vlan") fire("bridge-member", wh)
@@ -2357,9 +2367,44 @@ leash_classify() {
 				if (typ == "-") fire("section-unidentified", wh)
 				else if (nam == "-" && substr(sec, 1, 1) == "@") fire("section-unidentified", wh)
 			}
+			if (cfg == "system" && typ == "timeserver" && ((key, "enable_server") in sv) && sv[key, "enable_server"] == "1" && (!((key, "interface") in sv) || sv[key, "interface"] == "")) fire("ntp-server-open", wh)
+		}
+		# the type a change line of the batch declares for its section (a
+		# cfg.sec=TYPE line) is judged as well when neither view of the group
+		# shows that type: a section deleted and recreated, or retyped through
+		# a selector the staged view no longer resolves, has no staged type
+		# for the leash to read
+		function leash_declared_rules(key, cfg, sec, deleted, wh, ixs, n, k, i, t, nam) {
+			n = split(gchng[key], ixs, " ")
+			for (i = 1; i <= n; i++) {
+				k = ixs[i] + 0
+				if (c_opt[k] != "" || c_op[k] != "") continue
+				t = c_val[k]
+				if (t == "") continue
+				if ((key in st_type) && st_type[key] == t) continue
+				if ((key in cm_type) && cm_type[key] == t) continue
+				if ((key SUBSEP t) in djudged) continue
+				djudged[key SUBSEP t] = 1
+				# the staged name where it is known, else the committed one
+				nam = (key in st_type) ? st_name[key] : ((key in cm_type) ? cm_name[key] : "-")
+				leash_type_rules(key, cfg, sec, t, nam, wh)
+				leash_firewall_rules(key, cfg, sec, t, nam, deleted)
+			}
+		}
+		function leash_rules(key, cfg, sec, typ, nam, deleted, wh, owh, ixs, arr, n, k, o, opx, val, i) {
+			cfg = gcfg[key]
+			sec = gsec[key]
+			typ = gtyp[key]
+			nam = gnam[key]
+			deleted = (key in gdeleted)
+			wh = rf(cfg "." gdisp[key])
+			if (cfg == "dropbear" || cfg == "rpcd" || cfg == "uhttpd") fire("mgmt-config", wh)
+			# a section whose staged type differs from its committed type is
+			# judged by both: the committed type under the committed name
+			leash_type_rules(key, cfg, sec, typ, nam, wh)
+			if ((key in st_type) && (key in cm_type) && st_type[key] != cm_type[key]) leash_type_rules(key, cfg, sec, cm_type[key], cm_name[key], wh)
 			if (cfg == "ucitrack") fire("exec-config", wh)
 			if (!knownpkg(cfg)) fire("unknown-package", wh)
-			if (cfg == "system" && typ == "timeserver" && ((key, "enable_server") in sv) && sv[key, "enable_server"] == "1" && (!((key, "interface") in sv) || sv[key, "interface"] == "")) fire("ntp-server-open", wh)
 			n = split(gchng[key], ixs, " ")
 			for (i = 1; i <= n; i++) {
 				k = ixs[i] + 0
@@ -2402,6 +2447,19 @@ leash_classify() {
 				}
 			}
 			leash_firewall_rules(key, cfg, sec, typ, nam, deleted)
+			if ((key in st_type) && (key in cm_type) && st_type[key] != cm_type[key]) leash_firewall_rules(key, cfg, sec, cm_type[key], cm_name[key], deleted)
+			# the type the batch itself declares for the section, when no view
+			# of it shows that type
+			leash_declared_rules(key, cfg, sec, deleted, wh)
+			# a section the batch deletes and recreates, or whose type line
+			# names it by a @TYPE[N] selector: neither view can be trusted to
+			# say what the section is now, so it is not judged exactly
+			if (key in gunid) fire("section-unidentified", wh)
+			# a batch that renames a section and declares a section type in
+			# the same config, in any order: a rename moves staged lines
+			# between names, so the sections it renames or types are not
+			# judged exactly either
+			else if ((cfg in cfgren) && (cfg in cfgtyp) && ((key in grenamed) || (key in gtyped))) fire("section-unidentified", wh)
 		}
 		END {
 			for (i = 1; i <= ng; i++) {
@@ -2434,6 +2492,23 @@ leash_classify() {
 			else if ((key, "name") in cv) namopt = cv[key, "name"]
 			if (namopt == "") namopt = "-"
 			print "section " rf(cfg) " " rf(disp) " " rf(typ) " " rf(namopt)
+			# a retyped section: the type it had, in a line kind of its own
+			# (a 5th field on the section line would cost an older host
+			# every section fact); one line per section at most
+			was = 0
+			if ((key in st_type) && (key in cm_type) && st_type[key] != cm_type[key]) was = 1
+			else if (key in cm_type) {
+				# a type line of the batch declares a type the committed one
+				# is not (a section deleted and recreated, or retyped through
+				# a selector the staged view no longer resolves): that type
+				# is the one the section has now
+				wn = split(gchng[key], wix, " ")
+				for (wi = 1; wi <= wn && was == 0; wi++) {
+					wk = wix[wi] + 0
+					if (c_opt[wk] == "" && c_op[wk] == "" && c_val[wk] != "" && c_val[wk] != cm_type[key]) was = 1
+				}
+			}
+			if (was) print "section-was " rf(cfg) " " rf(disp) " " rf(cm_type[key])
 		}
 		# the networks of the wan-list zones (committed firewall): the
 		# gain test of zone-exposure

@@ -85,6 +85,17 @@ KNOWN_SECRET_OPTIONS = _CATALOG_EXACT
 _KNOWN_SECRET_OPTIONS_LOWER = frozenset(n.lower() for n in KNOWN_SECRET_OPTIONS)
 _KNOWN_ALLOW_OPTIONS_LOWER = frozenset(n.lower() for n in _CATALOG_ALLOW)
 _HEADER_ONLY_SECRET_NAMES = frozenset({"sid"})
+_ALLOW_SWITCH_NAMES = frozenset(
+    {
+        "passwordauth",
+        "rootpasswordauth",
+        "authoritative",
+        "rsn_preauth",
+        "no_ubusauth",
+        "auth_cache",
+    }
+)
+_ALLOW_SWITCH_VALUES = frozenset({"0", "1", "on", "off", "true", "false", "yes", "no"})
 
 SECRET_NAME_SUFFIX_RE = re.compile(
     "_(?:" + "|".join(sorted(re.escape(w) for w in _CATALOG_SUFFIX)) + ")$",
@@ -126,6 +137,33 @@ def _looks_like_secret_option(name: str) -> bool:
     )
 
 
+def _is_allow_switch_name(name: str) -> bool:
+    """Recognize allow-listed names whose value is an on/off switch."""
+    return _normalized_secret_name(name) in _ALLOW_SWITCH_NAMES
+
+
+def _allow_switch_value_shown(raw: str) -> bool:
+    """True when a switch value is a boolean and may stay visible."""
+    return raw.strip().lower() in _ALLOW_SWITCH_VALUES
+
+
+def _allow_switch_value_shown_at(text: str, raw: str, value_end: int, line_end: int) -> bool:
+    """True when a switch value may stay visible where it was found.
+
+    The whole value must be a boolean word, it must not span lines, and only
+    spaces or tabs may follow the value (and its closing quote) before the
+    line end.  Anything else must fall through to masking, so that text
+    trailing a boolean-looking value is never shown with it.
+    """
+    if value_end > line_end:
+        return False
+    if "\n" in raw or "\r" in raw:
+        return False
+    if not _allow_switch_value_shown(raw):
+        return False
+    return not text[value_end:line_end].strip(" \t")
+
+
 def _uci_unescape(value: str) -> str:
     return value.replace(r"'\''", "'")
 
@@ -133,6 +171,9 @@ def _uci_unescape(value: str) -> str:
 # ---- placeholder shape and key --------------------------------------------
 
 PLACEHOLDER_RE = re.compile(r"<redacted:([0-9a-f]{8})>")
+# a command that makes a key on the router, not a key: the mid-line scan shows it
+# as the value of private_key only, and only between double quotes
+KEYGEN_COMMAND = "$(wg genkey)"
 _KEY_FILENAME = "redact.key"
 _cached_key: bytes | None = None
 
@@ -238,10 +279,12 @@ SECTION_HEADER_RE = re.compile(
     r"(?:\s+(?P<q2>['\"]?)(?P<name>[^'\"\s]+)(?P=q2))?\s*$"
 )
 OPTION_LINE_RE = re.compile(
-    r"^(?P<indent>\s*)(?P<directive>option)\s+(?P<option>[A-Za-z0-9_]+)\s+(?P<value>.*)$"
+    r"^(?P<indent>\s*)(?P<directive>option)\s+"
+    r"(?P<oq>['\"]?)(?P<option>[A-Za-z0-9_-]+)(?P=oq)\s+(?P<value>.*)$"
 )
 LIST_LINE_RE = re.compile(
-    r"^(?P<indent>\s*)(?P<directive>list)\s+(?P<option>[A-Za-z0-9_]+)\s+(?P<value>.*)$"
+    r"^(?P<indent>\s*)(?P<directive>list)\s+"
+    r"(?P<oq>['\"]?)(?P<option>[A-Za-z0-9_-]+)(?P=oq)\s+(?P<value>.*)$"
 )
 KV_LINE_RE = re.compile(
     r"^(?P<indent>[ \t]*)(?P<name>[A-Za-z](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?)"
@@ -345,7 +388,9 @@ def _redact_dotted(text: str, key: bytes, placeholder_fmt: str) -> str:
             continue
         m = UCI_DOTTED_PREFIX_RE.match(line)
         parts = _dotted_path_parts(m.group("path")) if m else None
-        if not m or not parts or not _looks_like_secret_option(parts[2]):
+        if not m or not parts or not (
+            _looks_like_secret_option(parts[2]) or _is_allow_switch_name(parts[2])
+        ):
             out.append(line + ending)
             pos = end + len(ending)
             continue
@@ -360,6 +405,10 @@ def _redact_dotted(text: str, key: bytes, placeholder_fmt: str) -> str:
                 raw = text[value_start + 1:]
                 if PLACEHOLDER_RE.fullmatch(raw):
                     out.append(text[pos:])
+                elif _is_allow_switch_name(option) and _allow_switch_value_shown_at(
+                    text, raw, len(text), len(text)
+                ):
+                    out.append(text[pos:])
                 else:
                     fp = fingerprint(path, _uci_unescape(raw), key)
                     out.append(prefix + quote + _placeholder(placeholder_fmt, fp))
@@ -368,6 +417,10 @@ def _redact_dotted(text: str, key: bytes, placeholder_fmt: str) -> str:
             close_line_end, close_ending = _line_end(text, close)
             if PLACEHOLDER_RE.fullmatch(raw) and close + 1 == close_line_end:
                 out.append(text[pos:close_line_end] + close_ending)
+            elif _is_allow_switch_name(option) and _allow_switch_value_shown_at(
+                text, raw, close + 1, close_line_end
+            ):
+                out.append(text[pos:close_line_end] + close_ending)
             else:
                 fp = fingerprint(path, _uci_unescape(raw), key)
                 out.append(prefix + quote + _placeholder(placeholder_fmt, fp) + quote + close_ending)
@@ -375,6 +428,8 @@ def _redact_dotted(text: str, key: bytes, placeholder_fmt: str) -> str:
         else:
             raw = line[m.end():]
             if PLACEHOLDER_RE.fullmatch(raw):
+                out.append(line + ending)
+            elif _is_allow_switch_name(option) and _allow_switch_value_shown_at(text, raw, end, end):
                 out.append(line + ending)
             else:
                 fp = fingerprint(path, _uci_unescape(raw), key)
@@ -399,7 +454,10 @@ def _redact_file_form(text: str, key: bytes, placeholder_fmt: str) -> str:
             pos = end + len(ending)
             continue
         match = OPTION_LINE_RE.match(line) or LIST_LINE_RE.match(line)
-        if not match or not _looks_like_secret_option(match.group("option")):
+        if not match or not (
+            _looks_like_secret_option(match.group("option"))
+            or _is_allow_switch_name(match.group("option"))
+        ):
             out.append(line + ending)
             pos = end + len(ending)
             continue
@@ -407,6 +465,7 @@ def _redact_file_form(text: str, key: bytes, placeholder_fmt: str) -> str:
         value_start = pos + match.start("value")
         finish = end
         finish_ending = ending
+        value_end = end
         raw = text[value_start:end]
         if value_start < len(text) and text[value_start] in "'\"":
             quote = text[value_start]
@@ -415,8 +474,10 @@ def _redact_file_form(text: str, key: bytes, placeholder_fmt: str) -> str:
                 raw = text[value_start + 1:]
                 finish = len(text)
                 finish_ending = ""
+                value_end = finish
             else:
                 raw = text[value_start + 1:close]
+                value_end = close + 1
                 finish, finish_ending = _line_end(text, close)
         else:
             quote = ""
@@ -424,11 +485,14 @@ def _redact_file_form(text: str, key: bytes, placeholder_fmt: str) -> str:
             not quote or (finish == end and text[value_start + len(raw) + 1:value_start + len(raw) + 2] == quote)
         ):
             out.append(text[pos:finish] + finish_ending)
+        elif _is_allow_switch_name(option) and _allow_switch_value_shown_at(text, raw, value_end, finish):
+            out.append(text[pos:finish] + finish_ending)
         else:
             path = f"@{current_type or 'unknown'}.{current_name or 'unknown'}.{option}"
             fp = fingerprint(path, _uci_unescape(raw), key)
             out.append(
-                f"{match.group('indent')}{match.group('directive')} {option} "
+                f"{match.group('indent')}{match.group('directive')} "
+                f"{match.group('oq')}{option}{match.group('oq')} "
                 f"'{_placeholder(placeholder_fmt, fp)}'{finish_ending}"
             )
         pos = finish + len(finish_ending)
@@ -441,11 +505,16 @@ def _redact_kv_lines(text: str, key: bytes, placeholder_fmt: str) -> str:
         ending = "\r\n" if physical.endswith("\r\n") else ("\n" if physical.endswith("\n") else "")
         line = physical[:-len(ending)] if ending else physical
         m = KV_LINE_RE.match(line)
-        if not m or not _looks_like_secret_option(m.group("name")):
+        if not m or not (
+            _looks_like_secret_option(m.group("name")) or _is_allow_switch_name(m.group("name"))
+        ):
             out.append(physical)
             continue
         raw = m.group("value")
         if PLACEHOLDER_RE.fullmatch(raw):
+            out.append(physical)
+            continue
+        if _is_allow_switch_name(m.group("name")) and _allow_switch_value_shown(raw):
             out.append(physical)
             continue
         fp = fingerprint(f"kv:{m.group('name')}", _uci_unescape(raw), key)
@@ -543,7 +612,7 @@ def _scan_assignments(
             break
         parts = _dotted_path_parts(m.group("path")) if dotted else None
         name = parts[2] if parts else (m.group("name") if not dotted else "")
-        if not _looks_like_secret_option(name):
+        if not (_looks_like_secret_option(name) or _is_allow_switch_name(name)):
             # Emit only through the prefix; its value remains ordinary input and
             # can contain another assignment found by the next search.
             out.append(text[cursor:m.end()])
@@ -560,6 +629,12 @@ def _scan_assignments(
         )
         out.append(text[cursor:m.end()])
         if PLACEHOLDER_RE.fullmatch(raw):
+            out.append(text[m.end():end])
+        elif _is_allow_switch_name(name) and _allow_switch_value_shown(raw):
+            out.append(text[m.end():end])
+        elif name == "private_key" and opening == closing == '"' and raw == KEYGEN_COMMAND:
+            # the wireguard recipe's owner command makes the key on the router;
+            # masking it would hand the owner a command that stores the mask
             out.append(text[m.end():end])
         else:
             if dotted:
@@ -669,7 +744,11 @@ def _redact_json(text: str, key: bytes, placeholder_fmt: str) -> str:
             out.append(text[cursor:])
             break
         name = m.group("name")
-        if not (_looks_like_secret_option(name) or _is_header_only_secret_name(name)):
+        if not (
+            _looks_like_secret_option(name)
+            or _is_header_only_secret_name(name)
+            or _is_allow_switch_name(name)
+        ):
             search_at = m.end()
             continue
         pos = m.end()
@@ -693,6 +772,9 @@ def _redact_json(text: str, key: bytes, placeholder_fmt: str) -> str:
                 raw = scalar.group(0)
         if end is None:
             search_at = m.end()
+            continue
+        if _is_allow_switch_name(name) and _allow_switch_value_shown(raw):
+            search_at = end
             continue
         fp = fingerprint(f"json:{name}", raw, key)
         out.append(text[cursor:m.start()] + f'"{name}": "{_placeholder(placeholder_fmt, fp)}"')

@@ -13,9 +13,9 @@ prints the same text on your terminal before it asks you to agree:
 What Newton puts on your router
 
 Newton's executable code is a small set of POSIX shell scripts; it also writes the configuration and service entries listed below.
-No package is installed and nothing is compiled: about 231 KB of shell in 6 files.
+No package is installed and nothing is compiled: about 235 KB of shell in 6 files.
 
-  /usr/libexec/newton/newton-router     161 KB  the program Newton talks to
+  /usr/libexec/newton/newton-router     164 KB  the program Newton talks to
   /usr/libexec/newton/newton-safe-apply   25 KB  the change helper
   /usr/libexec/newton-guard              32 KB  the rollback guard
   /etc/init.d/newton-guard               525 B  starts the guard at boot
@@ -95,7 +95,7 @@ restart demotes that WAN again in its first round.
 
 Everything Newton does, in one list.
 
-- ✓ = in the current release, 1.6.4.
+- ✓ = in the current release, 1.6.5.
 
 A ✓ line says so when the feature works in one mode only, was run only in the virtual lab, or is covered by tests
 with no recorded run on a real router.
@@ -173,7 +173,7 @@ with no recorded run on a real router.
 
 **Everyday changes, each a tested scenario**
 - ✓ Fixed addresses (DHCP reservations), port forwards (add, change, remove), local DNS records, DNS upstreams, firewall allow and block rules, VLANs and zones, Wi-Fi settings, diagnostics. Each one passed as a scenario on the real router. Each change is the agent's own `uci batch`; there is no separate tool per kind of change. The guest and IoT zone scenarios ran on a wired VLAN; a guest Wi-Fi tied to its own zone has not been run as one scenario.
-- ✓ Eight reviewed recipes for the common jobs: a guest network, a DHCP reservation, a port forward, a local DNS name, DNS upstream servers, a WireGuard tunnel, bufferbloat control and a block on one device (by its MAC) from the internet. `newton_list_recipes` lists them and `newton_plan_recipe` plans one by name; every value is checked by the kind of its parameter before anything is sent to the router, and the plan goes through the same approval and undo as any other change. The first seven passed as scenarios in the virtual lab, not on a real router; block-device (1.6.4) was measured on an OpenWrt 25.12 lab router and has no lab scenario yet.
+- ✓ 21 reviewed OpenWrt recipes for the common jobs: a guest network, a DHCP reservation, a port forward, a local DNS name and a second name for it, DNS upstream servers, forced DNS, a blocked domain, a WireGuard tunnel, bufferbloat control, a block on one device (by its MAC) from the internet, always or on a schedule, SSH hardening, SSH by key only, the admin page on the LAN only, Wi-Fi settings, a static route, IPv6 off or on, a zone without internet, the LAN into a zone, and one opening from one zone to another. `newton_list_recipes` lists them and `newton_plan_recipe` plans one by name; every value is checked by the kind of its parameter before anything is sent to the router, and the plan goes through the same approval and undo as any other change. 19 of them passed a lab scenario that applies and confirms them on lab-r1, the virtual lab router (OpenWrt 25.12.5); `ssh-key-only` and `wifi-settings` have no lab scenario yet. The six DNS and zone recipes of 1.6.5 were also measured on a GL.iNet GL-MT3000 running OpenWrt 25.12.
 - ✓ Wi-Fi proven on a real radio (the Asus RT-AX57M): WPA3 with management-frame protection, WPA2/WPA3 mixed, hidden networks, client isolation. WPS is off on that router only because its Wi-Fi build has no WPS; a WPS on/off control is not built.
 - ✓ Dual-WAN failover and failback, run by a health check on the router (failover measured at 13 s, failback at 3 s in one lab run; the log of that run is not kept in this repository), including a second WAN on a VLAN. Run in the virtual lab and on the Asus, the only real hardware it has run on. It uses netifd route metrics and Newton's health script, not mwan3.
 
@@ -188,7 +188,7 @@ with no recorded run on a real router.
 
 **Lab and test evidence**
 - ✓ A virtual lab: a virtual OpenWrt router, a virtual ISP with two upstreams and test clients, reset to a snapshot for every scenario.
-- ✓ 108 scenario files in [`lab/scenarios`](../lab/scenarios) for the virtual router (no full run of them is recorded in this repository), and a separate real-router suite in [`lab/scenarios-pulsar`](../lab/scenarios-pulsar) (Wi-Fi included, through a USB adapter on the test client); its README lists which scenarios are ported. Its full run passed 97 of 97 scenarios on the Asus RT-AX57M (2026-10-23).
+- ✓ 121 scenario files in [`lab/scenarios`](../lab/scenarios) for the virtual router (no full run of them is recorded in this repository), and a separate real-router suite in [`lab/scenarios-pulsar`](../lab/scenarios-pulsar) (Wi-Fi included, through a USB adapter on the test client); its README lists which scenarios are ported. Its full run passed 97 of 97 scenarios on the Asus RT-AX57M (2026-10-23).
 - ✓ A lab isolation check (`scripts/newton-lab-isolation`): it watches a home-network interface for DHCP server replies and IPv6 router adverts and fails on any from a source not on its allow list. Its allow list is by MAC address, so a lab device that spoofs an allowed address passes.
 - ✓ A support table generated from test results, with each device's undo method and what is untested.
 - ✓ Tested with Claude Code. Setup notes for Codex, OpenCode and other MCP clients that run on the Newton host are in [docs/SETUP-CLIENTS.md](SETUP-CLIENTS.md) (not run; Claude Desktop is not supported: it has no Linux build).
@@ -309,7 +309,7 @@ references/               on-demand OpenWrt, nftables and networking-concepts do
 
 ## Release history
 
-**Released: 1.6.4.** OpenWrt in the installed and no-install modes (plus experimental VyOS, MikroTik and Junos), the
+**Released: 1.6.5.** OpenWrt in the installed and no-install modes (plus experimental VyOS, MikroTik and Junos), the
 one-line setup, in-client approvals, undo after confirm, client-side checks and receipts. 1.1 added the no-install
 mode: Newton puts nothing on the router but one limited web-interface user, applies DHCP reservations and DNS entries
 under OpenWrt's own undo timer, and hands every other change to you as a script you approve and run. 1.4.0 adds the

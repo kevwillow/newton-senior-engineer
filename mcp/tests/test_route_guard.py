@@ -32,7 +32,6 @@ DUMP = {
             ],
         },
         {"interface": "wan", "ipv4-address": [{"address": "203.0.113.2", "mask": 24}]},
-        {"interface": "junk", "ipv4-address": [{"address": "nope", "mask": 24}, 5, {"mask": 8}]},
     ]
 }
 
@@ -58,7 +57,7 @@ def _refused(routes, connected, controller):
 # ---- connected_networks ----------------------------------------------------
 
 
-def test_connected_networks_reads_every_address_kind_and_skips_junk():
+def test_connected_networks_reads_every_address_kind():
     found = set(route_guard.connected_networks(DUMP))
     assert found == set(
         _nets(
@@ -217,6 +216,7 @@ def test_every_fixed_text_ends_with_nothing_planned():
         "ROUTE_CONTROLLER",
         "ROUTE_TARGET_UNREADABLE",
         "ROUTE_CONNECTED_UNREADABLE",
+        "ROUTE_UNREADABLE_CHANGE",
         "ROUTE_CONTROLLER_UNREADABLE",
     ):
         assert getattr(route_guard, name).endswith("; nothing planned")

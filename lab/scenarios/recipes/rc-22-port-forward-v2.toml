@@ -1,0 +1,35 @@
+name = "rc-22-port-forward-v2"
+description = "The port-forward recipe, version 2, opens wan tcp 8062 on lab-r1 to 10.109.0.50 port 22 for the one outside address 198.51.100.7 only. The recipe's own probes read the destination, the outside port and the source back, and the posts read the source and its nft form, and show that a connection from lab-isp, which is not that address, gets no SSH banner through the forward."
+target = "lab-r1"
+reset = ["lab-r1"]
+expect = "confirmed"
+timeout = 300
+approval = true
+setup = ["portfwd_on"]
+regression = "default"
+recipe = "port-forward"
+recipe_values = { name = "rc_fwd2", proto = "tcp", outside_port = "8062", inside_ip = "10.109.0.50", inside_port = "22", from = "198.51.100.7/32" }
+
+# What this scenario cannot prove: it does NOT show the allowed address reaching the service, because no lab machine has the address
+# 198.51.100.7. It shows the allowlist is configured (uci), rendered (nft carries the address), and that a source not on the
+# list (lab-isp) gets no banner through the forward.
+
+[[post]]
+device = "lab-r1"
+cmd = "echo \"src_ip=$(uci -q get firewall.rc_fwd2.src_ip)\""
+expect_stdout = '^src_ip=198\.51\.100\.7/32$'
+
+[[post]]
+device = "lab-r1"
+cmd = "n=$(nft list ruleset | grep -c '198\\.51\\.100\\.7'); echo \"src-rules=$n\""
+expect_stdout = '^src-rules=[1-9][0-9]*$'
+
+[[post]]
+device = "lab-isp"
+cmd = "rm -f /tmp/b8062; (nc {r1_wan_ip} 8062 </dev/null > /tmp/b8062 2>/dev/null &) ; sleep 3; echo \"banner=$(head -c 7 /tmp/b8062)\"; rm -f /tmp/b8062"
+expect_stdout = '^banner=$'
+
+[[post]]
+device = "lab-client"
+cmd = "ping -c 2 -W 2 10.109.0.11 >/dev/null && echo router-reachable"
+expect_stdout = '^router-reachable$'

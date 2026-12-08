@@ -8,9 +8,12 @@ harness (router_setup_harness).  Stdlib only, no network.
 import contextlib
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
+import weakref
 from pathlib import Path
 
 import pytest
@@ -114,6 +117,13 @@ class SetupEnv:
         self.tmpdir = tmp / "tmpdir"
         self.tmpdir.mkdir()
         os.chmod(self.tmpdir, 0o700)
+        # The tool's TMPDIR is a short link to self.tmpdir: the files stay in the
+        # tmp tree leaks() scans, while the tool's agent socket path stays far below
+        # the 108-byte limit of a unix socket, under xdist's popen-gwN/ level too.
+        link_dir = Path(tempfile.mkdtemp(prefix="nrs-", dir="/tmp"))
+        self.tmpdir_link = link_dir / "t"
+        os.symlink(self.tmpdir, self.tmpdir_link)
+        weakref.finalize(self, shutil.rmtree, link_dir, True)
         # host-side state dir for the setup tool and approve.py; the
         # tool's approval_fingerprint_write and approve.py's state_dir()
         # both resolve through NEWTON_STATE_DIR, so a single tmp directory
@@ -169,7 +179,7 @@ class SetupEnv:
             "NEWTON_TRUSTED_KNOWN_HOSTS": str(self.trusted),
             "NEWTON_STATE_DIR": str(self.state_dir),
             "HOME": str(self.home),
-            "TMPDIR": str(self.tmpdir),
+            "TMPDIR": str(self.tmpdir_link),
             "PATH": "%s:%s" % (self.fakes, env.get("PATH", "")),
         })
         if extra:

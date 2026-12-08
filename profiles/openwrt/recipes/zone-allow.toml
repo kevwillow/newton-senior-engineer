@@ -1,0 +1,54 @@
+id = "zone-allow"
+title = "Let one device reach one port in another network"
+summary = "Lets devices in one network reach one address and one port in another network, and nothing else."
+platform = "openwrt"
+version = 1
+risk = "LOW: devices in one zone reach exactly one address and port in another zone; every other block stays; wan is not offered (that is a port forward); choosing the same zone twice makes a pointless rule."
+
+[params.name]
+kind = "name"
+help = "The UCI section name of the rule, like hub_to_ha."
+
+[params.src]
+kind = "choice"
+values = ["guest", "iot", "lan"]
+help = "The zone the devices that may reach the service sit in."
+
+[params.dest]
+kind = "choice"
+values = ["lan", "guest", "iot"]
+help = "The zone the service sits in."
+
+[params.dest_ip]
+kind = "ipv4"
+help = "The address of the service in the other zone."
+
+[params.port]
+kind = "int"
+min = 1
+max = 65535
+help = "The port of the service in the other zone."
+
+[params.proto]
+kind = "choice"
+values = ["tcp", "udp", "tcp udp"]
+help = "The protocol the service speaks."
+
+[[steps]]
+kind = "uci"
+text = """
+set firewall.{name}=rule
+set firewall.{name}.name='Allow-{name}'
+set firewall.{name}.src='{src}'
+set firewall.{name}.dest='{dest}'
+set firewall.{name}.dest_ip='{dest_ip}'
+set firewall.{name}.dest_port='{port}'
+set firewall.{name}.proto='{proto}'
+set firewall.{name}.target='ACCEPT'
+"""
+
+[[checks]]
+probe = ["uci-equals", "firewall.{name}.dest_ip", "{dest_ip}"]
+
+[[checks]]
+probe = ["uci-equals", "firewall.{name}.dest_port", "{port}"]

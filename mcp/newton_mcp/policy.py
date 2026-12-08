@@ -212,6 +212,7 @@ class SectionGroup:
     deleted: bool = False
     new_name: str | None = None      # the target of a section rename
     fact: tuple[str | None, str | None] | None = None   # the router's (type, name) for this section
+    committed_type: str | None = None   # the type the router reported the section had (`section-was`)
 
     def resolved_type(self) -> str | None:
         """The section type: the new-section line, else the router fact, else the @type token."""
@@ -248,7 +249,11 @@ class SectionGroup:
         return tokens
 
 
-def _groups(changes: list[Change], section_facts: Mapping[tuple[str, str], tuple[str | None, str | None]] | None) -> dict[tuple[str, str], SectionGroup]:
+def _groups(
+    changes: list[Change],
+    section_facts: Mapping[tuple[str, str], tuple[str | None, str | None]] | None,
+    committed_types: Mapping[tuple[str, str], str] | None = None,
+) -> dict[tuple[str, str], SectionGroup]:
     # a section rename groups under the old name; later lines that name the
     # new name join that group (design 5.2)
     oldof: dict[tuple[str, str], str] = {}
@@ -307,6 +312,15 @@ def _groups(changes: list[Change], section_facts: Mapping[tuple[str, str], tuple
                 fact = section_facts.get((group.config, group.new_name))
             if fact is not None:
                 group.fact = fact
+    if committed_types is not None:
+        for group in groups.values():
+            # the same lookup the facts use: the group key, else the name the
+            # section is renamed to
+            committed = committed_types.get((group.config, group.section))
+            if committed is None and group.renamed and group.new_name is not None:
+                committed = committed_types.get((group.config, group.new_name))
+            if committed is not None:
+                group.committed_type = committed
     return groups
 
 
@@ -557,14 +571,15 @@ def _group_reasons(
         reasons.append(f"unknown-package: change to a config no known package owns: {snippet}")
 
     section_type = group.resolved_type()
-    # A section is judged by the diff's type and by the router fact's type when they differ.  The router
-    # (newton-router 1.3.4) reports the STAGED type, so a retype of an existing section is not seen here
-    # yet: the old type is hidden until the section facts carry the committed type too.
+    # A section is judged by every type it is known to have: the diff's (staged) type, the router fact's type
+    # when it differs, and the committed type the router reported for a retyped section (`section-was`).
     # `resolved_type` stays the staged type for every other caller.
     judged_types = [section_type]
     fact_type = group.fact[0] if group.fact is not None else None
     if fact_type is not None and fact_type != section_type:
         judged_types.append(fact_type)
+    if group.committed_type is not None and group.committed_type not in judged_types:
+        judged_types.append(group.committed_type)
 
     if group.config == "network":
         named_mgmt = group.section == mgmt_interface
@@ -795,6 +810,7 @@ def classify(
     diff: str,
     section_facts: Mapping[tuple[str, str], tuple[str | None, str | None]] | None = None,
     deleted_values: Mapping[tuple[str, str, str], str | tuple[str, ...]] | None = None,
+    committed_types: Mapping[tuple[str, str], str] | None = None,
 ) -> dict[str, Any]:
     """Return {'requires_approval': bool, 'risk': 'critical'|'low', 'reasons': [str]}.
 
@@ -803,7 +819,10 @@ def classify(
     ``("wan",)``; a bare SimpleNamespace with profile/mgmt_interface/
     mgmt_zone still works).  ``section_facts`` maps ``(config, section)`` to
     the router's ``(type, name)`` pair for that section (``-``/None = none),
-    from the seal's ``section`` lines.  Raises ``ValueError`` for a batch
+    from the seal's ``section`` lines.  ``committed_types`` maps
+    ``(config, section)`` to the type the section had before the change,
+    from the seal's ``section-was`` lines; a section is judged by that type
+    as well as by the types it shows now.  Raises ``ValueError`` for a batch
     that is not staging verbs only, or for invalid device settings
     (inventory errors, not silent defaults).
     """
@@ -813,6 +832,8 @@ def classify(
         raise ValueError("section_facts must be a mapping from (config, section) to (type, name) or None")
     if deleted_values is not None and not isinstance(deleted_values, Mapping):
         raise ValueError("deleted_values must be a mapping from (config, section, option) to committed values or None")
+    if committed_types is not None and not isinstance(committed_types, Mapping):
+        raise ValueError("committed_types must be a mapping from (config, section) to the committed type or None")
     reasons: list[str] = []
     critical = False
     writes = any(line.strip() and not line.strip().startswith("#") for line in uci_batch.splitlines())
@@ -824,7 +845,7 @@ def classify(
             reasons.append(f"unparsed-change: unparsed staged change requires approval: {change.line[:120]}")
             critical = True
     parsed_changes = [change for change in changes if change.parsed]
-    groups = _groups(parsed_changes, section_facts)
+    groups = _groups(parsed_changes, section_facts, committed_types)
     for group in groups.values():
         for reason in _group_reasons(
             group, mgmt_interface, mgmt_zone, wan_zones, deleted_values

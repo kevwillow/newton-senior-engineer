@@ -940,6 +940,103 @@ def test_the_recipe_carries_the_sha256_of_its_file(
     assert recipe["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+# ---- the requires_unset key -------------------------------------------------
+
+
+#: A recipe whose param is named only by a ``requires_unset`` path.
+REQUIRES_UNSET_RECIPE = '''id = "unset-test"
+title = "Unset test"
+summary = "A recipe that names a path the router must not hold."
+platform = "openwrt"
+version = 1
+risk = "LOW: adds one line."
+requires_unset = ["dropbear.{name}"]
+
+[params.name]
+kind = "name"
+help = "the section that must not be on the router"
+
+[[steps]]
+kind = "uci"
+text = """
+set dhcp.skill.value='1'
+"""
+'''
+
+
+def _header_recipe(header: str) -> str:
+    """The kind recipe with one extra header key."""
+    return kind_recipe("ipv4").replace(
+        'risk = "LOW: adds one line."\n',
+        f'risk = "LOW: adds one line."\n{header}\n',
+    )
+
+
+def test_a_requires_unset_that_is_not_a_list_refuses_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``requires_unset`` names the UCI paths that must NOT be on the router:
+    a key that is not a list of paths refuses the file."""
+    recipes = recipe_dir(tmp_path, monkeypatch)
+    write_recipe(
+        recipes,
+        "kind-test",
+        _header_recipe('requires_unset = "dropbear.@dropbear[1]"'),
+    )
+
+    with pytest.raises(RecipeError) as exc:
+        recipes_mod.load_recipe("kind-test")
+    assert "requires_unset" in str(exc.value)
+
+
+def test_a_requires_unset_that_holds_something_but_a_path_refuses_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``requires_unset`` list that holds anything but a UCI path refuses the
+    file: every path is checked before anything is planned."""
+    recipes = recipe_dir(tmp_path, monkeypatch)
+    write_recipe(
+        recipes,
+        "kind-test",
+        _header_recipe('requires_unset = ["dropbear.@dropbear[1]", 7]'),
+    )
+
+    with pytest.raises(RecipeError) as exc:
+        recipes_mod.load_recipe("kind-test")
+    assert "requires_unset" in str(exc.value)
+
+
+def test_a_recipe_without_requires_unset_loads_with_no_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A recipe that does not name ``requires_unset`` loads with an empty list,
+    and resolves to an empty list: nothing has to be absent."""
+    recipes = recipe_dir(tmp_path, monkeypatch)
+    write_recipe(recipes, "kind-test", kind_recipe("ipv4"))
+
+    recipe = recipes_mod.load_recipe("kind-test")
+    resolved = recipes_mod.resolve(recipe, {"value": "192.168.50.10"})
+
+    assert recipe["requires_unset"] == [], recipe
+    assert resolved["requires_unset"] == [], resolved
+
+
+def test_a_requires_unset_path_loads_and_resolves_with_its_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``requires_unset`` path loads as the file wrote it and resolves with
+    the value of its param; a placeholder there counts as a use of that param,
+    so the file is not refused for a param nothing uses."""
+    recipes = recipe_dir(tmp_path, monkeypatch)
+    write_recipe(recipes, "unset-test", REQUIRES_UNSET_RECIPE)
+
+    recipe = recipes_mod.load_recipe("unset-test")
+    resolved = recipes_mod.resolve(recipe, {"name": "laptop"})
+
+    assert recipe["requires_unset"] == ["dropbear.{name}"], recipe
+    assert resolved["requires_unset"] == ["dropbear.laptop"], resolved
+
+
 # ---- when, and the one-pass substitution -----------------------------------
 
 
@@ -1635,7 +1732,7 @@ SHIPPED_RECIPE_SHA256 = {
     "dns-host": "ab1f796cc2c4768f590aba58272920a94a179c415c72da54f0ae83a5f8444b77",
     "dns-upstream": "7ae75b7adc5295a7f053c5261b400c3e0c1975a75eeeee2b8d90df84e2d279bf",
     "guest-network": "248375c057348ae0542ce5850350570cf43d81c0ecf52c98b035afd4d785c3e0",
-    "port-forward": "bdf956b522e19a5f2d1a909bfea06b4874d9ceddc845f73d9bbc1597c13fb496",
+    "port-forward": "2cf0e19c7558f751d547a622ad3b3fa7e8039e4b6c74200c9d2f110c713f78f8",
     "wireguard": "e9f86f82e5730c934f2506650449b35bdac6e657e6f59a66e27dc55c4f6a7623",
 }
 

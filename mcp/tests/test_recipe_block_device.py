@@ -90,8 +90,8 @@ BLOCK_PROBES = [
         "fw4",
         "forward_lan",
         "present",
-        "Block-kids_tablet",
         "jump reject_to_wan",
+        "Block-kids_tablet",
     ],
 ]
 
@@ -116,8 +116,8 @@ GUEST_PROBES = [
         "fw4",
         "forward_guest",
         "present",
-        "Block-kids_tablet",
         "jump reject_to_wan",
+        "Block-kids_tablet",
     ],
 ]
 
@@ -162,7 +162,7 @@ def test_a_device_in_another_zone_is_blocked_from_that_zone() -> None:
     assert "set firewall.kids_tablet.src='guest'" in resolved["uci_batch"]
     assert "set firewall.kids_tablet.src='lan'" not in resolved["uci_batch"]
     assert ["nft-rule", "inet", "fw4", "forward_guest", "present",
-            "Block-kids_tablet", "jump reject_to_wan"] in resolved["probes"]
+            "jump reject_to_wan", "Block-kids_tablet"] in resolved["probes"]
 
 
 # ---- the plan path's touched check ------------------------------------------

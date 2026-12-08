@@ -1,0 +1,38 @@
+id = "admin-lan-only"
+title = "Router web page on the LAN only"
+summary = "The router's web page answers on its own LAN address only, and plain HTTP moves to HTTPS."
+platform = "openwrt"
+version = 1
+risk = "MEDIUM: the web page answers only on that LAN address and plain HTTP moves to HTTPS; a wrong address loses the page and the router undoes it; IPv6 access to the page ends."
+noinstall = "refuse"
+noinstall_reason = "the web service is Newton's own channel in no-install mode, so moving it could cut Newton off."
+
+[params.lan_ip]
+kind = "ipv4"
+help = "The router's own LAN address, like 192.168.1.1."
+
+# The two listener options are LISTs: the set makes sure the entry is there,
+# the delete drops the stock listeners, and the add_list leaves the one
+# address the page answers on (a delete of a missing entry fails the whole
+# uci batch, measured on lab-r1).
+
+[[steps]]
+kind = "uci"
+text = """
+set uhttpd.main.listen_http='{lan_ip}:80'
+delete uhttpd.main.listen_http
+add_list uhttpd.main.listen_http='{lan_ip}:80'
+set uhttpd.main.listen_https='{lan_ip}:443'
+delete uhttpd.main.listen_https
+add_list uhttpd.main.listen_https='{lan_ip}:443'
+set uhttpd.main.redirect_https='1'
+"""
+
+[[checks]]
+probe = ["listen", "tcp", "{lan_ip}", "443", "uhttpd", "present"]
+
+[[checks]]
+probe = ["listen", "tcp", "wildcard", "443", "uhttpd", "absent"]
+
+[[checks]]
+probe = ["uci-equals", "uhttpd.main.redirect_https", "1"]

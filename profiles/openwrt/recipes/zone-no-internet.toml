@@ -1,0 +1,22 @@
+id = "zone-no-internet"
+title = "Take a guest or IoT network off the internet"
+summary = "A guest or IoT network made by guest-network loses the internet but keeps DHCP and the router's DNS."
+platform = "openwrt"
+version = 1
+risk = "LOW: admin network untouched; the zone keeps DHCP and the router's DNS but loses the internet; data can still leak through that DNS; a LuCI-made zone is refused (no name); guest-network restores it."
+requires_set = ["firewall.{zone}_fwd.dest"]
+suggest_rule = "newton-rules add <device> {zone}-offline {zone} blocked internet --label 'the {zone} network cannot reach the internet'"
+
+[params.zone]
+kind = "choice"
+values = ["guest", "iot"]
+help = "The network made by guest-network."
+
+[[steps]]
+kind = "uci"
+text = """
+delete firewall.{zone}_fwd
+"""
+
+[[checks]]
+probe = ["uci-unset", "firewall.{zone}_fwd"]

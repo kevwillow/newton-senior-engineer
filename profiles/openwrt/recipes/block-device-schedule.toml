@@ -1,0 +1,61 @@
+id = "block-device-schedule"
+title = "Block a device from the internet at set times"
+summary = "One device, named by its MAC address, can no longer reach the internet between two times on the days you choose."
+platform = "openwrt"
+version = 1
+risk = "LOW: as block-device, only in the window; the router's clock decides the hours (often UTC); a window across midnight is untested."
+
+[params.name]
+kind = "name"
+help = "The UCI section name of the rule, like kids_tablet."
+
+[params.mac]
+kind = "mac"
+help = "The MAC address of the device, as the router's DHCP leases show it now."
+
+[params.zone]
+kind = "name"
+default = "lan"
+help = "The zone the device is in, like lan."
+
+[params.start]
+kind = "time"
+help = "The time the block starts, as hh:mm:ss, like 21:00:00."
+
+[params.stop]
+kind = "time"
+help = "The time the block stops, as hh:mm:ss, like 23:59:59."
+
+[params.days]
+kind = "weekdays"
+help = "The days the block runs, like mon tue wed thu fri."
+
+[[steps]]
+kind = "uci"
+text = """
+set firewall.{name}=rule
+set firewall.{name}.name='Block-{name}'
+set firewall.{name}.src='{zone}'
+set firewall.{name}.src_mac='{mac}'
+set firewall.{name}.dest='wan'
+set firewall.{name}.proto='all'
+set firewall.{name}.target='REJECT'
+set firewall.{name}.start_time='{start}'
+set firewall.{name}.stop_time='{stop}'
+set firewall.{name}.weekdays='{days}'
+"""
+
+[[checks]]
+probe = ["uci-equals", "firewall.{name}.target", "REJECT"]
+
+[[checks]]
+probe = ["uci-equals", "firewall.{name}.src_mac", "{mac}"]
+
+[[checks]]
+probe = ["nft-rule", "inet", "fw4", "forward_{zone}", "present", "jump reject_to_wan", "Block-{name}"]
+
+[[checks]]
+probe = ["uci-equals", "firewall.{name}.start_time", "{start}"]
+
+[[checks]]
+probe = ["uci-equals", "firewall.{name}.weekdays", "{days}"]

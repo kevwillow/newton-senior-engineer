@@ -1,0 +1,31 @@
+id = "lan-to-zone"
+title = "Let the LAN reach a guest or IoT network"
+summary = "Devices on the LAN can open connections into a guest or IoT network, which still cannot reach the LAN."
+platform = "openwrt"
+version = 1
+risk = "LOW: LAN devices can open connections into the zone, which still cannot reach the LAN; the router asks for approval: it touches its admin zone; if the inside zone is not lan, read the zones first."
+
+[params.zone]
+kind = "choice"
+values = ["guest", "iot"]
+help = "The zone the LAN may open connections into: the guest network or the IoT network."
+
+[[steps]]
+kind = "uci"
+text = """
+set firewall.lan_{zone}=forwarding
+set firewall.lan_{zone}.src='lan'
+set firewall.lan_{zone}.dest='{zone}'
+"""
+
+[[checks]]
+probe = ["uci-equals", "firewall.lan_{zone}.dest", "{zone}"]
+
+# The second check reads what fw4 renders (measured on a real OpenWrt 25.12
+# router): the forwarding shows up in the chain of the SOURCE zone as a jump
+# to the accept chain of the destination zone, with the comment that names
+# the pair.  The chain of the destination zone is left alone, so the zone
+# still cannot reach the LAN.
+
+[[checks]]
+probe = ["nft-rule", "inet", "fw4", "forward_lan", "present", "jump accept_to_{zone}", "Accept lan to {zone} forwarding"]

@@ -1,0 +1,41 @@
+name = "rc-17-block-device-schedule"
+description = "The block-device-schedule recipe makes a firewall rule on lab-r1 that rejects traffic from one MAC address (02:00:00:00:00:63, a MAC no lab machine has) to the internet from 00:00:00 to 23:59:59 on every day. The recipe's own probes read the rule and its nft form back, and the posts read the time options and the rendered time match, and show the router keeps the wan and answers a client."
+target = "lab-r1"
+reset = ["lab-r1"]
+expect = "confirmed"
+timeout = 300
+setup = ["portfwd_on"]
+regression = "default"
+recipe = "block-device-schedule"
+recipe_values = { name = "rc_sched", mac = "02:00:00:00:00:63", zone = "lan", start = "00:00:00", stop = "23:59:59", days = "mon tue wed thu fri sat sun" }
+
+# What this scenario cannot prove: the lab has no client whose MAC the scenario can set, so it does NOT show that the blocked MAC
+# loses the internet by sending traffic. The window covers the whole day on every day, so it cannot show a rule that waits
+# outside its window, and it cannot show a window that crosses midnight (the recipe leaves that untested). It shows the rule
+# is configured (uci), rendered with its MAC and a time match (the recipe's own nft probe plus posts 3 and 4), that the router
+# keeps its wan, and that another client keeps the router.
+
+[[post]]
+device = "lab-r1"
+cmd = "echo \"opts=$(uci -q get firewall.rc_sched.src_mac)|$(uci -q get firewall.rc_sched.start_time)|$(uci -q get firewall.rc_sched.stop_time)|$(uci -q get firewall.rc_sched.weekdays)\""
+expect_stdout = '^opts=02:00:00:00:00:63\|00:00:00\|23:59:59\|mon tue wed thu fri sat sun$'
+
+[[post]]
+device = "lab-r1"
+cmd = "n=$(nft list chain inet fw4 forward_lan | grep -ci '02:00:00:00:00:63'); echo \"mac-rules=$n\""
+expect_stdout = '^mac-rules=[1-9][0-9]*$'
+
+[[post]]
+device = "lab-r1"
+cmd = "n=$(nft list chain inet fw4 forward_lan | grep -ciE 'hour|day|time'); echo \"time-matches=$n\""
+expect_stdout = '^time-matches=[1-9][0-9]*$'
+
+[[post]]
+device = "lab-r1"
+cmd = "[ \"$(ifstatus wan | jsonfilter -e '@.up')\" = \"true\" ] && echo wan-up"
+expect_stdout = '^wan-up$'
+
+[[post]]
+device = "lab-client"
+cmd = "ping -c 2 -W 2 10.109.0.11 >/dev/null && echo router-reachable"
+expect_stdout = '^router-reachable$'
