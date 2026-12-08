@@ -1,0 +1,29 @@
+name = "rc-10-force-dns"
+description = "The force-dns recipe redirects every DNS question from lab-r1's client-side zone to the router and also refuses DNS over TLS to the internet; the recipe's own probes read both rules back from the router, and the posts read how fw4 rendered them."
+target = "lab-r1"
+reset = ["lab-r1"]
+expect = "confirmed"
+timeout = 300
+setup = ["portfwd_on"]
+regression = "default"
+recipe = "force-dns"
+recipe_values = { zone = "lab", dot = "block" }
+
+# No client can show a redirected question: the lab has no name that only the
+# router knows without a second recipe applied first. The scenario shows that
+# the rules are configured and rendered.
+
+[[post]]
+device = "lab-r1"
+cmd = "n=$(nft list ruleset | grep -c 'Redirect-DNS-lab'); echo \"redirect-rules=$n\""
+expect_stdout = '^redirect-rules=[1-9][0-9]*$'
+
+[[post]]
+device = "lab-r1"
+cmd = "n=$(nft list ruleset | grep -c 'Block-DoT-lab'); echo \"dot-rules=$n\""
+expect_stdout = '^dot-rules=[1-9][0-9]*$'
+
+[[post]]
+device = "lab-r1"
+cmd = "uci -q get firewall.lab_nodot.dest_port"
+expect_stdout = '^853$'

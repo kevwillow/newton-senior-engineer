@@ -2,8 +2,8 @@ id = "port-forward"
 title = "Port forward"
 summary = "A service inside your network answers on a port of the outside interface."
 platform = "openwrt"
-version = 1
-risk = "HIGH: a service inside your network becomes reachable from the internet on the outside port."
+version = 2
+risk = "HIGH: a service inside becomes reachable from the internet on the outside port; with `from` only that address can reach it from outside, but devices on your LAN still can."
 
 [params.name]
 kind = "name"
@@ -30,6 +30,11 @@ min = 1
 max = 65535
 help = "The port the service inside your network listens on."
 
+[params.from]
+kind = "net4"
+default = ""
+help = "only this outside address or network may connect, like 198.51.100.7/32; leave empty for anyone."
+
 [[steps]]
 kind = "uci"
 text = """
@@ -44,8 +49,17 @@ set firewall.{name}.proto='{proto}'
 set firewall.{name}.target='DNAT'
 """
 
+[[steps]]
+kind = "uci"
+when = "from"
+text = "set firewall.{name}.src_ip='{from}'"
+
 [[checks]]
 probe = ["uci-equals", "firewall.{name}.dest_ip", "{inside_ip}"]
 
 [[checks]]
 probe = ["uci-equals", "firewall.{name}.src_dport", "{outside_port}"]
+
+[[checks]]
+when = "from"
+probe = ["uci-equals", "firewall.{name}.src_ip", "{from}"]

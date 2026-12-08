@@ -104,6 +104,7 @@ def protocol(tmp_path):
                 "apply_stdout": None,
                 "seal_profile": "prod",
                 "seal_sections": [],
+                "seal_section_was": [],
                 "seal_leashes": [],
                 "seal_approval": None,
                 "apply_rc": 0,
@@ -280,6 +281,7 @@ def protocol(tmp_path):
                 n = data.count(b"\\n") + (1 if data and not data.endswith(b"\\n") else 0)
                 profile = state.get("seal_profile", "prod")
                 sections = state.get("seal_sections", [])
+                section_was = state.get("seal_section_was", [])
                 leashes = state.get("seal_leashes", [])
                 approval = state.get("seal_approval")
                 if approval is None:
@@ -294,6 +296,8 @@ def protocol(tmp_path):
                 print("profile", profile)
                 for section in sections:
                     print("section", section)
+                for was in section_was:
+                    print("section-was", was)
                 for leash in leashes:
                     print("leash", leash)
                 print("approval", approval)
@@ -3422,12 +3426,13 @@ def assert_hello_only(protocol, result, message):
 
 
 def test_plan_prints_seal_lines_in_order_with_oneline_masking(protocol, tmp_path):
-    """Several SECTION and LEASH lines, in order, each through oneline (7.1 row 142-145)."""
+    """Several SECTION, SECTION-WAS and LEASH lines, in order, each through oneline (7.1 row 142-145)."""
     changes = write_changes(tmp_path)
     set_router_state(
         protocol,
         seal_profile="lab",
         seal_sections=["dhcp lab \x01bad", "firewall wan zone wan"],
+        seal_section_was=["network lan interface"],
         seal_leashes=["wan-zone wan", "mgmt-zone mgmt"],
         seal_approval="not-required",
     )
@@ -3441,14 +3446,19 @@ def test_plan_prints_seal_lines_in_order_with_oneline_masking(protocol, tmp_path
         for prefix in ("BASEHASH ", "PROBES ", "PROFILE ", "APPROVAL ", "PLANDIGEST ")
     }
     sections = [i for i, line in enumerate(lines) if line.startswith("SECTION ")]
+    section_was = [i for i, line in enumerate(lines) if line.startswith("SECTION-WAS ")]
     leashes = [i for i, line in enumerate(lines) if line.startswith("LEASH ")]
     assert len(sections) == 2 and len(leashes) == 2
+    assert len(section_was) == 1
     assert at["BASEHASH "] < at["PROBES "] < at["PROFILE "]
-    assert at["PROFILE "] < sections[0] < sections[1] < leashes[0] < leashes[1]
+    assert at["PROFILE "] < sections[0] < sections[1] < section_was[0] < leashes[0] < leashes[1]
     assert leashes[1] < at["APPROVAL "] < at["PLANDIGEST "]
     # a router-supplied control character is turned into a space (oneline)
     assert "SECTION dhcp lab  bad" in result.stdout
     assert "SECTION firewall wan zone wan" in result.stdout
+    # the committed type of a retyped section: its own line kind, inside the
+    # sealed part, and never read as a SECTION line (`^SECTION (.+)$`)
+    assert "SECTION-WAS network lan interface" in result.stdout
     assert "LEASH wan-zone wan" in result.stdout
     assert "LEASH mgmt-zone mgmt" in result.stdout
     assert "APPROVAL not-required" in result.stdout
@@ -5465,7 +5475,7 @@ def test_a_real_running_field_still_gives_exactly_one_running_line(protocol):
 
 
 def test_inherited_password_file_cannot_put_a_key_device_on_the_password_lane(protocol, tmp_path, monkeypatch):
-    sys.path.insert(0, str(SCRIPT.parents[1] / "mcp"))
+    monkeypatch.syspath_prepend(str(SCRIPT.parents[1] / "mcp"))
     from newton_mcp import server as mcp_server
 
     key = tmp_path / "id_made_up"

@@ -1,0 +1,45 @@
+id = "ssh-hardening"
+title = "Harden SSH logins"
+summary = "SSH answers on one inside interface only, with a limit on login tries and an idle timeout, and it works on port 22 only."
+platform = "openwrt"
+version = 1
+risk = "HIGH: a wrong interface cuts SSH, Newton included; the router then undoes the change; SSH stays on port 22 and password login does not change."
+
+[params.net]
+kind = "name"
+default = "lan"
+help = "The logical interface SSH listens on, like lan."
+
+[params.tries]
+kind = "int"
+min = 1
+max = 10
+default = "3"
+help = "The number of login tries SSH allows before it drops the connection."
+
+[params.idle]
+kind = "int"
+min = 60
+max = 86400
+default = "600"
+help = "The seconds an SSH session may sit idle before the router closes it."
+
+[[steps]]
+kind = "uci"
+text = """
+set dropbear.@dropbear[0].Interface='{net}'
+set dropbear.@dropbear[0].MaxAuthTries='{tries}'
+set dropbear.@dropbear[0].IdleTimeout='{idle}'
+"""
+
+[[checks]]
+probe = ["listen", "tcp", "wildcard", "22", "dropbear", "absent"]
+
+[[checks]]
+probe = ["listen", "tcp", "any", "22", "dropbear", "present"]
+
+[[checks]]
+probe = ["proc-args", "dropbear", "-T {tries}"]
+
+[[checks]]
+probe = ["proc-args", "dropbear", "-I {idle}"]

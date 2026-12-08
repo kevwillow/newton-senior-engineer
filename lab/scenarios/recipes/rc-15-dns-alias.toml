@@ -1,0 +1,33 @@
+name = "rc-15-dns-alias"
+description = "The dns-alias recipe gives lab-r1's dnsmasq a second name, files-alias.lan, that answers with the address of lab-r1.lan, the router's own name, which the router already knows."
+target = "lab-r1"
+reset = ["lab-r1"]
+expect = "confirmed"
+timeout = 300
+setup = ["portfwd_on"]
+regression = "default"
+recipe = "dns-alias"
+recipe_values = { name = "rc_alias", alias = "files-alias.lan", target = "lab-r1.lan" }
+
+# The target must be a name the router already answers for, and the lab has
+# no step that creates one, so the scenario uses the router's own hostname
+# (lab-r1, domain lan). The last post checks the alias answers with the
+# router's own address, not only that some alias line comes back. dnsmasq
+# answers lab-r1.lan with 192.168.150.1 (eth3), not the br-lan address the
+# client asks (measured 2026-12-08), so either of lab-r1's addresses passes.
+
+[[post]]
+device = "lab-r1"
+cmd = "uci -q get dhcp.rc_alias.cname"
+expect_stdout = '^files-alias\.lan$'
+
+[[post]]
+device = "lab-r1"
+cmd = "n=$(grep -rh 'cname=files-alias.lan' /tmp/dnsmasq.d /tmp/etc 2>/dev/null | grep -c .); echo \"cname-lines=$n\""
+expect_stdout = '^cname-lines=[1-9][0-9]*$'
+
+[[post]]
+device = "lab-client"
+cmd = "out=$(host -W 4 files-alias.lan 10.109.0.11 2>&1); echo \"$out\" | grep -qi 'is an alias for' && echo \"$out\" | grep -Eq 'lab-r1\\.lan has address (10\\.109\\.0\\.11|192\\.168\\.150\\.1)$' && echo alias-answers || echo alias-silent"
+timeout = 30
+expect_stdout = '^alias-answers$'

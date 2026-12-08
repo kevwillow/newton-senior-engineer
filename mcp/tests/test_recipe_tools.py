@@ -519,27 +519,28 @@ def test_an_unset_requires_set_path_refuses_with_the_owner_command(
 
 
 def test_a_no_install_device_gets_preconditions_unchecked(recipe_file, monkeypatch) -> None:
-    """A router Newton cannot install on gets the plan without the
-    precondition reads, and the result says what was not checked."""
+    """A router Newton cannot install on gets the plan once the UCI path
+    the recipe needs is read; the packages cannot be read there, and the
+    result says what was not checked."""
     from newton_mcp import noinstall_flow
 
     calls = []
-
-    def fail_if_read(self, device_name, command):
-        raise AssertionError("a no-install device is not read for the preconditions")
+    reads = []
 
     def fake_noinstall_plan(svc, device_name, uci_batch, window_s=180, **kwargs):
         calls.append((device_name, uci_batch, kwargs))
         return {"session_id": SID, "plan_hash": "0" * 64, "mode": "auto"}
 
-    monkeypatch.setattr(server.NewtonService, "read", fail_if_read)
+    monkeypatch.setattr(server.NewtonService, "read", _fake_read(calls=reads))
     monkeypatch.setattr(noinstall_flow, "plan", fake_noinstall_plan)
 
     result = server.newton_plan_recipe(
         "lab-r1", RECIPE_ID, values=VALUES, **explained(BATCH)
     )
 
-    assert result["preconditions_unchecked"] == ["dnsmasq", "dhcp.laptop.mac"]
+    # the path is read, the package is not: apk is refused in this mode
+    assert reads == ["uci get dhcp.laptop.mac"], reads
+    assert result["preconditions_unchecked"] == ["dnsmasq"]
     assert calls[0][0] == "lab-r1"
     assert calls[0][1] == BATCH
     # the no-install flow takes no probes and no _recipe
@@ -586,11 +587,13 @@ def test_a_recipe_without_the_key_plans_as_today_on_a_no_install_device(
     from newton_mcp import noinstall_flow
 
     calls = []
+    reads = []
 
     def fake_noinstall_plan(svc, device_name, uci_batch, window_s=180, **kwargs):
         calls.append((device_name, uci_batch))
         return {"session_id": SID, "plan_hash": "0" * 64, "mode": "auto"}
 
+    monkeypatch.setattr(server.NewtonService, "read", _fake_read(calls=reads))
     monkeypatch.setattr(noinstall_flow, "plan", fake_noinstall_plan)
 
     result = server.newton_plan_recipe(
@@ -598,7 +601,9 @@ def test_a_recipe_without_the_key_plans_as_today_on_a_no_install_device(
     )
 
     assert calls == [("lab-r1", BATCH)], calls
-    assert result["preconditions_unchecked"] == ["dnsmasq", "dhcp.laptop.mac"], result
+    # the path is read, the package is not: apk is refused in this mode
+    assert reads == ["uci get dhcp.laptop.mac"], reads
+    assert result["preconditions_unchecked"] == ["dnsmasq"], result
 
 
 # ---- the rule the recipe suggests and the mode it needs --------------------

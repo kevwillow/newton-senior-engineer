@@ -1,0 +1,36 @@
+name = "rc-20-static-route"
+description = "The static-route recipe adds a route on lab-r1 to the documentation network 192.0.2.0/24 through 10.109.0.50 (lab-client) with metric 50. The recipe's own probes read the gateway, the target and the metric back, and the posts read the route from the kernel table and show the router keeps its wan and answers a client."
+target = "lab-r1"
+reset = ["lab-r1"]
+expect = "confirmed"
+timeout = 300
+setup = ["portfwd_on"]
+regression = "default"
+# interface=lan is the management interface: the router asks for approval (mgmt-route).
+approval = true
+recipe = "static-route"
+recipe_values = { name = "rc_route", interface = "lan", target = "192.0.2.0/24", gateway = "10.109.0.50", metric = "50" }
+
+# What this scenario cannot prove: nothing sits behind lab-client at 192.0.2.0/24, so it does NOT show traffic crossing the route. It
+# shows the route is configured (uci), that the kernel holds it with the gateway and the metric, that the kernel picks it for an address inside the
+# network, and that the router keeps its wan and answers a client.
+
+[[post]]
+device = "lab-r1"
+cmd = "echo \"route=$(ip -4 route show 192.0.2.0/24)\""
+expect_stdout = '^route=192\.0\.2\.0/24 via 10\.109\.0\.50 dev \S+.*metric 50'
+
+[[post]]
+device = "lab-r1"
+cmd = "echo \"get=$(ip -4 route get 192.0.2.9 | head -n 1)\""
+expect_stdout = '^get=192\.0\.2\.9 via 10\.109\.0\.50 dev '
+
+[[post]]
+device = "lab-r1"
+cmd = "[ \"$(ifstatus wan | jsonfilter -e '@.up')\" = \"true\" ] && echo wan-up"
+expect_stdout = '^wan-up$'
+
+[[post]]
+device = "lab-client"
+cmd = "ping -c 2 -W 2 10.109.0.11 >/dev/null && echo router-reachable"
+expect_stdout = '^router-reachable$'

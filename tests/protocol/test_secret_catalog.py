@@ -188,13 +188,18 @@ def test_the_key_option_names_are_masked_by_both_maskers(name, tmp_path):
 
 @pytest.mark.parametrize("name", sorted({"hostname", "proto", "ipaddr"} | ALLOW_NAMES))
 def test_non_secret_names_pass_through_both_maskers(name, tmp_path):
+    """A name that is not a secret shows its value in both maskers.  The
+    on/off switch names among the allow entries show only an on/off value
+    (any other value under them is masked, pinned in test_redact_allow_value),
+    so they are checked here with one."""
+    value = "1" if name in redact._ALLOW_SWITCH_NAMES else SECRET_VALUE
     for form in (
-        f"uci set a.b.{name}={SECRET_VALUE}",
-        f"\toption {name} '{SECRET_VALUE}'",
-        f"{name}={SECRET_VALUE}",
+        f"uci set a.b.{name}={value}",
+        f"\toption {name} '{value}'",
+        f"{name}={value}",
     ):
         assert redact.redact_text(form) == form
-    line = f"pkg.sec.{name}='{SECRET_VALUE}'"
+    line = f"pkg.sec.{name}='{value}'"
     (out,) = bash_mask([line], tmp_path)
     assert out == line
 
@@ -289,7 +294,7 @@ def test_catalog_file_parses_and_keeps_every_old_name():
     assert REQUIRED_EXACT <= exact
     assert OLD_SUFFIX <= suffix
     assert OLD_CONTAINS <= contains
-    assert ALLOW_NAMES <= allow
+    assert ALLOW_NAMES == allow, "the allow set changed: review each new name, then update ALLOW_NAMES here"
     # every line parses as a rule (loader raises on comments-only is fine;
     # this file has real rules of all three kinds)
     assert exact and suffix and contains
@@ -299,8 +304,16 @@ def test_allow_rules_never_duplicate_exact_secret_rules():
     rules = catalog_rules()
     allow = {word for kind, word in rules if kind == "allow"}
     exact = {word for kind, word in rules if kind == "exact"}
-    assert ALLOW_NAMES <= allow
+    assert ALLOW_NAMES == allow, "the allow set changed: review each new name, then update ALLOW_NAMES here"
     assert allow.isdisjoint(exact)
+
+
+def test_catalog_allow_set_is_exactly_the_reviewed_names():
+    _, _, _, allow = redact._load_secret_catalog(CATALOG)
+    assert allow == ALLOW_NAMES
+    assert len(ALLOW_NAMES) == 11
+    allow_words = [word for kind, word in catalog_rules() if kind == "allow"]
+    assert len(allow_words) == len(set(allow_words))
 
 
 def test_catalog_loader_accepts_allow_and_allows_an_empty_list(tmp_path):

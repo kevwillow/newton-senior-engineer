@@ -1,0 +1,36 @@
+name = "rc-19-ssh-hardening"
+description = "The ssh-hardening recipe makes lab-r1's SSH listen on the lan interface only, with 4 login tries (not the default 3, so the check shows the change) and a 600 second idle timeout. The recipe's own probes read the listener and the dropbear arguments back, and the posts read the three options and open the SSH port from lab-client."
+target = "lab-r1"
+reset = ["lab-r1"]
+expect = "confirmed"
+timeout = 300
+approval = true
+setup = ["portfwd_on"]
+regression = "default"
+recipe = "ssh-hardening"
+recipe_values = { net = "lan", tries = "4", idle = "600" }
+
+# What this scenario cannot prove: the lab has no second inside network that the firewall lets through to SSH, and the wan zone
+# already rejects input, so it does NOT show SSH refused on another interface. The recipe's own probes show dropbear no
+# longer listens on the wildcard address, and the default regression (key, password and router-program SSH) shows the
+# runner's path still works. It does not exercise the try limit or the idle timeout by logging in.
+
+[[post]]
+device = "lab-r1"
+cmd = "echo \"opts=$(uci -q get dropbear.@dropbear[0].Interface)|$(uci -q get dropbear.@dropbear[0].MaxAuthTries)|$(uci -q get dropbear.@dropbear[0].IdleTimeout)\""
+expect_stdout = '^opts=lan\|4\|600$'
+
+[[post]]
+device = "lab-r1"
+cmd = "n=$(ps w | grep '[d]ropbear' | grep -c -e '-T 4' ); echo \"dropbear-T4=$n\""
+expect_stdout = '^dropbear-T4=[1-9][0-9]*$'
+
+[[post]]
+device = "lab-client"
+cmd = "timeout 5 bash -c 'exec 3<>/dev/tcp/10.109.0.11/22 && head -c 4 <&3' | head -c 4; echo"
+expect_stdout = '^SSH-$'
+
+[[post]]
+device = "lab-client"
+cmd = "ping -c 2 -W 2 10.109.0.11 >/dev/null && echo router-reachable"
+expect_stdout = '^router-reachable$'

@@ -1,0 +1,40 @@
+name = "rc-14-dns-block-domain"
+description = "The dns-block-domain recipe makes lab-r1's dnsmasq refuse one domain and its sub-names; the recipe's own probe reads the address line from the dnsmasq conf, and the posts ask the router's dnsmasq for the blocked name and another name."
+target = "lab-r1"
+reset = ["lab-r1"]
+expect = "confirmed"
+timeout = 300
+setup = ["portfwd_on"]
+regression = "default"
+approval = true
+recipe = "dns-block-domain"
+recipe_values = { domain = "example.org" }
+
+# The blocked name resolves publicly (example.org, IANA-run), so the two block posts
+# would fail on a recipe that does nothing.
+# That dnsmasq answers an empty address for `address=/domain/` on this release
+# is measured at the live run; if it answers 0.0.0.0, the "has address [1-9]"
+# test still treats it as blocked.
+
+[[post]]
+device = "lab-r1"
+cmd = "uci -q get dhcp.@dnsmasq[0].address"
+expect_stdout = '^/example\.org/$'
+
+[[post]]
+device = "lab-client"
+cmd = "out=$(host -W 4 example.org 10.109.0.11 2>&1); echo \"$out\" | grep -qi 'has address [1-9]' && echo blocked-name-resolves || echo blocked-name-empty"
+timeout = 30
+expect_stdout = '^blocked-name-empty$'
+
+[[post]]
+device = "lab-client"
+cmd = "out=$(host -W 4 www.example.org 10.109.0.11 2>&1); echo \"$out\" | grep -qi 'has address [1-9]' && echo blocked-sub-resolves || echo blocked-sub-empty"
+timeout = 30
+expect_stdout = '^blocked-sub-empty$'
+
+[[post]]
+device = "lab-client"
+cmd = "host -W 4 openwrt.org 10.109.0.11 2>&1 | grep -qi 'has address' && echo other-name-resolves || echo other-name-fails"
+timeout = 30
+expect_stdout = '^other-name-resolves$'

@@ -37,4 +37,4 @@ probe = ["uci-equals", "firewall.{name}.target", "REJECT"]
 probe = ["uci-equals", "firewall.{name}.src_mac", "{mac}"]
 
 [[checks]]
-probe = ["nft-rule", "inet", "fw4", "forward_{zone}", "present", "Block-{name}", "jump reject_to_wan"]
+probe = ["nft-rule", "inet", "fw4", "forward_{zone}", "present", "jump reject_to_wan", "Block-{name}"]

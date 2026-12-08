@@ -104,9 +104,9 @@ def test_matching_placeholder_is_resolved_before_staging_and_classification(
         staged["batch"] = Path(args[2]).read_text()
         return subprocess.CompletedProcess(args, 0, _plan_output(), "")
 
-    def capture_classify(device, uci_batch, diff, section_facts=None):
+    def capture_classify(device, uci_batch, diff, section_facts=None, **kwargs):
         classified["batch"] = uci_batch
-        return real_classify(device, uci_batch, diff, section_facts=section_facts)
+        return real_classify(device, uci_batch, diff, section_facts=section_facts, **kwargs)
 
     monkeypatch.setattr(server.NewtonService, "run_script", fake_script)
     monkeypatch.setattr(server, "classify", capture_classify)

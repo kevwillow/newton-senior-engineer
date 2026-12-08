@@ -143,6 +143,13 @@ _FIELD_ANCHOR_RE = re.compile(
     r'|^\s*"?(?:kind|getter|tier|caveat|certified|source|text|status|truncated|data|device_role_enforced|approval)"?\s*[:=]',
     re.IGNORECASE | re.MULTILINE,
 )
+# A line that is ONLY the key `"data"`, a colon and an opening `{`/`[` carries
+# no value, so it cannot imitate a Newton field on its own; ordinary router
+# JSON (`ubus call network.interface dump`) is full of them and flagging them
+# breaks the parse.  A `data` line with a value or anything after the opener
+# still matches the anchor, and the lines a forger would add after such an
+# opener are each flagged on their own line.
+_JSON_DATA_OPENER_RE = re.compile(r'^\s*"data"\s*:\s*[\[{]\s*$', re.IGNORECASE)
 
 
 def _byte_cap(raw: str | bytes, max_bytes: int | None) -> tuple[str, bool]:
@@ -234,7 +241,7 @@ def _flag_lines(text: str) -> str:
             flagged = True
         elif _NEWTON_RE.search(line):
             flagged = True
-        elif _FIELD_ANCHOR_RE.search(line):
+        elif _FIELD_ANCHOR_RE.search(line) and not _JSON_DATA_OPENER_RE.match(line):
             flagged = True
         if flagged:
             out.append(FLAG_PREFIX + line)

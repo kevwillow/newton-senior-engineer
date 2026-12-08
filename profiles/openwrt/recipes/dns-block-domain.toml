@@ -1,0 +1,19 @@
+id = "dns-block-domain"
+title = "Block a domain"
+summary = "One domain and its sub-names stop resolving for every device that uses the router's DNS."
+platform = "openwrt"
+version = 1
+risk = "LOW: all devices on the router's DNS stop resolving the domain and its sub-names; DoH and hard-coded DNS bypass it; use force-dns too; approval needed: the value has a slash; a duplicate is harmless."
+
+[params.domain]
+kind = "hostname"
+help = "The domain to block, like ads.example.com."
+
+[[steps]]
+kind = "uci"
+text = """
+add_list dhcp.@dnsmasq[0].address='/{domain}/'
+"""
+
+[[checks]]
+probe = ["conf-has", "dnsmasq", "line", "present", "address=/{domain}/"]

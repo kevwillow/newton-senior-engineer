@@ -48,6 +48,9 @@ for a in "$@"; do
 done
 # backups hold /etc/shadow and dropbear keys, so new files are 600 and new dirs 700
 umask 077
+# the plan diff alone lifts oneline's 120-byte cut, per call; a value from the
+# caller's environment must not lift it for router text anywhere else
+unset ONELINE_MAX
 TMPD=$(mktemp -d)
 # BK_PARTIAL names a backup file still being written: a run that stops
 # before the archive checks out removes it, so no truncated file is left
@@ -172,11 +175,17 @@ check_digest() {
 	[[ $d =~ ^[0-9a-f]{64}$ ]] || return 1
 	printf '%s' "$d"
 }
+# the longest diff line the plan prints whole; a longer one is refused
+DIFF_LINE_MAX=4096
+# the most '=' one diff line may hold: past it mask_secrets stops scanning the
+# line and prints it cut short, so the plan refuses such a line instead of
+# showing (and checking) only its head
+MASK_MAX_ASSIGNMENTS=64
 oneline() {
 	if (( $# > 0 )); then printf '%s' "$1"; else cat; fi |
 		LC_ALL=C tr '\000-\037\177' ' ' |
 		LC_ALL=C sed 's/\xe2\x80\xa8/ /g; s/\xe2\x80\xa9/ /g; s/\xc2\x85/ /g' |
-		mask | cut -c1-120
+		mask | cut -c1-"${ONELINE_MAX:-120}"
 }
 # setup_launcher: the command an owner types for newton-router-setup. An
 # installed Newton (its launchers set NEWTON_HOME) refuses the bare name,
@@ -302,7 +311,10 @@ mask_secrets() {
 		ch=${line:i:1}
 		if [[ $ch == = ]]; then
 			n_eq=$(( n_eq + 1 ))
-			if (( n_eq > 64 )); then
+			# ${MASK_MAX_ASSIGNMENTS:-64}: the ceiling is the one constant the
+			# plan's refusal reads too, so the two cannot drift; the default
+			# only covers mask_secrets run on its own, without the constants
+			if (( n_eq > ${MASK_MAX_ASSIGNMENTS:-64} )); then
 				oneline "${line:0:i}<masked: too many assignments>"
 				return
 			fi
@@ -758,7 +770,7 @@ plan)
 	[[ ${seal_lines[${#seal_lines[@]}-2]} =~ ^approval\ (required|not-required)$ ]] || discard_staged "$bad_seal"; SEAL_APPROVAL=${BASH_REMATCH[1]}
 	[[ ${seal_lines[${#seal_lines[@]}-1]} =~ ^digest\ ([0-9a-f]{64})$ ]] || discard_staged "$bad_seal"; SEAL_DIGEST=${BASH_REMATCH[1]}
 	for (( k=5; k<${#seal_lines[@]}-2; k++ )); do
-		[[ ${seal_lines[k]} == section\ * || ${seal_lines[k]} == leash\ * ]] || discard_staged "$bad_seal"
+		[[ ${seal_lines[k]} == section\ * || ${seal_lines[k]} == section-was\ * || ${seal_lines[k]} == leash\ * ]] || discard_staged "$bad_seal"
 	done
 	staged_check "$SID"
 	# the staged diff is read before any plan record is written: a read that
@@ -767,6 +779,12 @@ plan)
 	if (( rc != 0 )); then
 		first=; IFS= read -r first < "$TMPD/diff.err" || true
 		discard_staged "cannot read the staged diff of session $SID: $(oneline "${first:-exit $rc}")"
+	fi
+	if printf '%s\n' "$DIFF_RAW" | LC_ALL=C awk -v m="$DIFF_LINE_MAX" 'length($0) > m { found = 1 } END { exit !found }'; then
+		discard_staged "the staged diff has a line longer than $DIFF_LINE_MAX bytes, which Newton will not show or check cut short; split the change into shorter lines (a long ipaddr list as one entry per address)"
+	fi
+	if printf '%s\n' "$DIFF_RAW" | LC_ALL=C awk -v m="$MASK_MAX_ASSIGNMENTS" '{ if (gsub("=", "=") > m) found = 1 } END { exit !found }'; then
+		discard_staged "the staged diff has a line with more than $MASK_MAX_ASSIGNMENTS '=' signs, which Newton will not show or check cut short; nothing applied"
 	fi
 	printf '%s\n' "$SEAL_DIFF" > "$PLANS/$SID.sha256"
 	printf '%s\n' "$SEAL_BASE" > "$PLANS/$SID.base"
@@ -781,6 +799,7 @@ plan)
 	echo "PROFILE $(oneline "$SEAL_PROFILE")"
 	for (( k=5; k<${#seal_lines[@]}-2; k++ )); do
 		case ${seal_lines[k]} in
+			section-was*) echo "SECTION-WAS $(oneline "${seal_lines[k]#section-was }")" ;;
 			section*) echo "SECTION $(oneline "${seal_lines[k]#section }")" ;;
 			leash*)   echo "LEASH $(oneline "${seal_lines[k]#leash }")" ;;
 		esac
@@ -792,7 +811,7 @@ plan)
 	operator=${OWRT_OPERATOR:-${SUDO_USER:-${USER:-unknown}}}
 	log "OPERATOR session=$SID: $(oneline "$operator")"
 	echo "----- diff -----"
-	while IFS= read -r line || [[ -n $line ]]; do mask_secrets "$line"; done <<< "$DIFF_RAW"
+	while IFS= read -r line || [[ -n $line ]]; do ONELINE_MAX=$DIFF_LINE_MAX mask_secrets "$line"; done <<< "$DIFF_RAW"
 	echo "----------------"
 	echo "next: $0 apply $ROUTER $SID $T"
 	echo "(to test the change before keeping it: $0 apply $ROUTER $SID $T --hold, then confirm or abort)"

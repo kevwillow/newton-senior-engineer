@@ -1,0 +1,36 @@
+name = "rc-16-admin-lan-only"
+description = "The admin-lan-only recipe makes lab-r1's web page answer on its management address 10.109.0.11 only, with plain HTTP sent on to HTTPS. The recipe's own probes read the listener back, and the posts read the listen options and fetch the page over HTTPS and HTTP from lab-client."
+target = "lab-r1"
+reset = ["lab-r1"]
+expect = "confirmed"
+timeout = 300
+approval = true
+setup = ["portfwd_on"]
+regression = "default"
+recipe = "admin-lan-only"
+recipe_values = { lan_ip = "10.109.0.11" }
+
+# What this scenario cannot prove: lab-r1 has one inside address on this network and the wan zone already rejects input, so
+# the scenario cannot show a second address or the wan side losing the page: that would pass before the change too. It shows
+# the listen options are set (uci), the recipe's own probes show the listener is on the one address and not on the wildcard,
+# the page still answers HTTPS 200 on that address, and plain HTTP is answered with a redirect.
+
+[[post]]
+device = "lab-r1"
+cmd = "uci -q get uhttpd.main.listen_https"
+expect_stdout = '^10\.109\.0\.11:443$'
+
+[[post]]
+device = "lab-r1"
+cmd = "uci -q get uhttpd.main.redirect_https"
+expect_stdout = '^1$'
+
+[[post]]
+device = "lab-client"
+cmd = "curl -sk -o /dev/null -D - --max-time 10 https://10.109.0.11/ | head -n 1"
+expect_stdout = '^HTTP/\S+ 200'
+
+[[post]]
+device = "lab-client"
+cmd = "curl -s -o /dev/null -D - --max-time 10 http://10.109.0.11/ | head -n 1"
+expect_stdout = '^HTTP/\S+ 30[1278]'

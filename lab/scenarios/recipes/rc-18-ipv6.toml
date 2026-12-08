@@ -1,0 +1,40 @@
+name = "rc-18-ipv6"
+description = "The ipv6 recipe set to off stops lab-r1 handing out IPv6 on the LAN (router advertisements and DHCPv6 disabled) and stops its own wan6 client. The recipe's own probes read the router-advertisement state and the wan6 option back, and the posts read the three options and show the router keeps its IPv4 wan and answers a client."
+target = "lab-r1"
+reset = ["lab-r1"]
+expect = "confirmed"
+timeout = 300
+setup = ["portfwd_on"]
+regression = "default"
+recipe = "ipv6"
+recipe_values = { state = "off" }
+
+# What this scenario cannot prove: the lab has no IPv6 upstream and no client that listens for router advertisements, so it does NOT
+# show a client losing its IPv6 address or the router sending no advertisement on the wire. It shows the three options are set
+# (uci), the recipe's own probes read the advertisement state and the wan6 option back, and the IPv4 path (the wan and a client)
+# is untouched. The `on` direction is not run here.
+
+[[post]]
+device = "lab-r1"
+cmd = "echo \"ra=$(uci -q get dhcp.lan.ra)\""
+expect_stdout = '^ra=disabled$'
+
+[[post]]
+device = "lab-r1"
+cmd = "echo \"dhcpv6=$(uci -q get dhcp.lan.dhcpv6)\""
+expect_stdout = '^dhcpv6=disabled$'
+
+[[post]]
+device = "lab-r1"
+cmd = "echo \"wan6-auto=$(uci -q get network.wan6.auto)\""
+expect_stdout = '^wan6-auto=0$'
+
+[[post]]
+device = "lab-r1"
+cmd = "[ \"$(ifstatus wan | jsonfilter -e '@.up')\" = \"true\" ] && echo wan-up"
+expect_stdout = '^wan-up$'
+
+[[post]]
+device = "lab-client"
+cmd = "ping -c 2 -W 2 10.109.0.11 >/dev/null && echo router-reachable"
+expect_stdout = '^router-reachable$'

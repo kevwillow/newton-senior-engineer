@@ -1,0 +1,38 @@
+name = "rc-11-zone-no-internet"
+description = "The zone-no-internet recipe removes the guest zone's forwarding to wan on lab-r1: the guest zone keeps DHCP and the router's DNS and loses the internet."
+target = "lab-r1"
+reset = ["lab-r1"]
+expect = "confirmed"
+timeout = 300
+setup = ["portfwd_on", "guest_zone_on", "guest_ns_on"]
+cleanup = ["guest_ns_off"]
+regression = "default"
+recipe = "zone-no-internet"
+recipe_values = { zone = "guest" }
+
+[[post]]
+device = "lab-r1"
+cmd = "uci -q get firewall.guest_fwd.dest || echo gone"
+expect_stdout = '^gone$'
+
+[[post]]
+device = "lab-r1"
+cmd = "n=$(nft list chain inet fw4 forward_guest | grep -c 'accept_to_wan'); echo \"wan-jumps=$n\""
+expect_stdout = '^wan-jumps=0$'
+
+[[post]]
+device = "lab-r1"
+cmd = "n=$(nft list chain inet fw4 input_guest | grep -ci 'Allow-guest-DHCP'); echo \"dhcp-rules=$n\""
+expect_stdout = '^dhcp-rules=[1-9][0-9]*$'
+
+[[post]]
+device = "lab-client"
+cmd = "sudo ip netns exec guest curl -sk -o /dev/null --max-time 8 https://1.1.1.1/ && echo internet-open || echo internet-closed"
+timeout = 30
+expect_stdout = '^internet-closed$'
+
+[[post]]
+device = "lab-client"
+cmd = "sudo ip netns exec guest host -W 4 openwrt.org 192.168.30.1"
+timeout = 30
+expect_stdout = 'Address: 192\.168\.30\.1#53(.|\n)*openwrt\.org has address'

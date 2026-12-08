@@ -6,6 +6,7 @@
 #   newton-router-setup [--password-file FILE] [--admin plain-key|password] [--plain-key FILE] DEVICE ACTION [ARGS]
 #   ACTION: check | install | approval-key [--passphrase-file FILE] | swap-key [--new-key] [--remove-plain-key] [LABEL] | add-key [--new-key] LABEL ROLE | revoke LABEL
 #           | profile lab|prod | upgrade | rollback | uninstall | lab-snapshot [--new-key] [--labels L1,L2] [--gates-cmd CMD | --skip-gates]
+#           | console TEXT | console --clear
 #
 # Notes on behaviour that the code alone does not explain:
 # - Every admin call runs inside a command substitution, so the admin lane
@@ -74,6 +75,8 @@ ROLE=''
 NEW_KEY=0
 REMOVE_PLAIN_OK=0
 PROFILE_VALUE=''
+CONSOLE_VALUE=''
+CONSOLE_CLEAR=0
 PASSPHRASE_FILE=''
 LABELS=''
 GATES_CMD=''
@@ -105,6 +108,9 @@ DEV_HTTPS_PORT='443'
 # "declined" when the owner said no.  Empty means the owner was never
 # asked (or never answered).
 DEV_INSTALLED_OFFER=''
+# the owner's console note for this device; empty means the inventory has
+# none (the key is absent, never an empty string).
+DEV_CONSOLE=''
 
 # the router state description printed just before every STOPPED line
 STATE_NOTE='router unchanged'
@@ -166,6 +172,7 @@ newton-router-setup [--password-file FILE] [--admin plain-key|password] [--plain
 ACTION: check | install | no-install | offer-installed | approval-key [--passphrase-file FILE] | swap-key [--new-key] [--remove-plain-key] [LABEL] | add-key [--new-key] LABEL ROLE | revoke LABEL
         | profile lab|prod | upgrade | rollback | uninstall | lab-snapshot [--new-key] [--labels L1,L2] [--gates-cmd CMD | --skip-gates]
         | owner-run SID [--print] | owner-finish SID
+        | console TEXT | console --clear
 rollback puts the router program from before the last upgrade back; Newton
 calls then fail until this host runs the same version.
 EOF
@@ -480,6 +487,24 @@ valid_zone() {
 	[[ "$1" =~ ^[A-Za-z0-9_-]{1,32}$ ]]
 }
 
+# Contract: valid_console TEXT -- exit 0 when TEXT is the owner's console
+# note the loaders accept: 1 to 200 printable ASCII characters (0x20 to
+# 0x7E) with no double quote and no backslash, and no leading or trailing
+# space; else exit 1.  The same rule as the MCP loader's CONSOLE_NOTE_RE,
+# byte semantics via LC_ALL=C, so a control character or a byte above 0x7E
+# is refused here too.
+valid_console() {
+	local text=$1
+	local LC_ALL=C
+	[[ -n "$text" ]] || return 1
+	((${#text} <= 200)) || return 1
+	[[ "$text" != *[![:print:]]* ]] || return 1
+	[[ "$text" != *'"'* ]] || return 1
+	[[ "$text" != *'\'* ]] || return 1
+	[[ "$text" != ' '* && "$text" != *' ' ]] || return 1
+	return 0
+}
+
 # Contract: valid_path_chars PATH -- exit 0 when every character of PATH is
 # in [A-Za-z0-9_./-] and PATH is non-empty, else exit 1.
 valid_path_chars() {
@@ -489,8 +514,8 @@ valid_path_chars() {
 # Contract: parse_args "$@" -- reads the global options before DEVICE, then
 # DEVICE, ACTION and the action arguments; sets DEVICE ACTION LABEL ROLE
 # NEW_KEY PROFILE_VALUE PASSPHRASE_FILE LABELS GATES_CMD SKIP_GATES
-# PASSWORD_FILE ADMIN_OPT PLAIN_KEY_OPT; stdout: the usage text on
-# -h/--help (exit 0);
+# PASSWORD_FILE ADMIN_OPT PLAIN_KEY_OPT CONSOLE_VALUE CONSOLE_CLEAR; stdout:
+# the usage text on -h/--help (exit 0);
 # exit 2 with "error: ..." plus the usage on stderr for a missing or unknown
 # option, a missing or unknown action, a wrong argument count or a bad
 # device, label or role value.
@@ -620,6 +645,25 @@ parse_args() {
 			[[ "$1" == "lab" || "$1" == "prod" ]] || usage_error "profile takes lab or prod"
 			PROFILE_VALUE="$1"
 			;;
+		console)
+			CONSOLE_VALUE=''
+			CONSOLE_CLEAR=0
+			[[ $# -ge 1 ]] || usage_error "console takes TEXT or --clear"
+			[[ $# -eq 1 ]] || usage_error "console takes one TEXT argument or --clear"
+			case "$1" in
+				--clear)
+					CONSOLE_CLEAR=1
+					;;
+				-*)
+					usage_error "unknown option for console: $1 (the note is the owner's own text, so it does not start with -)"
+					;;
+				*)
+					valid_console "$1" \
+						|| usage_error "bad console note: it must be 1 to 200 printable ASCII characters, with no quote or backslash, and no leading or trailing space"
+					CONSOLE_VALUE="$1"
+					;;
+			esac
+			;;
 		lab-snapshot)
 			parse_lab_snapshot_args "$@"
 			;;
@@ -705,7 +749,7 @@ parse_lab_snapshot_args() {
 # on $INVENTORY and fills DEV_HOST DEV_PORT DEV_AUTH DEV_PROXY DEV_PROFILE
 # DEV_MGMT_IFACE DEV_MGMT_ZONE DEV_WAN_ZONES DEV_KEY_FILE DEV_KNOWN_HOSTS
 # DEV_PLATFORM DEV_ACCESS DEV_RPCD_PASSWORD_FILE DEV_HTTPS_SPKI
-# DEV_HTTPS_HOST DEV_HTTPS_PORT;
+# DEV_HTTPS_HOST DEV_HTTPS_PORT DEV_CONSOLE;
 # every value is validated in python before it is printed, bash reads the
 # key=value lines with read -r; exit 2 (python prints "error: ..." on stderr)
 # on an unreadable inventory, an unknown device or a bad value.
@@ -864,6 +908,19 @@ https_port = entry.get("https_port", 443)
 if isinstance(https_port, bool) or not isinstance(https_port, int) or not 1 <= https_port <= 65535:
     err("bad https_port for {}".format(dev))
 
+# the owner's own note about this router's console.  The same rule as the
+# MCP loader's CONSOLE_NOTE_RE: 1 to 200 printable ASCII characters (0x20
+# to 0x7E) without the double quote and the backslash, and no leading or
+# trailing space.  A bad value refuses every action on the device, as any
+# other bad field does.
+console_re = re.compile(r"[ -!#-\[\]-~]{1,200}")
+
+console = entry.get("console", "")
+if "console" in entry:
+    if (not isinstance(console, str) or console_re.fullmatch(console) is None
+            or console != console.strip(" ")):
+        err("bad console for {}".format(dev))
+
 print("host=" + host)
 print("port={}".format(port))
 print("auth=" + auth)
@@ -881,6 +938,7 @@ print("rpcd_password_file=" + rpcd_password_file)
 print("https_spki=" + https_spki)
 print("https_host=" + https_host)
 print("https_port={}".format(https_port))
+print("console=" + console)
 PYEOF
 ); then
 		exit 2
@@ -907,6 +965,7 @@ PYEOF
 			https_spki) DEV_HTTPS_SPKI="$val" ;;
 			https_host) DEV_HTTPS_HOST="$val" ;;
 			https_port) DEV_HTTPS_PORT="$val" ;;
+			console) DEV_CONSOLE="$val" ;;
 		esac
 	done <<< "$out"
 }
@@ -7035,7 +7094,7 @@ access_modes_notes() {
 	note "no-install: Limit: if the router reboots or its web service restarts while a change waits for confirmation, the change stays."
 	note "no-install: Limit: whoever steals Newton's router password could take an interface down, restart Wi-Fi, kick a device off, or store files in /etc/luci-uploads, without your approval."
 	note "no-install: Newton applies only DHCP static leases and DNS entries itself; every other change is a script you approve and run."
-	note "installed: Newton puts a program on the router: a small set of shell scripts (6 files, about 231 KB), no packages and no compiled code."
+	note "installed: Newton puts a program on the router: a small set of shell scripts (6 files, about 235 KB), no packages and no compiled code."
 	note "installed: Newton's key can run that program and nothing else, so the agent never gets a root shell."
 	note "installed: If a Newton change is still waiting for confirmation at boot, the guard puts the last good settings back, so a reboot cannot leave that change stuck."
 	note "installed: More checks can run, and fewer changes need a script."
@@ -7383,6 +7442,39 @@ action_offer_installed() {
 	done_line
 }
 
+# Contract: action_console -- the owner's console note for this device:
+# CONSOLE_VALUE sets the inventory field, CONSOLE_CLEAR=1 removes it.  The
+# action is host-only work: it edits the inventory on this host through the
+# safe editor and the router is never touched.  A value the inventory
+# already holds, and a clear of a note that is not there, print one `already`
+# PASS line and write nothing; a failed edit sets STATE_NOTE='router
+# unchanged' and stopped "cannot edit the inventory safely: $INVENTORY"
+# (exit 1); otherwise one PASS line and done_line.  The note itself is never
+# echoed back.
+action_console() {
+	if [[ $CONSOLE_CLEAR -eq 1 ]]; then
+		if [[ -z "$DEV_CONSOLE" ]]; then
+			pass "console note already absent for ${DEVICE}"
+			done_line
+			return 0
+		fi
+		inventory_edit "$DEVICE" remove console \
+			|| { STATE_NOTE='router unchanged'; stopped "cannot edit the inventory safely: ${INVENTORY}"; }
+		pass "console note cleared for ${DEVICE}"
+		done_line
+		return 0
+	fi
+	if [[ "$CONSOLE_VALUE" == "$DEV_CONSOLE" ]]; then
+		pass "console note already set for ${DEVICE}"
+		done_line
+		return 0
+	fi
+	inventory_edit "$DEVICE" set console "$CONSOLE_VALUE" \
+		|| { STATE_NOTE='router unchanged'; stopped "cannot edit the inventory safely: ${INVENTORY}"; }
+	pass "console note set for ${DEVICE}"
+	done_line
+}
+
 # Contract: uninstall_no_install -- the no-install teardown of ADR-021
 # point 8: five numbered steps, each one a PASS line, stopping at the
 # first failure with the state of the router named; the login section,
@@ -7721,6 +7813,11 @@ main() {
 	# the router is never touched, so no admin lane and no host key are
 	# needed for it.
 	if [[ "$ACTION" == "offer-installed" ]]; then
+		host_only=1
+	fi
+	# The console note is host-only work too: it edits the inventory on
+	# this host, so no admin lane and no host key are needed for it.
+	if [[ "$ACTION" == "console" ]]; then
 		host_only=1
 	fi
 	if [[ "$host_only" -eq 0 ]]; then

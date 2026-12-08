@@ -918,12 +918,25 @@ DEVICE_SOURCE_FILES=(
 	"profiles/openwrt/lockdown.uci|profiles/openwrt/lockdown.uci|0644"
 	"profiles/openwrt/intents.toml|profiles/openwrt/intents.toml|0644"
 	"profiles/openwrt/recipes/block-device.toml|profiles/openwrt/recipes/block-device.toml|0644"
+	"profiles/openwrt/recipes/dns-alias.toml|profiles/openwrt/recipes/dns-alias.toml|0644"
+	"profiles/openwrt/recipes/dns-block-domain.toml|profiles/openwrt/recipes/dns-block-domain.toml|0644"
+	"profiles/openwrt/recipes/force-dns.toml|profiles/openwrt/recipes/force-dns.toml|0644"
+	"profiles/openwrt/recipes/lan-to-zone.toml|profiles/openwrt/recipes/lan-to-zone.toml|0644"
+	"profiles/openwrt/recipes/zone-allow.toml|profiles/openwrt/recipes/zone-allow.toml|0644"
+	"profiles/openwrt/recipes/zone-no-internet.toml|profiles/openwrt/recipes/zone-no-internet.toml|0644"
 	"profiles/openwrt/recipes/bufferbloat.toml|profiles/openwrt/recipes/bufferbloat.toml|0644"
 	"profiles/openwrt/recipes/dhcp-reservation.toml|profiles/openwrt/recipes/dhcp-reservation.toml|0644"
 	"profiles/openwrt/recipes/dns-host.toml|profiles/openwrt/recipes/dns-host.toml|0644"
 	"profiles/openwrt/recipes/dns-upstream.toml|profiles/openwrt/recipes/dns-upstream.toml|0644"
 	"profiles/openwrt/recipes/guest-network.toml|profiles/openwrt/recipes/guest-network.toml|0644"
 	"profiles/openwrt/recipes/port-forward.toml|profiles/openwrt/recipes/port-forward.toml|0644"
+	"profiles/openwrt/recipes/ssh-key-only.toml|profiles/openwrt/recipes/ssh-key-only.toml|0644"
+	"profiles/openwrt/recipes/static-route.toml|profiles/openwrt/recipes/static-route.toml|0644"
+	"profiles/openwrt/recipes/ipv6.toml|profiles/openwrt/recipes/ipv6.toml|0644"
+	"profiles/openwrt/recipes/admin-lan-only.toml|profiles/openwrt/recipes/admin-lan-only.toml|0644"
+	"profiles/openwrt/recipes/block-device-schedule.toml|profiles/openwrt/recipes/block-device-schedule.toml|0644"
+	"profiles/openwrt/recipes/ssh-hardening.toml|profiles/openwrt/recipes/ssh-hardening.toml|0644"
+	"profiles/openwrt/recipes/wifi-settings.toml|profiles/openwrt/recipes/wifi-settings.toml|0644"
 	"profiles/openwrt/recipes/wireguard.toml|profiles/openwrt/recipes/wireguard.toml|0644"
 	"profiles/ad/fixes.toml|profiles/ad/fixes.toml|0644"
 	"profiles/ad/recipes/ad-offboard-user.toml|profiles/ad/recipes/ad-offboard-user.toml|0644"
@@ -997,9 +1010,22 @@ required_snapshot_paths() {
 		profiles/openwrt/standard.uci profiles/openwrt/hardened.uci profiles/openwrt/lockdown.uci \
 		profiles/openwrt/intents.toml \
 		profiles/openwrt/recipes/block-device.toml \
+		profiles/openwrt/recipes/dns-alias.toml \
+		profiles/openwrt/recipes/dns-block-domain.toml \
+		profiles/openwrt/recipes/force-dns.toml \
+		profiles/openwrt/recipes/lan-to-zone.toml \
+		profiles/openwrt/recipes/zone-allow.toml \
+		profiles/openwrt/recipes/zone-no-internet.toml \
 		profiles/openwrt/recipes/bufferbloat.toml profiles/openwrt/recipes/dhcp-reservation.toml \
 		profiles/openwrt/recipes/dns-host.toml profiles/openwrt/recipes/dns-upstream.toml \
 		profiles/openwrt/recipes/guest-network.toml profiles/openwrt/recipes/port-forward.toml \
+		profiles/openwrt/recipes/admin-lan-only.toml \
+		profiles/openwrt/recipes/block-device-schedule.toml \
+		profiles/openwrt/recipes/ssh-hardening.toml \
+		profiles/openwrt/recipes/wifi-settings.toml \
+		profiles/openwrt/recipes/ipv6.toml \
+		profiles/openwrt/recipes/static-route.toml \
+		profiles/openwrt/recipes/ssh-key-only.toml \
 		profiles/openwrt/recipes/wireguard.toml profiles/ad/fixes.toml \
 		profiles/ad/recipes/ad-offboard-user.toml \
 		profiles/ad/recipes/ad-onboard-user.toml \
@@ -1448,7 +1474,7 @@ no-install: Every change uses OpenWrt's own undo timer.
 no-install: Limit: if the router reboots or its web service restarts while a change waits for confirmation, the change stays.
 no-install: Limit: whoever steals Newton's router password could take an interface down, restart Wi-Fi, kick a device off, or store files in /etc/luci-uploads, without your approval.
 no-install: Newton applies only DHCP static leases and DNS entries itself; every other change is a script you approve and run.
-installed: Newton puts a program on the router: a small set of shell scripts (6 files, about 231 KB), no packages and no compiled code.
+installed: Newton puts a program on the router: a small set of shell scripts (6 files, about 235 KB), no packages and no compiled code.
 installed: Newton's key can run that program and nothing else, so the agent never gets a root shell.
 installed: If a Newton change is still waiting for confirmation at boot, the guard puts the last good settings back, so a reboot cannot leave that change stuck.
 installed: More checks can run, and fewer changes need a script.

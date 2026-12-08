@@ -1,0 +1,32 @@
+id = "dns-alias"
+title = "Give a device a second name"
+summary = "A second local name answers with the address of the name it points at."
+platform = "openwrt"
+version = 1
+risk = "LOW: a second local name answers with the first one's address; the router answers only for a target it already knows (a DHCP name or a dns-host entry); an unknown target gives a name with no address."
+
+[params.name]
+kind = "name"
+help = "The UCI section name of the alias, like files_alias."
+
+[params.alias]
+kind = "hostname"
+help = "The new name that answers, like files.lan."
+
+[params.target]
+kind = "hostname"
+help = "The name the new name points at, like nas.lan."
+
+[[steps]]
+kind = "uci"
+text = """
+set dhcp.{name}=cname
+set dhcp.{name}.cname='{alias}'
+set dhcp.{name}.target='{target}'
+"""
+
+[[checks]]
+probe = ["uci-equals", "dhcp.{name}.target", "{target}"]
+
+[[checks]]
+probe = ["conf-has", "dnsmasq", "line", "present", "cname={alias},{target}"]

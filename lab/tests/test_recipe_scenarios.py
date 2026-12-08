@@ -437,8 +437,8 @@ def test_an_unknown_var_in_a_recipe_value_fails_before_the_plan(
 
 
 def test_the_recipe_scenarios_of_the_repo_load_and_validate():
-    """The eight recipe scenarios of lab/scenarios/recipes/ load and are
-    valid against the lab file."""
+    """The recipe scenarios of lab/scenarios/recipes/ load and are valid
+    against the lab file."""
     from conftest import lab_toml_path
 
     lab_dir = Path(__file__).resolve().parent.parent
@@ -456,6 +456,19 @@ def test_the_recipe_scenarios_of_the_repo_load_and_validate():
         "rc-06-wireguard",
         "rc-07-bufferbloat",
         "rc-08-dns-upstream-fresh",
+        "rc-09-block-device",
+        "rc-10-force-dns",
+        "rc-11-zone-no-internet",
+        "rc-12-lan-to-zone",
+        "rc-13-zone-allow",
+        "rc-14-dns-block-domain",
+        "rc-15-dns-alias",
+        "rc-16-admin-lan-only",
+        "rc-17-block-device-schedule",
+        "rc-18-ipv6",
+        "rc-19-ssh-hardening",
+        "rc-20-static-route",
+        "rc-22-port-forward-v2",
     ]
     assert nl.validate_scenarios(lab, scens) == []
     for scen in scens:

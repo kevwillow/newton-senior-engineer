@@ -1,4 +1,5 @@
-"""The seven recipe files of the repo: the exact batches they resolve to.
+"""The recipe files of the repo that are pinned here: the exact batches
+they resolve to.
 
 The recipes are read from the repo's own ``profiles/openwrt/recipes``
 (no fixture): these are the files Newton ships, so what they resolve to
@@ -8,8 +9,8 @@ written out.
 
 The rules these tests hold:
 
-* all seven files load, and a file that does not load is listed with its
-  error, never skipped silently;
+* every shipped file loads, and a file that does not load is listed with
+  its error, never skipped silently;
 * one golden test per recipe: the exact ``uci_batch`` and the exact
   probes, from a full set of synthetic values;
 * an optional param drops the step and the check that need it, and a
@@ -56,7 +57,22 @@ RECIPE_IDS = (
 
 #: The recipes whose golden batch is pinned in a test file of their own
 #: (``test_recipe_<id>.py``); the listing below still expects them.
-OWN_FILE_RECIPE_IDS = ("block-device",)
+OWN_FILE_RECIPE_IDS = (
+    "admin-lan-only",
+    "block-device",
+    "block-device-schedule",
+    "dns-alias",
+    "dns-block-domain",
+    "force-dns",
+    "ipv6",
+    "lan-to-zone",
+    "ssh-hardening",
+    "ssh-key-only",
+    "static-route",
+    "wifi-settings",
+    "zone-allow",
+    "zone-no-internet",
+)
 
 
 @pytest.fixture(autouse=True)
@@ -532,7 +548,7 @@ def _uci_path(text: str) -> str:
     return words[1].split("=", 1)[0].strip()
 
 
-def _deletes_without_a_set(lines: list[str]) -> list[str]:
+def _deletes_without_a_set(lines: list[str], required: tuple[str, ...] = ()) -> list[str]:
     """The delete lines of one step that no earlier set of the same path covers.
 
     A delete of a missing entry fails the whole uci batch on a stock
@@ -541,6 +557,11 @@ def _deletes_without_a_set(lines: list[str]) -> list[str]:
     router answers ``uci: Entry not found``.  So a recipe may only
     delete a path an EARLIER line of the SAME step has set: the set
     makes sure the entry is there, and the delete drops what it wrote.
+
+    A delete of a section is also covered when the recipe's
+    ``requires_set`` names an option of that section: the plan path reads
+    every ``requires_set`` path on the router before any write and plans
+    nothing when one is unset, so the section is there.
     """
     set_paths: set[str] = set()
     offenders: list[str] = []
@@ -554,6 +575,9 @@ def _deletes_without_a_set(lines: list[str]) -> list[str]:
         if verb == "set" and "=" in rest:
             set_paths.add(_uci_path(text))
         elif verb in DELETE_VERBS and _uci_path(text) not in set_paths:
+            path = _uci_path(text)
+            if any(req.startswith(path + ".") for req in required):
+                continue
             offenders.append(text)
     return offenders
 
@@ -577,7 +601,9 @@ def test_every_delete_in_a_shipped_recipe_follows_a_set_of_its_path() -> None:
     for path in sorted(recipes_dir.glob("*.toml")):
         recipe = recipes_mod.load_recipe(path.stem)
         for step in recipe["steps"]:
-            for offender in _deletes_without_a_set(step["text"].splitlines()):
+            for offender in _deletes_without_a_set(
+                step["text"].splitlines(), tuple(recipe["requires_set"])
+            ):
                 offenders.append(f"{path.stem}: {offender}")
 
     assert not offenders, offenders
@@ -596,6 +622,17 @@ def test_the_delete_helper_refuses_a_bare_delete() -> None:
 
     refused = ["delete dhcp.@dnsmasq[0].server"]
     assert _deletes_without_a_set(refused) == refused
+
+
+def test_the_delete_helper_takes_a_section_its_recipe_requires() -> None:
+    """A section delete is covered only by a ``requires_set`` path under
+    that section: another section's path, or the bare section name, does
+    not cover it."""
+    lines = ["delete firewall.guest_fwd"]
+    assert _deletes_without_a_set(lines, ("firewall.guest_fwd.dest",)) == []
+    assert _deletes_without_a_set(lines, ("firewall.iot_fwd.dest",)) == lines
+    assert _deletes_without_a_set(lines, ("firewall.guest_fwd_x.dest",)) == lines
+    assert _deletes_without_a_set(lines, ()) == lines
 
 
 # ---- the plan path's touched check ------------------------------------------

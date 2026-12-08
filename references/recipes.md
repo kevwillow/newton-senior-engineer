@@ -10,23 +10,39 @@ Two tools:
 
 The flow is the change protocol's: list the recipes, read the router for the values the recipe asks for (`newton_read`), explain the change to the owner and wait for their yes, plan it, let the owner approve it out of band (`newton-approve`), apply it with `newton_apply_change` (with `hold=true`, the owner tests it and you confirm it with `newton_confirm_change`). Every value is checked by the kind of its parameter before any device call. On an installed router the plan goes through the same path as `newton_plan_change`: the seal, the checks of the touched settings, the recipe's own checks, the network rules, the approval gate, the undo.
 
-The eight recipes, one line each:
+The 21 recipes, one line each:
 - `guest-network`: a separate network for guests or IoT devices, on a wired port, a Wi-Fi name or both; parameters `purpose` (guest or iot), `addr`, `port`, `radio`, `net_ssid`, `net_key`, `isolate`.
 - `dhcp-reservation`: one device always gets the same IPv4 address; parameters `name`, `host`, `mac`, `ip`.
-- `port-forward`: a service inside your network answers on a port of the outside interface; parameters `name`, `proto`, `outside_port`, `inside_ip`, `inside_port`.
+- `port-forward`: a service inside your network answers on a port of the outside interface (version 2); parameters `name`, `proto`, `outside_port`, `inside_ip`, `inside_port`, `from` (optional: only this outside address or network may connect).
 - `dns-host`: one local name answers with one IPv4 address; parameters `name`, `host`, `ip`.
 - `dns-upstream`: the router forwards every DNS question to the servers you name (version 2); parameters `server1`, `server2`.
 - `wireguard`: one peer reaches your network through a tunnel on the internet side; parameters `addr`, `port`, `peer`, `peer_key`, `peer_ip`.
 - `bufferbloat`: shapes the traffic of the WAN device to the speeds you give; parameters `device`, `down`, `up`.
 - `block-device`: one device, by its MAC address, can no longer reach the internet but still reaches the LAN and the router; parameters `name`, `mac`, `zone` (default `lan`). Never block the machine Newton runs on: the change is confirmed and stays.
+- `block-device-schedule`: as `block-device`, only between two times on the days you choose; parameters `name`, `mac`, `zone` (default `lan`), `start`, `stop`, `days`. The router's clock decides the hours (often UTC); a window across midnight is untested.
+- `ssh-hardening`: SSH answers on one inside interface only, with a limit on login tries and an idle timeout, on port 22; parameters `net` (default `lan`), `tries` (default 3), `idle` (default 600 seconds). Password login does not change.
+- `ssh-key-only`: SSH stops accepting passwords, so only keys can log in; no parameters. It is applied only with hold: test a new key login, then confirm. A router with more than one SSH server is refused.
+- `admin-lan-only`: the router's web page answers on its own LAN address only, and plain HTTP moves to HTTPS; parameter `lan_ip`. IPv6 access to the page ends.
+- `wifi-settings`: one existing Wi-Fi network gets a new name, key and security mode, and is turned on; parameters `iface`, `ssid`, `key`, `encryption` (default `sae-mixed`). Every device on it drops and rejoins: run it from a wired machine.
+- `static-route`: the router reaches a network behind another router on the inside; parameters `name` (must be new), `interface`, `target`, `gateway`, `metric` (optional). A route over a network the router is connected to is refused.
+- `ipv6`: IPv6 off on the LAN and the WAN side, or back on; parameter `state`.
+- `force-dns`: every DNS question from a zone is answered by the router, even from devices with a hard-coded DNS server; parameters `zone` (default `lan`), `dot` (optional: also refuse DNS over TLS).
+- `zone-no-internet`: a guest or IoT network made by `guest-network` loses the internet but keeps DHCP and the router's DNS; parameter `zone`.
+- `lan-to-zone`: the LAN can open connections into a guest or IoT network, which still cannot reach the LAN; parameter `zone`.
+- `zone-allow`: devices in one network reach one address and one port in another, and nothing else; parameters `name`, `src`, `dest`, `dest_ip`, `port`, `proto`.
+- `dns-block-domain`: one domain and its sub-names stop resolving for every device that uses the router's DNS; parameter `domain`.
+- `dns-alias`: a second local name answers with the address of the name it points at; parameters `name`, `alias`, `target`.
+DNS over HTTPS and a hard-coded DNS server bypass `dns-block-domain`, and its risk says so; `force-dns` catches
+hard-coded DNS but not DNS over HTTPS.
 
 Refusals, each before anything is staged:
 - a package the recipe needs is missing: the plan is refused with the `apk add` line for the owner. Newton installs no package.
 - a path the recipe needs is not set: the plan is refused with the owner's own command.
+- a path the recipe needs absent exists (`static-route` with a name already in use, `ssh-key-only` on a router with a second SSH server): the plan is refused.
 - a value is refused by the kind of its parameter: the refusal names the parameter and never the value.
 
 Known limits:
-- on a router Newton cannot install on (no-install mode) the plan takes that mode's own path, which carries neither the recipe's own checks nor its risk line, and reads no package and no set path (the plan says `preconditions_unchecked`). There Newton applies `dhcp-reservation` and `dns-host` itself; `port-forward`, `dns-upstream` and a wired `guest-network` become an owner script; a `guest-network` with Wi-Fi and `wireguard` are refused, because a script never carries a key; `bufferbloat` is refused, because that mode cannot read the `sqm` config.
+- on a router Newton cannot install on (no-install mode) the plan takes that mode's own path, which carries neither the recipe's own checks nor its risk line, and reads no package and no path that must be absent (the plan says `preconditions_unchecked`); a path the recipe needs set is still read, and the plan is refused when it is not set. There Newton applies `dhcp-reservation` and `dns-host` itself; `port-forward`, `dns-upstream` and a wired `guest-network` become an owner script; a `guest-network` with Wi-Fi and `wireguard` are refused, because a script never carries a key; `bufferbloat` is refused, because that mode cannot read the `sqm` config.
 - `bufferbloat` writes the `sqm` config, which is not in the list of configs Newton knows, so its plan on an installed router carries an `unknown-package` reason.
 - the WireGuard private key is made on the router by the owner's own command (`owner_command` in the recipe). Newton never makes it.
 - `port-forward` does not check that the inside address is on the LAN.

@@ -31,8 +31,11 @@ between):
 """
 from __future__ import annotations
 
+import os
 import select
+import signal
 import subprocess
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -303,18 +306,40 @@ class _Clock:
         return value
 
 
-def _alive(pid: int) -> bool:
-    """True when the pid is a live process (a zombie is dead)."""
+def _proc_state(pid: int) -> str | None:
+    """The state letter of the pid in /proc/<pid>/stat, or None when the
+    process is not there any more (or its stat cannot be parsed)."""
     try:
         with open(f"/proc/{pid}/stat", "rb") as fh:
             data = fh.read()
     except OSError:
-        return False
+        return None
     try:
         rest = data[data.rindex(b")") + 1:].split()
     except ValueError:
-        return False
-    return bool(rest) and rest[0] != b"Z"
+        return None
+    return rest[0].decode() if rest else None
+
+
+def _alive(pid: int) -> bool:
+    """True when the pid is a live process (a zombie is dead)."""
+    state = _proc_state(pid)
+    return state is not None and state != "Z"
+
+
+def _wait_until_dead(pid: int, limit_s: float = 10.0) -> str | None:
+    """Wait until the pid is dead, for at most `limit_s` real seconds.
+
+    The wait is measured on the monotonic clock, not counted in iterations,
+    so a slow runner gets the whole limit.  Returns None or "Z" as soon as
+    the process is dead, else the last state seen at the deadline.
+    """
+    deadline = time.monotonic() + limit_s
+    state = _proc_state(pid)
+    while state not in (None, "Z") and time.monotonic() < deadline:
+        select.select([], [], [], 0.02)
+        state = _proc_state(pid)
+    return state
 
 
 def _run_loss(lab, scen, fake_host, tmp_path, monkeypatch, *,
@@ -566,24 +591,48 @@ def test_a_cleanup_after_an_exception_kills_the_whole_group(lab, tmp_path,
     def failing_watcher(proc, pgid, point, deadline):
         # wait for the host's child to exist, then fail: the cleanup of
         # the runner must kill the group, the child included
-        for _ in range(500):
+        pid_deadline = time.monotonic() + 10.0
+        while True:
             if pid_file.exists() and pid_file.read_text().strip():
                 break
+            if time.monotonic() >= pid_deadline:
+                raise RuntimeError("the host never wrote the child pid")
             select.select([], [], [], 0.01)
         raise RuntimeError("the watcher failed")
 
     monkeypatch.setattr(nl, "_watch_for_loss_point", failing_watcher)
     monkeypatch.setattr(nl, "OWRT_CHANGE", host)
     target = lab.devices["lab-r1"]
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="the watcher failed"):
         nl.apply_batch_watched(lab, target, SID, 60)
     child_pid = int(pid_file.read_text().strip())
-    for _ in range(200):
-        if not _alive(child_pid):
-            break
-        select.select([], [], [], 0.01)
-    assert not _alive(child_pid), \
-        f"the child {child_pid} of the killed group is still alive"
+    try:
+        state = _wait_until_dead(child_pid)
+        assert not _alive(child_pid), \
+            f"the child {child_pid} of the killed group is still alive " \
+            f"(state {state}) after 10 s"
+    finally:
+        # a failing assertion must not leave a `sleep 60` behind
+        try:
+            os.kill(child_pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def test_the_dead_wait_sees_a_live_process_and_then_a_dead_one():
+    """The helper waits for a deadline and reports the real state; it does
+    not pass on a live process."""
+    proc = subprocess.Popen(["/bin/sleep", "60"])
+    try:
+        started = time.monotonic()
+        state = _wait_until_dead(proc.pid, limit_s=0.2)
+        assert state not in (None, "Z"), state
+        assert time.monotonic() - started >= 0.15
+    finally:
+        proc.kill()
+        proc.wait()
+    # reaped: the pid is gone, so the wait returns at once
+    assert _wait_until_dead(proc.pid) is None
 
 
 # ---------- the state after the kill ----------

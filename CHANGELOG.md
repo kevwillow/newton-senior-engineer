@@ -13,6 +13,58 @@ Two version numbers exist and are separate:
 
 ## [Unreleased]
 
+## [1.6.5] - 2026-12-08
+
+### Added
+- Six more OpenWrt recipes, each measured on OpenWrt 25.12 and proven on lab-r1: `force-dns` sends every DNS
+  question from a zone to the router (and can refuse DNS over TLS); `zone-no-internet` takes a guest or IoT
+  network off the internet; `lan-to-zone` lets the LAN reach a guest or IoT network one way; `zone-allow` opens
+  exactly one address and port from one zone to another; `dns-block-domain` makes a domain and its sub-names stop
+  resolving; `dns-alias` gives a local name a second name. DNS over HTTPS and hard-coded DNS bypass
+  `dns-block-domain`, and its risk says so; `force-dns` catches hard-coded DNS but not DNS over HTTPS.
+- Seven more OpenWrt recipes: `ssh-hardening` (SSH on one inside interface, with a limit on login tries and an idle timeout),
+  `ssh-key-only` (SSH stops accepting passwords; applied only with hold, so the owner tests a key login before
+  confirming, and refused on a router with a second SSH server), `admin-lan-only` (the web page answers on the LAN
+  address only and plain HTTP moves to HTTPS), `wifi-settings` (a new name, key and security mode for one Wi-Fi
+  network), `block-device-schedule` (`block-device` between two times on chosen days), `static-route` (a network
+  behind another inside router) and `ipv6` (IPv6 off or back on). Five of them are proven on lab-r1 (OpenWrt 25.12.5)
+  by a lab scenario that applies and confirms them; `ssh-key-only` and `wifi-settings` have no lab scenario yet.
+  21 OpenWrt recipes in all.
+- `port-forward` version 2: the optional `from` param limits who may connect from outside to one address or network.
+- A recipe can require hold (`requires_hold`): its plan says so and an apply without `hold=true` is refused. A recipe
+  can also name a path that must be absent (`requires_unset`): the plan is refused when it exists.
+- The owner can keep one note per device on how to reach its console: `newton-router-setup NAME console TEXT` (and
+  `console --clear`). This release stores it; the recovery card in 1.6.6 will show it.
+- 13 more recipe lab scenarios in `lab/scenarios/recipes/` (21 in all), and the lab snapshot `baseline-newton-1-3-5`.
+- The test extra holds `pytest-xdist`, so the mcp and protocol suites can run in parallel (`pytest -n N`).
+
+### Fixed
+- `block-device` (shipped in 1.6.4) never confirmed on a real router: its check named the rule's comment before its
+  verdict, the router's check needs them in the order fw4 prints them, so the check failed and the router rolled every
+  block back at its deadline. The check now follows fw4's order, as do the same checks in `block-device-schedule` and
+  `lan-to-zone`, and a test pins the lines fw4 prints, measured on OpenWrt 25.12.5.
+- On a no-install router a recipe that needs a path set (`wifi-settings`, `wireguard`, `zone-no-internet`) now reads
+  it and refuses the plan when it is not set, as on an installed router; an empty secret counts as not set.
+- `newton_read` no longer flags a plain JSON line (`"data": {`) of `ubus call network.interface dump` as imitating a
+  Newton field, so the dump parses again.
+- The secret masker hides a value written right after an allowed switch value (`option PasswordAuth '0'secret`), and
+  a config line whose option name is quoted or holds a dash.
+- The `wireguard` recipe's refusal on a router with no private key shows the owner command whole. The masker
+  used to replace `"$(wg genkey)"` with a placeholder, so running the printed command stored the placeholder as the
+  key. Only that exact value of `private_key` passes; every other value is still masked.
+- The plan's printed diff is never cut at 120 bytes: the route check read a long address line cut short and missed
+  the cut networks. A line too long to print whole is refused.
+- The route check refuses when a row of the router's interface dump cannot be read, instead of skipping it, and says
+  when the masker hid a renamed interface's new name.
+- The host reads the router program's `section-was` line strictly and judges a retyped section by its old type too.
+- The router program (1.3.5) judges a section the batch retypes by its committed type as well as its new one, so a
+  change that turns, say, the management interface into another type still raises every warning the old type would.
+  The plan carries a sealed `section-was` line naming the old type. A section the batch deletes and recreates, a type
+  line written through an `@TYPE[N]` selector, and a batch that both renames and types sections in the same config
+  now need the owner's approval as an unidentified section, because Newton cannot tell exactly which section the later
+  lines change. An older change script on the host discards a plan that carries the new line, so a mixed install
+  fails closed. Update the router program with `newton-router-setup NAME upgrade`.
+
 ## [1.6.4] - 2026-12-07
 
 ### Added

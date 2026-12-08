@@ -1,0 +1,50 @@
+id = "force-dns"
+title = "Send all DNS to the router"
+summary = "Every DNS question from a zone is answered by the router, even from devices with a hard-coded DNS server."
+platform = "openwrt"
+version = 1
+risk = "LOW: every DNS question from the zone goes to the router, even from devices with hard-coded DNS; apps and browsers using DNS over HTTPS (port 443) are not caught."
+
+[params.zone]
+kind = "name"
+default = "lan"
+help = "The firewall zone whose DNS is redirected, like lan or guest."
+
+[params.dot]
+kind = "choice"
+values = ["block"]
+default = ""
+help = "Give block to also refuse DNS over TLS, port 853, to the internet."
+
+[[steps]]
+kind = "uci"
+text = """
+set firewall.{zone}_dnsredir=redirect
+set firewall.{zone}_dnsredir.name='Redirect-DNS-{zone}'
+set firewall.{zone}_dnsredir.src='{zone}'
+set firewall.{zone}_dnsredir.target='DNAT'
+set firewall.{zone}_dnsredir.proto='tcp udp'
+set firewall.{zone}_dnsredir.src_dport='53'
+set firewall.{zone}_dnsredir.dest_port='53'
+set firewall.{zone}_dnsredir.family='any'
+"""
+
+[[steps]]
+kind = "uci"
+when = "dot"
+text = """
+set firewall.{zone}_nodot=rule
+set firewall.{zone}_nodot.name='Block-DoT-{zone}'
+set firewall.{zone}_nodot.src='{zone}'
+set firewall.{zone}_nodot.dest='wan'
+set firewall.{zone}_nodot.proto='tcp'
+set firewall.{zone}_nodot.dest_port='853'
+set firewall.{zone}_nodot.target='REJECT'
+"""
+
+[[checks]]
+probe = ["uci-equals", "firewall.{zone}_dnsredir.target", "DNAT"]
+
+[[checks]]
+when = "dot"
+probe = ["uci-equals", "firewall.{zone}_nodot.target", "REJECT"]

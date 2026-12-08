@@ -1,0 +1,29 @@
+name = "rc-12-lan-to-zone"
+description = "The lan-to-zone recipe lets the router's lan zone open connections into the guest zone on lab-r1, and the guest zone still cannot open connections into lan."
+target = "lab-r1"
+reset = ["lab-r1"]
+expect = "confirmed"
+timeout = 300
+setup = ["portfwd_on", "guest_zone_on"]
+regression = "default"
+approval = true
+recipe = "lan-to-zone"
+recipe_values = { zone = "guest" }
+
+# The lab has no client in the lan zone (lab-client sits in the lab zone), so
+# the scenario reads the rendered rules and does not send traffic.
+
+[[post]]
+device = "lab-r1"
+cmd = "uci -q get firewall.lan_guest.dest"
+expect_stdout = '^guest$'
+
+[[post]]
+device = "lab-r1"
+cmd = "n=$(nft list chain inet fw4 forward_lan | grep -c 'Accept lan to guest forwarding'); echo \"lan-to-guest=$n\""
+expect_stdout = '^lan-to-guest=[1-9][0-9]*$'
+
+[[post]]
+device = "lab-r1"
+cmd = "n=$(nft list chain inet fw4 forward_guest | grep -c 'accept_to_lan'); echo \"guest-to-lan=$n\""
+expect_stdout = '^guest-to-lan=0$'

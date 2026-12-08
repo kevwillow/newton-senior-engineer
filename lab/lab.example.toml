@@ -59,7 +59,7 @@ vmid = 9102
 vm_name = "lab-r1"
 host = "10.109.0.11"
 user = "root"
-snapshot = "baseline-newton-1-3-4"   # pve_snapshot_name of the router program's version (see newton-router-setup lab-snapshot)
+snapshot = "baseline-newton-1-3-5"   # pve_snapshot_name of the router program's version (see newton-router-setup lab-snapshot)
 settle_cmd = "{ ubus call service list; ubus call network.interface dump | jsonfilter -e '@.interface[*].interface' -e '@.interface[*].up'; } | md5sum"
 
 [devices.lab-client]
@@ -772,6 +772,67 @@ sudo modprobe -r 8021q 2>/dev/null || true
 ! ip netns list | grep -qw guest && ! ip link show eth0.30 >/dev/null 2>&1
 '''
 description = "lab-client: remove namespace guest and the eth0.30 link (also after a failed run); fails if either is left."
+
+[steps.guest_zone_on]
+device = "lab-r1"
+cmd = '''
+set -e
+uci -q delete network.guest_dev || true
+uci -q delete network.guest || true
+uci -q delete dhcp.guest || true
+uci -q delete firewall.guest_zone || true
+uci -q delete firewall.guest_fwd || true
+uci -q delete firewall.guest_dhcp || true
+uci -q delete firewall.guest_dns || true
+uci set network.guest_dev=device
+uci set network.guest_dev.type='bridge'
+uci set network.guest_dev.name='br-guest'
+uci set network.guest_dev.bridge_empty='1'
+uci add_list network.guest_dev.ports='eth3.30'
+uci set network.guest=interface
+uci set network.guest.proto='static'
+uci set network.guest.device='br-guest'
+uci set network.guest.ipaddr='192.168.30.1/24'
+uci set dhcp.guest=dhcp
+uci set dhcp.guest.interface='guest'
+uci set dhcp.guest.start='100'
+uci set dhcp.guest.limit='150'
+uci set dhcp.guest.leasetime='12h'
+uci set firewall.guest_zone=zone
+uci set firewall.guest_zone.name='guest'
+uci add_list firewall.guest_zone.network='guest'
+uci set firewall.guest_zone.input='REJECT'
+uci set firewall.guest_zone.output='ACCEPT'
+uci set firewall.guest_zone.forward='REJECT'
+uci set firewall.guest_fwd=forwarding
+uci set firewall.guest_fwd.src='guest'
+uci set firewall.guest_fwd.dest='wan'
+uci set firewall.guest_dhcp=rule
+uci set firewall.guest_dhcp.name='Allow-guest-DHCP'
+uci set firewall.guest_dhcp.src='guest'
+uci set firewall.guest_dhcp.proto='udp'
+uci set firewall.guest_dhcp.dest_port='67'
+uci set firewall.guest_dhcp.target='ACCEPT'
+uci set firewall.guest_dns=rule
+uci set firewall.guest_dns.name='Allow-guest-DNS'
+uci set firewall.guest_dns.src='guest'
+uci set firewall.guest_dns.proto='tcp udp'
+uci set firewall.guest_dns.dest_port='53'
+uci set firewall.guest_dns.target='ACCEPT'
+uci commit network
+uci commit dhcp
+uci commit firewall
+/etc/init.d/network reload
+/etc/init.d/firewall reload
+i=0; while [ $i -lt 20 ]; do
+  if [ "$(ifstatus guest | jsonfilter -e '@.up')" = true ]; then break; fi
+  sleep 1; i=$((i+1))
+done
+[ "$(ifstatus guest | jsonfilter -e '@.up')" = true ] || { echo "guest_zone_on: the guest interface is not up after 20 s" >&2; exit 1; }
+[ "$(uci -q get firewall.guest_fwd.dest)" = wan ] || { echo "guest_zone_on: firewall.guest_fwd.dest is not wan" >&2; exit 1; }
+nft list chain inet fw4 forward_guest >/dev/null 2>&1 || { echo "guest_zone_on: no chain inet fw4 forward_guest after the firewall reload" >&2; exit 1; }
+'''
+description = "lab-r1: the guest zone built by direct uci (bridge br-guest on eth3.30, 192.168.30.1/24, dhcp section guest, zone guest forwarding to wan with the DHCP and DNS rules), re-runnable and verified by read-back."
 
 # The guest netns loses its default route: a client in the guest zone can no
 # longer reach the internet.  A scenario runs it before the confirm of a held

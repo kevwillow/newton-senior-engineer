@@ -74,8 +74,9 @@ ROUTE_CONNECTED_UNREADABLE = (
 )
 ROUTE_UNREADABLE_CHANGE = (
     "refused: the change has a line in the network config that Newton cannot "
-    "read, so it cannot check the change for a route that would cut the "
-    "router off; nothing planned"
+    "check, because the line does not parse or the secret masker hid part of "
+    "it (the new name in a rename, for example), so Newton cannot check the "
+    "change for a route that would cut the router off; nothing planned"
 )
 ROUTE_CONTROLLER_UNREADABLE = (
     "refused: Newton could not learn the address it reaches the router from, "
@@ -330,9 +331,18 @@ def target_network(rs: RouteSection) -> Network:
 
 
 def _row_network(address: Any, mask: Any) -> Network | None:
+    """The network one dump row gives, or None when Newton cannot read it.
+
+    A string mask is read as a number only when it is one to three ASCII
+    digits: a Unicode digit or a longer digit string makes ``int()`` raise,
+    and the text of that error can quote the router's own bytes, so such a
+    mask is unreadable like a mask of the wrong type.
+    """
     if not isinstance(address, str) or isinstance(mask, bool):
         return None
-    if isinstance(mask, str) and mask.isdigit():
+    if isinstance(mask, str):
+        if not (mask.isascii() and mask.isdigit() and len(mask) <= 3):
+            return None
         mask = int(mask)
     if not isinstance(mask, int):
         return None
@@ -343,29 +353,44 @@ def _row_network(address: Any, mask: Any) -> Network | None:
 
 
 def connected_networks(dump: Any) -> list[Network]:
-    """The networks the router is connected to, from ``network.interface dump``."""
+    """The networks the router is connected to, from ``network.interface dump``.
+
+    A dump whose ``interface`` list is empty is refused like any other
+    answer Newton cannot read: a router always holds at least the loopback
+    interface.  Interfaces that hold no address row still give ``[]``.
+    """
     interfaces = dump.get("interface") if isinstance(dump, Mapping) else None
-    if not isinstance(interfaces, list):
+    if not isinstance(interfaces, list) or not interfaces:
         raise RouteGuardError(ROUTE_CONNECTED_UNREADABLE)
     found: list[Network] = []
-
-    def add(row: Any) -> None:
-        if isinstance(row, Mapping):
-            net = _row_network(row.get("address"), row.get("mask"))
-            if net is not None:
-                found.append(net)
-
+    # the dump is router data, so a row Newton cannot read is refused, not skipped
     for entry in interfaces:
         if not isinstance(entry, Mapping):
-            continue
+            raise RouteGuardError(ROUTE_CONNECTED_UNREADABLE)
         for key in ("ipv4-address", "ipv6-address", "ipv6-prefix-assignment"):
             rows = entry.get(key)
-            if not isinstance(rows, list):
+            if rows is None:
                 continue
+            if not isinstance(rows, list):
+                raise RouteGuardError(ROUTE_CONNECTED_UNREADABLE)
             for row in rows:
-                add(row)
-                if key == "ipv6-prefix-assignment" and isinstance(row, Mapping):
-                    add(row.get("local-address"))
+                if not isinstance(row, Mapping):
+                    raise RouteGuardError(ROUTE_CONNECTED_UNREADABLE)
+                net = _row_network(row.get("address"), row.get("mask"))
+                if net is None:
+                    raise RouteGuardError(ROUTE_CONNECTED_UNREADABLE)
+                found.append(net)
+                if key != "ipv6-prefix-assignment":
+                    continue
+                local = row.get("local-address")
+                if local is None:
+                    continue
+                if not isinstance(local, Mapping):
+                    raise RouteGuardError(ROUTE_CONNECTED_UNREADABLE)
+                local_net = _row_network(local.get("address"), local.get("mask"))
+                if local_net is None:
+                    raise RouteGuardError(ROUTE_CONNECTED_UNREADABLE)
+                found.append(local_net)
     return found
 
 

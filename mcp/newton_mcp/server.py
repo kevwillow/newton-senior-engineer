@@ -81,7 +81,14 @@ from .adapters.ssh_cli import (
     user_grammar,
 )
 from .plan import compute_plan_hash
-from .policy import classify, parse_section_fact_line
+from .policy import (
+    ANON_SECTION_RE,
+    CONFIG_NAME_RE,
+    SECTION_NAME_RE,
+    SECTION_TYPE_RE,
+    classify,
+    parse_section_fact_line,
+)
 from .probes import validate_probes, write_probe_file
 
 
@@ -235,6 +242,11 @@ READ_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:/@+[\]-]+$")
 # setup's inventory rules (scripts/newton-router-setup load_inventory).
 INVENTORY_PATH_RE = re.compile(r"[A-Za-z0-9_./-]+")
 INVENTORY_ZONE_RE = re.compile(r"[A-Za-z0-9_-]{1,32}")
+# The owner's console note: 1 to 200 printable ASCII characters (0x20 to
+# 0x7E) without the double quote and the backslash (the setup writes the
+# value inside double quotes).  A leading or trailing space is refused
+# separately, by the loader.
+CONSOLE_NOTE_RE = re.compile(r"[ -!#-\[\]-~]{1,200}")
 IP_OPTIONS = {"-4", "-6", "-s", "-d"}
 IP_OBJECTS = {"addr", "address", "route", "link", "neigh", "rule"}
 IP_ACTIONS = {"show", "list"}
@@ -337,6 +349,8 @@ class Device:
     # is set only on a no-install device and holds one value, "declined"
     # (the owner said no).  None means the owner was never asked.
     installed_offer: str | None = None
+    # owner-written note, never set by a tool
+    console: str | None = None
 
     @property
     def destination(self) -> str:
@@ -813,6 +827,20 @@ def load_inventory(path: Path | None = None) -> dict[str, Device]:
                 or not 1 <= https_port <= 65535
             ):
                 raise NewtonError(f"device {name}: https_port must be 1..65535")
+        # The owner's own note about this router's console.  It is read
+        # and kept as written; nothing else in Newton writes it.
+        console = raw.get("console")
+        if console is not None:
+            if (
+                not isinstance(console, str)
+                or CONSOLE_NOTE_RE.fullmatch(console) is None
+                or console != console.strip(" ")
+            ):
+                raise NewtonError(
+                    f"device {name}: console must be 1 to 200 printable ASCII "
+                    "characters, with no quote or backslash, and no leading or "
+                    "trailing space"
+                )
         devices[name] = Device(
             name, platform, host, user, auth, port, password_file,
             os.path.expanduser(proxy) if proxy else None,
@@ -827,6 +855,7 @@ def load_inventory(path: Path | None = None) -> dict[str, Device]:
             https_spki=https_spki, https_host=https_host,
             https_port=https_port,
             installed_offer=installed_offer,
+            console=console,
         )
     # (SPEC-1.4 section 7) the write entries of one domain name the
     # device that stands for it, and that device names itself.
@@ -2866,8 +2895,15 @@ class NewtonService:
                 parsed_fact = parse_section_fact(section_line)
                 if parsed_fact is not None:
                     section_facts[parsed_fact[0]] = parsed_fact[1]
+            # the type each retyped section had, as the router reported it
+            committed_types = {
+                (config, section): committed_type
+                for config, section, committed_type in parsed["sections_was"]
+            }
             if _deleted_values is None:
-                decision = classify(device, uci_batch, parsed["diff"], section_facts)
+                decision = classify(
+                    device, uci_batch, parsed["diff"], section_facts, committed_types=committed_types
+                )
             else:
                 decision = classify(
                     device,
@@ -2875,6 +2911,7 @@ class NewtonService:
                     parsed["diff"],
                     section_facts,
                     deleted_values=_deleted_values,
+                    committed_types=committed_types,
                 )
         except ValueError as exc:
             raise NewtonError(str(exc)) from exc
@@ -3273,13 +3310,18 @@ class NewtonService:
         approval gate, the leash, the hold and the undo all apply
         unchanged.
 
-        Two preconditions are checked on an installed router: the
+        Three preconditions are checked on an installed router: the
         packages the recipe needs (Newton installs none: a missing one
-        refuses the plan with the ``apk add`` line for the owner) and
-        the UCI paths the recipe needs to hold a value (a path that is
-        not set refuses the plan with the owner's own command).  A
-        router Newton cannot install on skips both: the result then says
-        which preconditions were not checked.
+        refuses the plan with the ``apk add`` line for the owner), the
+        UCI paths the recipe needs to hold a value (a path that is not
+        set refuses the plan with the owner's own command) and the UCI
+        paths that must not be there (a path that exists refuses the
+        plan).  On a router Newton cannot install on only the UCI paths
+        that must hold a value are checked, over the router's own web
+        API, with the same words; the packages and the paths that must
+        not be there are not (that lane reports a refused read the same
+        way as a missing path), and the result says which preconditions
+        were not checked.
         """
         device = self.device_for("newton_plan_recipe", device_name)
         try:
@@ -3288,8 +3330,22 @@ class NewtonService:
         except _recipes.RecipeError as exc:
             raise NewtonError(str(exc)) from exc
         recipe_id = loaded["id"]
+        # no router read before the owner's yes: without a chat yes and
+        # without a live grant that could waive it, refuse here.  Whether a
+        # grant covers the change can depend on the section types the router
+        # holds, so that, and the explanation, are decided later by plan()
+        # or the no-install flow, exactly as for a plain plan.
+        if owner_confirmed_in_chat is not True and not _grant_can_waive_chat(
+            device_name
+        ):
+            raise NewtonError(OWNER_CONFIRMATION_HELP)
         no_install = device.access == "no-install"
         if no_install:
+            if loaded.get("requires_hold") is True:
+                raise NewtonError(
+                    f"recipe {recipe_id}: this recipe needs hold=true, which "
+                    "only the installed mode has; nothing planned"
+                )
             # A recipe whose safety rests on something the no-install
             # mode does not read refuses there, before any device call.
             if loaded.get("noinstall") == "refuse":
@@ -3297,10 +3353,23 @@ class NewtonService:
                     f"recipe {recipe_id}: this recipe refuses the no-install "
                     f"mode: {loaded['noinstall_reason']}; nothing planned"
                 )
+            # The paths are read over the router's own web API, as they
+            # are on an installed router; the packages cannot be read
+            # there, so they stay unchecked and the result says so.
+            self._check_recipe_paths(device_name, recipe_id, resolved)
         else:
             self._check_recipe_preconditions(
                 device_name, recipe_id, loaded, resolved
             )
+        recipe_record: dict[str, Any] = {
+            "id": recipe_id,
+            "version": loaded["version"],
+            "title": loaded["title"],
+            "risk": loaded["risk"],
+            "sha256": loaded["sha256"],
+        }
+        if loaded.get("requires_hold") is True:
+            recipe_record["requires_hold"] = True
         planned = self.plan(
             device_name,
             resolved["uci_batch"],
@@ -3309,24 +3378,25 @@ class NewtonService:
             _tool="newton_plan_recipe",
             explanation=explanation,
             owner_confirmed_in_chat=owner_confirmed_in_chat,
-            _recipe={
-                "id": recipe_id,
-                "version": loaded["version"],
-                "title": loaded["title"],
-                "risk": loaded["risk"],
-                "sha256": loaded["sha256"],
-            },
+            _recipe=recipe_record,
         )
         result: dict[str, Any] = {
             **planned,
             "recipe": recipe_id,
             "recipe_version": loaded["version"],
         }
+        if loaded.get("requires_hold") is True:
+            result["requires_hold"] = True
+            result["hold_note"] = (
+                "This recipe must be applied with hold=true: test the change "
+                "(for example log in again) before you confirm it."
+            )
         if no_install:
-            # the router was not read: the owner sees what was not checked
+            # the packages and the must-not-exist paths were not read: the
+            # owner sees what was not checked
             result["preconditions_unchecked"] = [
                 *loaded["packages"],
-                *resolved["requires_set"],
+                *resolved["requires_unset"],
             ]
             # The rule the recipe suggests cannot be run here: newton-rules
             # refuses a no-install device, so no rule command is handed out
@@ -3346,11 +3416,12 @@ class NewtonService:
         loaded: dict[str, Any],
         resolved: dict[str, Any],
     ) -> None:
-        """The two preconditions of a recipe on an installed router.
+        """The three preconditions of a recipe on an installed router.
 
-        The packages it needs, and the UCI paths that must hold a value.
-        The reads' output never reaches a result or a message: a refusal
-        names the package or the path and the command the owner runs.
+        The packages it needs, the UCI paths that must hold a value, and
+        the UCI paths that must NOT be there.  The reads' output never
+        reaches a result or a message: a refusal names the package or the
+        path and the command the owner runs.
         """
         missing: list[str] = []
         for package in loaded["packages"]:
@@ -3366,11 +3437,51 @@ class NewtonService:
                 f"{', '.join(missing)}; the owner runs: apk add "
                 f"{' '.join(missing)}; nothing planned"
             )
+        self._check_recipe_paths(device_name, recipe_id, resolved)
+        for path in resolved["requires_unset"]:
+            read = self.read(device_name, f"uci get {path}")
+            exit_code = read.get("exit_code") if isinstance(read, dict) else None
+            if exit_code == 0:
+                # the path is there: what the read answered is never shown
+                raise NewtonError(
+                    f"recipe {recipe_id}: {path} exists on the router, and this "
+                    "recipe needs it absent; nothing planned"
+                )
+            if exit_code != 1 or _read_text(
+                read.get("stdout") if isinstance(read, dict) else None
+            ):
+                # anything but "exit 1 and nothing on stdout" is an answer
+                # Newton cannot read as absent: the plan is refused, and
+                # what the read answered is never shown
+                raise NewtonError(
+                    f"recipe {recipe_id}: Newton could not check {path}; "
+                    "nothing planned"
+                )
+
+    def _check_recipe_paths(
+        self,
+        device_name: str,
+        recipe_id: str,
+        resolved: dict[str, Any],
+    ) -> None:
+        """The UCI paths a recipe needs to hold a value, in both modes.
+
+        A path that is not set refuses the plan with the command the
+        owner runs.  The read's output never reaches a result or a
+        message: a refusal names the path, never what was read.  A read
+        that cannot be made raises, so a plan is never built on a value
+        nobody saw.
+        """
         for path in resolved["requires_set"]:
             read = self.read(device_name, f"uci get {path}")
-            if read.get("exit_code") != 0 or not _read_text(
-                read.get("stdout")
-            ).strip():
+            text = _read_text(read.get("stdout")).strip()
+            # an option that exists but is empty reads as the placeholder
+            # the scrub gives an empty secret value: that is not set either
+            if (
+                read.get("exit_code") != 0
+                or not text
+                or text == f"<redacted:{_redact.fingerprint(path, '')}>"
+            ):
                 raise NewtonError(
                     f"recipe {recipe_id}: {path} is not set; the owner runs on "
                     f"the router: {resolved['owner_command']}; nothing planned"
@@ -3846,6 +3957,14 @@ class NewtonService:
         stored_plan_hash = record.get("plan_hash")
         if not isinstance(stored_plan_hash, str) or not hmac.compare_digest(stored_plan_hash, actual_plan_hash):
             raise NewtonError("plan record was modified or is invalid; plan again")
+        if (
+            record.get("recipe", {}).get("requires_hold") is True
+            and hold is not True
+        ):
+            raise NewtonError(
+                "this plan's recipe requires hold=true: apply it with "
+                "hold=true, test the change, then confirm it; nothing applied"
+            )
         timeout_s = record.get("timeout_s")
         probes_record = record.get("probes")
         base_hash = record.get("base_hash")
@@ -4821,17 +4940,44 @@ PROFILE_LINE_RE = re.compile(r"^PROFILE (lab|prod)\s*$", re.MULTILINE)
 APPROVAL_LINE_RE = re.compile(r"^APPROVAL (required|not-required)\s*$", re.MULTILINE)
 PLANDIGEST_LINE_RE = re.compile(r"^PLANDIGEST ([0-9a-f]{64})\s*$", re.MULTILINE)
 SECTION_LINE_RE = re.compile(r"^SECTION (.+)$", re.MULTILINE)
+# every line of the head that starts with the word, whatever follows it: each
+# one must be exactly the grammar below, or the plan is refused
+SECTION_WAS_LINE_RE = re.compile(r"^section-was.*$", re.MULTILINE | re.IGNORECASE)
 LEASH_LINE_RE = re.compile(r"^LEASH (.+)$", re.MULTILINE)
+
+
+def parse_section_was_line(line: str) -> tuple[str, str, str] | None:
+    """Parse one ``SECTION-WAS <cfg> <section> <committed type>`` plan line.
+
+    Exactly one space between the four tokens and nothing after the last
+    one; every field matches the grammar the ``section`` fact lines use, and
+    the type is never the program's empty marker ``-``.  None for anything
+    else: the caller refuses the plan rather than guess.
+    """
+    if not line.startswith("SECTION-WAS"):
+        return None
+    fields = line[len("SECTION-WAS"):].split(" ")
+    if len(fields) != 4 or fields[0] != "":
+        return None
+    _, config, section, committed_type = fields
+    if not CONFIG_NAME_RE.fullmatch(config):
+        return None
+    if not (SECTION_NAME_RE.fullmatch(section) or ANON_SECTION_RE.fullmatch(section)):
+        return None
+    if committed_type == "-" or not SECTION_TYPE_RE.fullmatch(committed_type):
+        return None
+    return config, section, committed_type
 
 
 def parse_plan(output: str) -> dict[str, Any] | None:
     """Parse the plan-branch owrt-change.sh output (design 3.5b/7.1).
 
     After STAGED the script echoes BASEHASH, PROBES <n> <sha>, PROFILE,
-    SECTION lines, LEASH lines, APPROVAL required|not-required and
-    PLANDIGEST <64hex>, then the masked diff.  A missing or malformed line
-    (a digest that is not 64 hex, an APPROVAL that is neither word) is an
-    error, not a guess: None comes back and plan() refuses.
+    SECTION lines, SECTION-WAS lines, LEASH lines, APPROVAL
+    required|not-required and PLANDIGEST <64hex>, then the masked diff.  A
+    missing or malformed line (a digest that is not 64 hex, an APPROVAL
+    that is neither word) is an error, not a guess: None comes back and
+    plan() refuses.
     """
     backup = parse_backup(output)
     staged = re.search(r"^STAGED\s+session=([0-9a-f]{32})\b", output, re.MULTILINE)
@@ -4850,6 +4996,26 @@ def parse_plan(output: str) -> dict[str, Any] | None:
         return None
     diff = block.group(1).rstrip("\n")
     configs = sorted({_safe_config_name(m.group(1)) for line in diff.splitlines() if (m := re.match(r"^[-@^+]?([a-z0-9_-]+)\.", line.strip()))})
+    # The committed types the router reported for retyped sections.  These lines are
+    # sealed output, not hash-bound, so the host validates them itself and refuses
+    # anything it cannot read exactly: the router prints one line per section, right
+    # after the section line of the same (config, section).
+    section_keys = set()
+    for match in SECTION_LINE_RE.finditer(head):
+        parsed_fact = parse_section_fact_line(match.group(1))
+        if parsed_fact is not None:
+            section_keys.add(parsed_fact[0])
+    sections_was: list[tuple[str, str, str]] = []
+    seen_was: set[tuple[str, str]] = set()
+    for match in SECTION_WAS_LINE_RE.finditer(head):
+        entry = parse_section_was_line(match.group(0))
+        if entry is None:
+            return None
+        key = (entry[0], entry[1])
+        if key in seen_was or key not in section_keys:
+            return None
+        seen_was.add(key)
+        sections_was.append(entry)
     # The staged-config check.  Exactly one well-formed line before the diff, else
     # the result is "not-checked": a missing or odd report is never read as a pass.
     reports = list(STAGEDCHECK_LINE_RE.finditer(head))
@@ -4877,6 +5043,8 @@ def parse_plan(output: str) -> dict[str, Any] | None:
         "probes_sha": probes_line.group(2),
         "profile": profile.group(1),
         "sections": [m.group(1) for m in SECTION_LINE_RE.finditer(head)],
+        # the host's own working value: never in the plan record, the plan hash or a tool result
+        "sections_was": sections_was,
         "leash": [m.group(1) for m in LEASH_LINE_RE.finditer(head)],
         "approval_required": approval.group(1) == "required",
         "digest": digest.group(1),

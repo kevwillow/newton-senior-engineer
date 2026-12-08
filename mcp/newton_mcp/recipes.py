@@ -59,8 +59,8 @@ PLACEHOLDER_RE = re.compile(r"\{([a-z][a-z0-9_]{0,31})\}")
 #: The keys of the header of a recipe file.
 HEADER_KEYS = frozenset({
     "id", "title", "summary", "platform", "version", "risk",
-    "packages", "requires_set", "owner_command", "suggest_rule",
-    "noinstall", "noinstall_reason",
+    "packages", "requires_set", "requires_unset", "owner_command", "suggest_rule",
+    "noinstall", "noinstall_reason", "requires_hold",
     "params", "steps", "checks",
 })
 #: The keys the header needs.
@@ -573,6 +573,16 @@ def _check(recipe_id: str, data: Any) -> dict[str, Any]:
     for path in requires_set:
         _text(path, MAX_TEXT, "a requires_set path", recipe_id)
 
+    requires_unset = data.get("requires_unset", [])
+    if not isinstance(requires_unset, list) or not all(
+        isinstance(path, str) and path for path in requires_unset
+    ):
+        raise RecipeError(
+            f"recipe {recipe_id}: the requires_unset must be a list of UCI paths"
+        )
+    for path in requires_unset:
+        _text(path, MAX_TEXT, "a requires_unset path", recipe_id)
+
     owner_command = _text(
         data.get("owner_command", ""), MAX_TEXT, "owner_command", recipe_id
     )
@@ -605,6 +615,12 @@ def _check(recipe_id: str, data: Any) -> dict[str, Any]:
             MAX_NOINSTALL_REASON,
             "noinstall_reason",
             recipe_id,
+        )
+
+    requires_hold = data.get("requires_hold", False)
+    if not isinstance(requires_hold, bool):
+        raise RecipeError(
+            f"recipe {recipe_id}: requires_hold must be true or false"
         )
 
     raw_params = data.get("params", {})
@@ -645,6 +661,8 @@ def _check(recipe_id: str, data: Any) -> dict[str, Any]:
             used.add(_when_param(check["when"]))
     for path in requires_set:
         used |= _placeholders(path)
+    for path in requires_unset:
+        used |= _placeholders(path)
     used |= _placeholders(owner_command)
     used |= _placeholders(suggest_rule)
 
@@ -669,8 +687,10 @@ def _check(recipe_id: str, data: Any) -> dict[str, Any]:
         "risk": risk,
         "packages": list(packages),
         "requires_set": list(requires_set),
+        "requires_unset": list(requires_unset),
         "owner_command": owner_command,
         "suggest_rule": suggest_rule,
+        "requires_hold": requires_hold,
         "params": params,
         "steps": steps,
         "checks": checks,
@@ -725,7 +745,7 @@ def list_recipes(platform: str) -> list[dict[str, Any]]:
     directory = recipes_dir()
     if not directory.is_dir():
         return listed
-    for path in sorted(directory.glob("*.toml")):
+    for path in sorted(directory.glob("*.toml"), key=lambda p: p.stem):
         stem = path.stem
         try:
             recipe = load_recipe(stem)
@@ -782,10 +802,10 @@ def _check_value(name: str, spec: dict[str, Any], value: str) -> str:
 def resolve(recipe: dict[str, Any], values: dict[str, str] | None) -> dict[str, Any]:
     """Resolve a recipe against the values the caller named.
 
-    Returns ``{"uci_batch", "probes", "requires_set", "owner_command",
-    "suggest_rule"}``, all of them with the values substituted.  A value
-    that its kind refuses is refused by the name of its param, and the
-    value itself is never echoed.
+    Returns ``{"uci_batch", "probes", "requires_set", "requires_unset",
+    "owner_command", "suggest_rule"}``, all of them with the values
+    substituted.  A value that its kind refuses is refused by the name of
+    its param, and the value itself is never echoed.
 
     A step (and a check) is used when its ``when`` says so: the bare form
     waits for the param to be given, and the form with a value waits for
@@ -898,6 +918,10 @@ def resolve(recipe: dict[str, Any], values: dict[str, str] | None) -> dict[str, 
     for path in recipe["requires_set"]:
         needs_given(_placeholders(path), "requires_set")
         requires_set.append(_substitute(path, effective))
+    requires_unset: list[str] = []
+    for path in recipe["requires_unset"]:
+        needs_given(_placeholders(path), "requires_unset")
+        requires_unset.append(_substitute(path, effective))
     needs_given(_placeholders(recipe["owner_command"]), "owner_command")
     needs_given(_placeholders(recipe["suggest_rule"]), "suggest_rule")
 
@@ -905,6 +929,7 @@ def resolve(recipe: dict[str, Any], values: dict[str, str] | None) -> dict[str, 
         "uci_batch": uci_batch,
         "probes": probe_list,
         "requires_set": requires_set,
+        "requires_unset": requires_unset,
         "owner_command": _substitute(recipe["owner_command"], effective),
         "suggest_rule": _substitute(recipe["suggest_rule"], effective),
     }

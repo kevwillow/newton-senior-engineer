@@ -1,0 +1,44 @@
+id = "wifi-settings"
+title = "Change a Wi-Fi network's name and password"
+summary = "Gives one existing Wi-Fi network a new name, a new passphrase and the security mode you choose, and turns the network on."
+platform = "openwrt"
+version = 1
+risk = "MEDIUM: every device on that Wi-Fi drops and rejoins with the new key; run it from a wired machine; sae locks out WPA2-only devices; the network is turned on."
+requires_set = ["wireless.{iface}.device"]
+owner_command = "create the Wi-Fi network in LuCI first"
+
+[params.iface]
+kind = "name"
+help = "The wifi-iface section of the Wi-Fi network, like default_radio1."
+
+[params.ssid]
+kind = "wifi_ssid"
+help = "The new name of the Wi-Fi network: 1 to 32 printable characters."
+
+[params.key]
+kind = "wifi_key"
+help = "The new passphrase, 8 to 63 printable characters, no quote and no backslash."
+
+[params.encryption]
+kind = "choice"
+values = ["sae", "sae-mixed", "psk2"]
+default = "sae-mixed"
+help = "The security mode: sae (WPA3 only), sae-mixed (WPA2 and WPA3) or psk2 (WPA2 only)."
+
+[[steps]]
+kind = "uci"
+text = """
+set wireless.{iface}.ssid='{ssid}'
+set wireless.{iface}.encryption='{encryption}'
+set wireless.{iface}.key='{key}'
+set wireless.{iface}.disabled='0'
+"""
+
+[[checks]]
+probe = ["uci-equals", "wireless.{iface}.ssid", "{ssid}"]
+
+[[checks]]
+probe = ["uci-equals", "wireless.{iface}.encryption", "{encryption}"]
+
+[[checks]]
+probe = ["uci-equals", "wireless.{iface}.disabled", "0"]

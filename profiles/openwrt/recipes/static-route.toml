@@ -1,0 +1,56 @@
+id = "static-route"
+title = "Add a route to a network behind another router"
+summary = "The router reaches a network that sits behind another router on the inside."
+platform = "openwrt"
+version = 1
+requires_unset = ["network.{name}"]
+risk = "HIGH: a route on the admin interface may need approval; the router undoes a route that cuts Newton off; any other route stays, so the owner checks the gateway."
+
+[params.name]
+kind = "name"
+help = "The UCI section name of the route, like lab_net. It must be new: to change a route, remove it first."
+
+[params.interface]
+kind = "name"
+help = "The logical interface the route goes out of, like lan."
+
+[params.target]
+kind = "net4"
+help = "The network behind the other router, with no host bits, like 192.0.2.0/24."
+
+[params.gateway]
+kind = "ipv4"
+help = "The address of the other router, the next hop of the route."
+
+[params.metric]
+kind = "int"
+min = 0
+max = 9999
+default = ""
+help = "The preference of the route; without it the router keeps its own default."
+
+[[steps]]
+kind = "uci"
+text = """
+set network.{name}=route
+set network.{name}.interface='{interface}'
+set network.{name}.target='{target}'
+set network.{name}.gateway='{gateway}'
+"""
+
+[[steps]]
+kind = "uci"
+when = "metric"
+text = """
+set network.{name}.metric='{metric}'
+"""
+
+[[checks]]
+probe = ["uci-equals", "network.{name}.gateway", "{gateway}"]
+
+[[checks]]
+probe = ["uci-equals", "network.{name}.target", "{target}"]
+
+[[checks]]
+when = "metric"
+probe = ["uci-equals", "network.{name}.metric", "{metric}"]
