@@ -68,6 +68,11 @@ jobs:
           mkdir -p "$PYTEST_DEBUG_TEMPROOT"
           if [ "$SUITE" = mcp ]; then
             cd mcp && .venv/bin/python -m pytest -q -p no:cacheprovider
+          elif [ "$SUITE" = tests/protocol ]; then
+            # These two check that uv.lock matches the shipped pins; this job upgrades uv.lock on purpose.
+            mcp/.venv/bin/python -m pytest "$SUITE" -q -p no:cacheprovider \
+              --deselect tests/protocol/test_newton_install_lock.py::test_every_runtime_package_of_uv_lock_is_pinned_with_its_wheel_hashes_f2 \
+              --deselect tests/protocol/test_setup_doc_commands.py::test_lock_file_has_no_wheel_newer_than_cp314
           else
             mcp/.venv/bin/python -m pytest "$SUITE" -q -p no:cacheprovider
           fi
