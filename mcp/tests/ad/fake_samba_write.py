@@ -31,8 +31,8 @@ measurements of SPEC-1.4-REQUEST section 9):
 * ``add`` with ``unicodePwd`` works, and ``delete`` works;
 * ``msDS-ReplAttributeMetaData`` is in no object, so it reads nothing;
 * ``ldb.binary_encode`` returns text, not bytes;
-* ``LoadParm.get(name)`` raises a ``KeyError`` for a name it does not
-  hold;
+* ``LoadParm.get(name)`` answers None for a name it does not hold
+  (measured on Samba 4.22.11, 2026-12-11; nothing is raised);
 * every value of an attribute of a result is bytes, and a result holds
   the attributes the search named and nothing else;
 * a search with the ``extended_dn:<critical>:1`` control answers every
@@ -520,8 +520,8 @@ def _in_scope(dn: str, base: str, scope: int) -> bool:
 class FakeLoadParm:
     """The loadparm of the fake DC.
 
-    An option the loadparm does not hold raises a ``KeyError``, the way
-    the real binding does (measured on the lab DC).
+    An option the loadparm does not hold answers None, the way the real
+    binding does (measured on the lab DC, Samba 4.22.11, 2026-12-11).
     """
 
     def __init__(self) -> None:
@@ -531,9 +531,7 @@ class FakeLoadParm:
         self.loaded = True
 
     def get(self, name: str, default: Any = None) -> Any:
-        if name not in PARM:
-            raise KeyError(name)
-        return PARM[name]
+        return PARM.get(name)
 
 
 class FakeCredentials:

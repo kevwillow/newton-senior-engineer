@@ -36,8 +36,9 @@ from ..model import (
     UnknownReason,
 )
 from ..values import (
-    DS_HEURISTICS_ADMINSD_EXCLUDE,
-    DS_HEURISTICS_ADMINSD_MASK,
+    DS_HEURISTICS_ADMINSD_EXCLUSION_MASK,
+    DS_HEURISTICS_TENTH_CHAR,
+    DS_HEURISTICS_TWENTIETH_CHAR,
     DS_HEURISTICS_BLOCK_ANONYMOUS_OPS,
     DS_HEURISTICS_LIST_OBJECT,
     TRUST_ATTRIBUTE_FOREST_TRANSITIVE,
@@ -1304,7 +1305,7 @@ _SPEC_43 = Spec(
     id="AD-A-43",
     title="Anonymous LDAP and the dSHeuristics of the directory service",
     severity=Severity.MEDIUM,
-    maps_to=("MS-ADTS 7.1.1.2.4.1.2", "ANSSI (unverified)"),
+    maps_to=("MS-ADTS 6.1.1.2.4.1.2", "ANSSI (unverified)"),
     fix=Fix(
         windows=FixStep(
             summary=(
@@ -1315,12 +1316,16 @@ _SPEC_43 = Spec(
                 "the default and blocks them as well, and leave the other "
                 "positions the value they have. A directory service that "
                 "hides the objects that are not needed from a list holds a 1 "
-                "at position 3; that is hardening and not the default."
+                "at position 3; that is hardening and not the default. A "
+                "character other than 0 at position 16 (dwAdminSDExMask) "
+                "sets bits of a mask whose effect MS-ADTS 3.1.1.6.1 "
+                "(AdminSDHolder) specifies: set it to 0."
             ),
             commands=(),
             changes=(
                 "the dSHeuristics attribute of the directory service object of "
-                "the configuration naming context: the character at position 7"
+                "the configuration naming context: the character at position 7, "
+                "and at position 16 when it is not 0"
             ),
             revert=(
                 "set the attribute back to the value it had before the change"
@@ -1335,12 +1340,16 @@ _SPEC_43 = Spec(
                 "the default and blocks them as well, and leave the other "
                 "positions the value they have. A directory service that "
                 "hides the objects that are not needed from a list holds a 1 "
-                "at position 3; that is hardening and not the default."
+                "at position 3; that is hardening and not the default. A "
+                "character other than 0 at position 16 (dwAdminSDExMask) "
+                "sets bits of a mask whose effect MS-ADTS 3.1.1.6.1 "
+                "(AdminSDHolder) specifies: set it to 0."
             ),
             commands=(),
             changes=(
                 "the dSHeuristics attribute of the directory service object of "
-                "the configuration naming context: the character at position 7"
+                "the configuration naming context: the character at position 7, "
+                "and at position 16 when it is not 0"
             ),
             revert=(
                 "set the attribute back to the value it had before the change"
@@ -1366,7 +1375,7 @@ def _evaluate_43(document: Document, spec: Spec) -> CheckResult:
             )
     findings: list[Finding] = []
     # The heuristic of the anonymous operations is the seventh
-    # character (MS-ADTS 7.1.1.2.4.1.2).  A 2 there allows the
+    # character (MS-ADTS 6.1.1.2.4.1.2).  A 2 there allows the
     # anonymous operations; every other value, the absence of the
     # attribute included, is the default and blocks them.
     anonymous = positions.get(DS_HEURISTICS_BLOCK_ANONYMOUS_OPS, 0)
@@ -1393,27 +1402,25 @@ def _evaluate_43(document: Document, spec: Spec) -> CheckResult:
     # The heuristic that hides the objects that are not needed from a
     # list is off by default: it is hardening, so it is noted and not
     # judged.
-    for position in (DS_HEURISTICS_ADMINSD_MASK, DS_HEURISTICS_ADMINSD_EXCLUDE):
-        if position not in positions:
-            continue
-        if positions[position] == 1:
-            continue
+    mask = positions.get(DS_HEURISTICS_ADMINSD_EXCLUSION_MASK, 0)
+    if mask:
         findings.append(
             Finding(
                 check_id=spec.id,
                 severity=spec.severity,
                 title=(
-                    "The heuristic that protects the AdminSDHolder objects is "
-                    "not set"
+                    "The AdminSDHolder mask of dSHeuristics (position 16) is "
+                    "not 0"
                 ),
                 objects=(
                     Affected(
                         dn=row.dn,
                         evidence=(
-                            f"the heuristic at position {position} is "
-                            f"{positions[position]} and not 1, so the objects "
-                            "of the AdminSDHolder are not protected the way "
-                            "the domain should protect them"
+                            "the heuristic at position "
+                            f"{DS_HEURISTICS_ADMINSD_EXCLUSION_MASK} "
+                            f"(dwAdminSDExMask) is {mask:x} and not 0; MS-ADTS "
+                            "3.1.1.6.1 (AdminSDHolder) specifies the effect "
+                            "of that mask"
                         ),
                     ),
                 ),
@@ -1424,8 +1431,9 @@ def _evaluate_43(document: Document, spec: Spec) -> CheckResult:
     read_positions = {
         DS_HEURISTICS_LIST_OBJECT,
         DS_HEURISTICS_BLOCK_ANONYMOUS_OPS,
-        DS_HEURISTICS_ADMINSD_MASK,
-        DS_HEURISTICS_ADMINSD_EXCLUDE,
+        DS_HEURISTICS_ADMINSD_EXCLUSION_MASK,
+        DS_HEURISTICS_TENTH_CHAR,
+        DS_HEURISTICS_TWENTIETH_CHAR,
     }
     unknown = {
         index: value

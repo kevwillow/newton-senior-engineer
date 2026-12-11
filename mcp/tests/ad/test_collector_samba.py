@@ -265,7 +265,9 @@ def test_the_document_never_carries_a_password_attribute(
     assert result.status == "ok"
     assert result.rows
     for row in result.rows:
-        assert set(row.a) <= {"objectSid"}
+        # The two attributes the query names; a real DC answers both
+        # (measured 2026-12-11), and no password attribute is either.
+        assert set(row.a) <= {"objectSid", "distinguishedName"}
 
 
 # ---- the status and the error code -----------------------------------------
@@ -2380,15 +2382,15 @@ def test_the_items_of_a_template_count_against_the_byte_budget(
 # ---- the loadparm ----------------------------------------------------------
 
 
-def test_the_fake_raises_for_an_option_the_loadparm_does_not_hold(fake) -> None:
-    """The loadparm raises a KeyError for an option it does not hold.
+def test_the_fake_answers_none_for_an_option_the_loadparm_does_not_hold(fake) -> None:
+    """The loadparm answers None for an option it does not hold.
 
-    The real binding does, and the collector has to live with it.
+    The real binding does (measured on Samba 4.22.11, 2026-12-11; it
+    raises nothing), and the collector has to live with it.
     """
     lp = fake_samba.FakeLoadParm()
 
-    with pytest.raises(KeyError):
-        lp.get("no such option")
+    assert lp.get("no such option") is None
 
 
 def test_a_setting_that_the_loadparm_does_not_hold_is_unavailable(
@@ -2396,7 +2398,7 @@ def test_a_setting_that_the_loadparm_does_not_hold_is_unavailable(
 ) -> None:
     """A parameter the loadparm does not hold is reported as unavailable.
 
-    The collector catches the KeyError of the binding and reports the
+    The binding answers None for it, and the collector reports the
     setting as unavailable, so the run still produces a document.
     """
     del fake.PARM["server signing"]

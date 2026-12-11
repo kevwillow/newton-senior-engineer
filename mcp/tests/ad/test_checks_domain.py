@@ -118,6 +118,8 @@ def test_constants() -> None:
     assert values.TRUST_ATTRIBUTE_WITHIN_FOREST == 0x20
     assert values.TRUST_ATTRIBUTE_TREAT_AS_EXTERNAL == 0x40
     assert values.TRUST_ATTRIBUTE_USES_RC4_ENCRYPTION == 0x80
+    # [MS-ADTS] 6.1.6.7.9 trustAttributes (read 2026-12-11): TANT 0x1, TAUO 0x2,
+    # TAQD 0x4, TAFT 0x8, TACO 0x10, TAWF 0x20, TATE 0x40, TARC 0x80.
     assert values.TRUST_ATTRIBUTE_FLAGS == {
         0x00000001: "NON_TRANSITIVE",
         0x00000002: "UPLEVEL_ONLY",
@@ -128,10 +130,15 @@ def test_constants() -> None:
         0x00000040: "TREAT_AS_EXTERNAL",
         0x00000080: "USES_RC4_ENCRYPTION",
     }
+    # [MS-ADTS] 6.1.1.2.4.1.2 dSHeuristics (read 2026-12-11), 1-based
+    # character positions: 3 fDoListObject, 7 fLDAPBlockAnonOps,
+    # 10 tenthChar (must be "1"), 16 dwAdminSDExMask, 20 twentiethChar
+    # (must be "2").
     assert values.DS_HEURISTICS_LIST_OBJECT == 3
     assert values.DS_HEURISTICS_BLOCK_ANONYMOUS_OPS == 7
-    assert values.DS_HEURISTICS_ADMINSD_MASK == 10
-    assert values.DS_HEURISTICS_ADMINSD_EXCLUDE == 20
+    assert values.DS_HEURISTICS_TENTH_CHAR == 10
+    assert values.DS_HEURISTICS_ADMINSD_EXCLUSION_MASK == 16
+    assert values.DS_HEURISTICS_TWENTIETH_CHAR == 20
     assert values.ds_heuristics_positions("0010001001") == {
         1: 0,
         2: 0,
@@ -1094,16 +1101,50 @@ def test_ad_a_43_finds_a_directory_service_that_allows_anonymous() -> None:
     assert "allows" in result.findings[0].title
 
 
-def test_ad_a_43_finds_a_mask_of_the_admin_sd_that_is_not_one() -> None:
-    """The masks of the AdminSDHolder protection must be 1."""
+def _heuristics(**chars: str) -> str:
+    """A dSHeuristics string of 20 characters, all "0" but the check
+    characters MS-ADTS 6.1.1.2.4.1.2 requires (position 10 is "1" and
+    position 20 is "2" once the string is that long) and the positions
+    given as p<N>="<char>"."""
+    text = ["0"] * 20
+    text[10 - 1] = "1"
+    text[20 - 1] = "2"
+    for key, char in chars.items():
+        text[int(key[1:]) - 1] = char
+    return "".join(text)
+
+
+def test_ad_a_43_passes_a_long_heuristics_string_the_server_accepts() -> None:
+    """Positions 10 and 20 are check characters, not AdminSDHolder masks.
+
+    MS-ADTS 6.1.1.2.4.1.2: tenthChar must be "1" and twentiethChar must be
+    "2" for the server to accept a string that long, so a "2" at position
+    20 is the only value a real directory can hold there.
+    """
     raw = measured.audit_json()
-    raw["queries"]["dir_service"]["rows"][0]["a"]["dSHeuristics"] = ["0010001002"]
+    raw["queries"]["dir_service"]["rows"][0]["a"]["dSHeuristics"] = [_heuristics()]
+
+    result = run_check("AD-A-43", measured.parse(raw))
+
+    assert result.status == model.Status.PASS
+    assert result.findings == ()
+    assert "10 is" not in result.note and "20 is" not in result.note
+
+
+@pytest.mark.parametrize("mask", ["1", "f"])
+def test_ad_a_43_finds_an_admin_sd_exclusion_mask(mask: str) -> None:
+    """Position 16 is dwAdminSDExMask (MS-ADTS 6.1.1.2.4.1.2): any value
+    but 0 sets bits of a mask whose effect MS-ADTS 3.1.1.6.1
+    (AdminSDHolder) specifies."""
+    raw = measured.audit_json()
+    raw["queries"]["dir_service"]["rows"][0]["a"]["dSHeuristics"] = [_heuristics(p16=mask)]
 
     result = assert_the_fix_is_clean("AD-A-43", measured.parse(raw))
 
     assert result.status == model.Status.FINDING
     assert len(result.findings) == 1
     assert "AdminSDHolder" in result.findings[0].title
+    assert "position 16" in (result.findings[0].objects[0].evidence or "")
 
 
 def test_ad_a_43_notes_the_positions_it_does_not_read() -> None:
