@@ -13,6 +13,72 @@ Two version numbers exist and are separate:
 
 ## [Unreleased]
 
+### Changed
+- `newton_guided_audit` has a seventh item, SSH login (`uci show dropbear`). It carries `warning` when an enabled
+  dropbear section, named or anonymous, takes a root password (none of `PasswordAuth`, `RootPasswordAuth` and
+  `RootLogin` is off; unset counts as on). A value Newton cannot read gives no warning, so no warning proves nothing.
+  Newton cannot see the password's length, so it warns and never refuses.
+- A new or changed approval passphrase must be at least 12 characters: router setup (installed and no-install), the
+  AD approval key on the Newton host and on a DC that installs its key for the first time (Samba and Windows), and
+  the first approval of an AD build. A passphrase set before keeps working, since Newton never
+  stores it and cannot tell a short one; an owner who chose one under 12 characters should change it with
+  `newton-router-setup <device> approval-key` (or the AD `approval-key`).
+- An approval passphrase set from now on derives its key with a random 16-byte salt (key format v2), kept in the
+  host's fingerprint file next to the fingerprint (`v2 <salt> <fingerprint>`). Before, the salt was the device name,
+  so two installs with the same device name shared it. The same passphrase typed again keeps its file, so a key set
+  before keeps working (v1) until its passphrase changes. Routers: `newton-router-setup <device> approval-key` (and
+  the no-install setup). AD: run `newton-ad-setup approval-key <domain device>` FIRST; it prints the salt, and every
+  `newton-ad-setup write windows|samba` now needs `--approval-salt <salt>` (or `v1` for a domain whose key was
+  recorded before), which the DC script derives its key with. `newton-ad-discover --write` and `newton-doctor ad`
+  print the approval-key step and an `--approval-salt` placeholder. An AD build records one salt per server in the
+  state directory (`approval-salt/<device>`) when it renders the bootstraps; the server and the host derive the
+  build's key with it; a domain whose fingerprint is already recorded gives the build its salt instead (v1 included).
+  A new AD passphrase keeps the domain's salt, so fixing a mistyped one needs no DC change, and
+  `newton-ad-setup approval-key <device> --v1` records a v1 key again for a domain whose DCs hold one.
+  `newton-ad-discover --add` adds each DC's audit and write entries to the inventory (without the GUIDs), and
+  `newton-ad-setup add-entry < printout` fills in the GUIDs a DC setup script printed; both show the change, ask
+  y/N, keep a backup and never change a value already there.
+  `approval-key` accepts a domain whose entry is not in the inventory yet (a new domain; it still refuses a router's
+  name and a second DC's).
+  `newton-doctor ad` accepts a v2 fingerprint file.
+- Newton now refuses change plans on OpenWrt releases other than 25.12, which is the only release with lab proof; reads still work.
+- `wifi-settings` and `guest-network` still plan with a Wi-Fi password of 8 to 11 characters, and the plan result now
+  carries `password_note` saying a password of 12 or more is much harder to guess. The password itself is never in the
+  result. A key given to a guest network with no Wi-Fi name sets nothing, so it gets no note.
+
+### Fixed
+- AD-A-38 read RestrictAnonymous and never judged it, so 0 (anonymous users can list the domain's accounts and
+  shares) passed. 0 is a finding now; 1 and 2 pass. Windows holds 0 unless it was changed (every lab Windows DC read
+  0), so a Windows DC gets this finding until the value is 1. On Samba, Newton reads the value only from the GPOs
+  linked to the domain controllers, so the finding comes from a GPO that sets 0, and the fix sets 1 in that GPO.
+- AD-A-33 and AD-A-35 judged the account lockout backwards: a threshold of 1 to 4 wrong passwords was a finding and any
+  number of 5 or more (50, 999) passed. A threshold of 1 to 10 now passes; 0 (never locks) and more than 10 are findings.
+  10 is the Windows security baseline value, the one Newton's own AD build sets.
+- AD-A-34 passed a Kerberos policy whose maximum ticket, service ticket or renewal lifetime is 0, which Windows reads
+  as "tickets never expire". It is a finding now. A clock skew of 0 still passes (it is the strictest value). The
+  maximum service ticket lifetime was read and never judged; more than 600 minutes (the Windows default) is a
+  finding now. A number in the directory or a policy written with anything but plain digits (non-ASCII digits such as
+  "٥", "1_0", "+5") is not read as a number: it counts as unread, where Newton used to read "٥" as 5.
+- AD-A-33's note said a password that never expires expires after "0 days" (or 10675199 days); it says it never
+  expires.
+- The AD password-policy finding titles say what was measured. AD-A-33's short-password finding now says short
+  passwords are easier to guess or crack, and its lockout finding says the policy never locks accounts out, allows
+  more than 10 wrong passwords, or could not be read (it said "does not lock accounts out" for a threshold of 1 to 4). AD-A-35's finding said a
+  fine-grained policy was "weaker than the domain policy", but the check compares it with fixed limits (14 characters,
+  a lockout after 1 to 10 wrong passwords); its title now says that, and the evidence names the half that failed.
+- `ssh-hardening` refuses a router with a second SSH server (`dropbear.@dropbear[1]`), as `ssh-key-only` does: it
+  changes the first server only and checks port 22 only, so a second server on another port could still answer on
+  every interface while every check passed.
+- Eleven more recipes refuse a section name the router already holds, as `static-route` does: `block-device`,
+  `block-device-schedule`, `dhcp-reservation`, `dns-alias`, `dns-host`, `force-dns`, `guest-network`, `lan-to-zone`,
+  `port-forward`, `wireguard` and `zone-allow`. Before, `dhcp-reservation` named `lan` would have turned the LAN's DHCP
+  pool into a host entry. Running a recipe again under the same name is now refused too: remove the old section or
+  choose a new name.
+- On a router Newton cannot install on, a recipe now reads the sections it needs absent too (as `uci show`, over the
+  router's own web API) and refuses a name already there. Only the router's "not found" answer counts as absent, since
+  a refused read looks the same otherwise. A path in a config that mode cannot read (`dropbear`, for `ssh-hardening`)
+  is still listed under `preconditions_unchecked`. Before, no such path was read there.
+
 ## [1.6.5] - 2026-12-08
 
 ### Added

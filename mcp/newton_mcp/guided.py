@@ -5,8 +5,9 @@ point: the legacy 10-question ``LEGACY_QUESTIONS`` (byte-stable against
 ``mcp/tests/fixtures/guided_v1_golden.json``) and the v2 14-question
 typed ``QUESTIONS`` (design section 3). The control-id
 mapping for both lives ONLY in ``profiles/openwrt/intents.toml`` (read
-via ``load_intents``); ``AUDIT_ITEMS``, ``control_status`` and
-``_find_entry`` keep their v1 behaviour verbatim.
+via ``load_intents``); ``control_status`` and ``_find_entry`` keep
+their v1 behaviour verbatim, and ``AUDIT_ITEMS`` its first six items (the
+seventh, ``ssh``, came on 2026-12-10).
 """
 
 from __future__ import annotations
@@ -157,7 +158,83 @@ AUDIT_ITEMS: tuple[dict[str, Any], ...] = (
      "commands": ["uci show wireless", "ubus call network.wireless status", "wifi status", "iwinfo"]},
     {"id": "dhcp",          "title": "DHCP devices",
      "commands": ["cat /tmp/dhcp.leases", "uci show dhcp"]},
+    {"id": "ssh",           "title": "SSH login",    "commands": ["uci show dropbear"]},
 )
+
+#: The warning of the ``ssh`` item (ruling 2026-12-09: warn, never refuse).
+#: A fixed sentence: no device text goes into it.
+ROOT_PASSWORD_SSH_WARNING = (
+    "The router accepts a root password over SSH; Newton cannot see how long "
+    "that password is. Use a long one, or switch to key-only login "
+    "(recipe ssh-key-only)."
+)
+
+# The words the dropbear init script takes as a bool, on and off (25.12
+# reads its switches with uci_load_validate ``bool``; config_get_bool takes
+# the same words).  The shell's case is case-sensitive, and so is this: any
+# other word is no verdict (25.12 does not start a section that fails
+# validation).
+_BOOL_ON = frozenset({"1", "on", "true", "yes", "enabled"})
+_BOOL_OFF = frozenset({"0", "off", "false", "no", "disabled"})
+
+# A section as plain ``uci show`` prints it: a name, or ``@dropbear[N]``
+# for an anonymous one (the stock config before 24.10, and ``uci add``).
+_DROPBEAR_SECTION = r"([A-Za-z0-9_]+|@dropbear\[[0-9]+\])"
+_DROPBEAR_SECTION_RE = re.compile(rf"^dropbear\.{_DROPBEAR_SECTION}=dropbear$")
+# enable, -s, -g and -w: each one off means no root password login.
+_DROPBEAR_SWITCHES = ("enable", "PasswordAuth", "RootPasswordAuth", "RootLogin")
+_DROPBEAR_OPTION_RE = re.compile(
+    rf"^dropbear\.{_DROPBEAR_SECTION}\.({'|'.join(_DROPBEAR_SWITCHES)})='(.*)'$"
+)
+
+
+def root_password_over_ssh(text: str) -> bool | None:
+    """Whether ``uci show dropbear`` says the router takes a root password.
+
+    dropbear takes one when a section is enabled and none of
+    ``PasswordAuth`` (``-s``), ``RootPasswordAuth`` (``-g``) and
+    ``RootLogin`` (``-w``) is off; each is on when unset.  True when one
+    enabled section takes it; False when none does; None when Newton
+    cannot tell: a deciding value that is not an on or off word (a mask
+    placeholder, say), an option printed twice (``uci show`` prints each
+    once), or any text that holds no section it
+    can read.  No verdict, no warning.  Text the device made up can still
+    show or hide the warning; it never refuses anything.
+    """
+    sections: dict[str, dict[str, str]] = {}
+    for line in text.splitlines():
+        head = _DROPBEAR_SECTION_RE.match(line)
+        if head:
+            sections.setdefault(head.group(1), {})
+            continue
+        option = _DROPBEAR_OPTION_RE.match(line)
+        if option and option.group(1) in sections:
+            options = sections[option.group(1)]
+            if option.group(2) in options:
+                return None
+            options[option.group(2)] = option.group(3)
+    if not sections:
+        return None if text else False
+
+    unknown = False
+    for options in sections.values():
+        state: dict[str, bool | None] = {}
+        for name in _DROPBEAR_SWITCHES:
+            value = options.get(name)
+            if value is None or value in _BOOL_ON:
+                state[name] = True
+            elif value in _BOOL_OFF:
+                state[name] = False
+            else:
+                state[name] = None
+        if False in state.values():
+            continue
+        if None in state.values():
+            unknown = True
+            continue
+        return True
+    return None if unknown else False
+
 
 _AUDIT_IDS: frozenset[str] = frozenset(item["id"] for item in AUDIT_ITEMS)
 

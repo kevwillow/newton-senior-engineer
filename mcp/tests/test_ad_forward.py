@@ -25,6 +25,7 @@ import pytest
 
 import newton_mcp.server as server
 from exhelp import explained
+import release_answers
 from newton_mcp import ad_forward, undo
 
 SID = "0123456789abcdef0123456789abcdef"
@@ -817,7 +818,8 @@ def env(tmp_path, monkeypatch):
         return {"exit_code": 0, "stdout": "", "stderr": "", "truncated": False}
 
     monkeypatch.setattr(server.NewtonService, "run_script", fake_run)
-    monkeypatch.setattr(server.NewtonService, "read", fake_read)
+    # the release read answers the measured bytes of a 25.12.5 router
+    monkeypatch.setattr(server.NewtonService, "read", release_answers.with_release(fake_read))
     return tmp_path, seen
 
 
@@ -1033,7 +1035,7 @@ def test_the_router_s_own_entries_never_reach_a_note(env, monkeypatch):
     monkeypatch.setattr(
         server.NewtonService,
         "read",
-        lambda self, d, c: _raw_read(dhcp),
+        release_answers.with_release(lambda self, d, c: _raw_read(dhcp)),
     )
     result = server.newton_plan_ad_forward(
         "quasar", DOMAIN, [DC1], **explained("a\nb")
@@ -1061,7 +1063,7 @@ def test_the_router_s_own_entries_never_reach_a_note_when_nothing_changes(env, m
     monkeypatch.setattr(
         server.NewtonService,
         "read",
-        lambda self, d, c: _raw_read(dhcp),
+        release_answers.with_release(lambda self, d, c: _raw_read(dhcp)),
     )
     result = server.newton_plan_ad_forward(
         "quasar", DOMAIN, [DC1], owner_confirmed_in_chat=True

@@ -3,6 +3,7 @@ title = "Port forward"
 summary = "A service inside your network answers on a port of the outside interface."
 platform = "openwrt"
 version = 2
+requires_unset = ["firewall.{name}"]
 risk = "HIGH: a service inside becomes reachable from the internet on the outside port; with `from` only that address can reach it from outside, but devices on your LAN still can."
 
 [params.name]

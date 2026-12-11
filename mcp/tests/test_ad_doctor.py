@@ -212,7 +212,8 @@ def test_dc_with_read_entry_but_no_write_entry(world):
     assert (
         "Next: /opt/newton/scripts/newton-ad-setup write samba --domain ad.example.com "
         "--pubkey dc2-ops.pub --device dc2-ops --host 192.0.2.22 --ou '<DN of a location "
-        "to change>' --domain-device dc1-ops" in line
+        "to change>' --approval-salt '<the salt approval-key printed>' "
+        "--domain-device dc1-ops" in line
     )
 
 
@@ -797,6 +798,21 @@ def test_fingerprint_present_prints_the_compare_step(world):
     [line] = [x for x in lines(report, "INFO") if "approval-fingerprint[dc1-ops]" in x]
     assert FP in line and "Its fingerprint is" in line and "dc2-ops" in line
     assert not [x for x in fails(report) if "fingerprint" in x]
+
+
+def test_fingerprint_v2_prints_the_compare_step(world):
+    # a v2 file (random salt, the maintainer 2026-12-09) is a recorded fingerprint:
+    # the compare step names its fingerprint, never the salt
+    world.fingerprint("dc1-ops", f"v2 {'01' * 16} {FP}\n")
+    report = world.check()
+    [line] = [x for x in lines(report, "INFO") if "approval-fingerprint[dc1-ops]" in x]
+    assert FP in line and "01" * 16 not in line
+    assert not [x for x in fails(report) if "fingerprint" in x]
+
+
+def test_fingerprint_v2_with_a_bad_salt_is_malformed(world):
+    world.fingerprint("dc1-ops", f"v2 {'zz' * 16} {FP}\n")
+    assert any("ad-approval-fingerprint[dc1-ops]" in x for x in fails(world.check()))
 
 
 def test_fingerprint_is_only_for_domain_devices(world):

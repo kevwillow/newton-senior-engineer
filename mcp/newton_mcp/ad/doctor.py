@@ -107,7 +107,7 @@ REFUSED_REASON = "the inventory does not load"
 #: all the doctor knows about it.
 UNJUDGED_REASON = "the inventory could not be judged"
 
-_FP_RE = re.compile(r"v1 ([0-9a-f]{64})")
+_FP_RE = re.compile(r"(?:v1|v2 [0-9a-f]{32}) ([0-9a-f]{64})")
 _LIMIT = 600
 _SSH_DIR = "/var/lib/newton/.ssh"
 _FAMILIES = (
@@ -249,7 +249,8 @@ class _Checker:
             line = (
                 f"{shlex.quote(setup)} write {word} --domain {shlex.quote(safe_domain)} "
                 f"--pubkey {shlex.quote(safe_name)}.pub --device {shlex.quote(safe_name)} "
-                f"--host {shlex.quote(safe_host)} --ou '<DN of a location to change>'"
+                f"--host {shlex.quote(safe_host)} --ou '<DN of a location to change>' "
+                "--approval-salt '<the salt approval-key printed>'"
             )
             if safe_device is not None:
                 line += f" --domain-device {shlex.quote(safe_device)}"
@@ -748,7 +749,7 @@ def _check_fingerprints(c: _Checker, entries: dict[str, dict[str, Any]], heads: 
             continue
         match = _FP_RE.fullmatch(text.strip())
         if match is None:
-            c.fail(family, name, f"{path} is not a recorded fingerprint (v1 and 64 hex characters).", command)
+            c.fail(family, name, f"{path} is not a recorded fingerprint (v1 and 64 hex characters, or v2, a 32-character salt and 64 hex characters).", command)
             continue
         others = [n for n, e in entries.items()
                   if e.get("platform") in WRITE_PLATFORMS and e.get("ad_domain") == name]

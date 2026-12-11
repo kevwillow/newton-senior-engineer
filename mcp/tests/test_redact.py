@@ -16,6 +16,7 @@ from exhelp import explained, record_fields, record_fields_display
 from newton_mcp import redact, server
 from newton_mcp.envelope import is_envelope
 from newton_mcp.plan import compute_plan_hash
+import release_answers
 
 
 def envelope_text(value):
@@ -928,12 +929,7 @@ def test_newton_plan_redacts_echoed_batch_secret_from_all_fields(
     monkeypatch.setattr(
         server.NewtonService,
         "read",
-        lambda self, d, c: {
-            "exit_code": 1,
-            "stdout": "",
-            "stderr": "",
-            "truncated": False,
-        },
+        release_answers.fake_read(),
     )
     result = server.newton_plan_change(
         "quasar", f"set wireless.default_radio0.key='{secret}'", **explained(f"set wireless.default_radio0.key='{secret}'"),
@@ -1032,7 +1028,11 @@ def _plan_cp():
 def _call_plan(monkeypatch, run_script=None, read=None):
     monkeypatch.setattr(server.NewtonService, "run_script", run_script or (lambda *a, **k: _plan_cp()))
     if read is not None:
-        monkeypatch.setattr(server.NewtonService, "read", read)
+        # the lane answers the release read with the measured bytes, so
+        # the release gate lets the plan reach the placeholder rule
+        monkeypatch.setattr(
+            server.NewtonService, "read", release_answers.with_release(read)
+        )
     return server.NewtonService().plan
 
 

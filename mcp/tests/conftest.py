@@ -18,6 +18,30 @@ import pytest
 import newton_mcp.redact as _redact
 import newton_mcp.server as _server
 
+import release_answers
+
+
+@pytest.fixture(autouse=True)
+def _release_read_lane(monkeypatch):
+    """Every read lane answers the release read with the measured bytes.
+
+    Newton reads the router's release before it plans a change (the
+    release gate), so a test that fakes the router has to answer that
+    read: the measured ``ubus call system board`` of a 25.12.5 router
+    (``release_answers.py``).  A test that fakes the read lane itself
+    answers there instead, and this fixture steps aside for it.
+    """
+    original = _server.NewtonService.read
+
+    def read(self, device_name, command):
+        if command == "ubus call system board":
+            device = self.devices.get(device_name)
+            if device is not None and device.access != "no-install":
+                return release_answers.read_result(release_answers.BOARD_TEXT)
+        return original(self, device_name, command)
+
+    monkeypatch.setattr(_server.NewtonService, "read", read)
+
 
 @pytest.fixture(autouse=True)
 def _isolate_state_dir(tmp_path, monkeypatch):

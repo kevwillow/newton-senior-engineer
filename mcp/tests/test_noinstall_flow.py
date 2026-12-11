@@ -72,7 +72,7 @@ def _answers(configs: dict[str, Any]) -> dict[tuple[str, str], Any]:
 
     return {
         ("file", "list"): {"entries": []},
-        ("system", "board"): {"board_name": "lab-r1"},
+        ("system", "board"): noinstall_answers.data("system.board"),
         ("uci", "get"): uci_get,
     }
 

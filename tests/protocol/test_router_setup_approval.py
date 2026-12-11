@@ -10,6 +10,7 @@ the authenticator app that follows the passphrase."""
 import hashlib
 import hmac
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -29,12 +30,47 @@ PASS_OK = "PASS approval key verified"
 PASS_ALREADY = "PASS approval key already set"
 
 
-def approve_k(pp, device):
-    """The K the tool derives for ``pp`` on ``device`` (test-side check)."""
+def approve_k(pp, device, salt=None):
+    """The K the tool derives for ``pp`` on ``device`` (test-side check):
+    v1 with no salt, v2 (``newton-approve-v2:`` + the 16-byte salt) with
+    one."""
+    full = (b"newton-approve-v2:" + salt if salt is not None
+            else ("newton-approve-v1:" + device).encode("utf-8"))
     return hashlib.pbkdf2_hmac(
-        "sha256", pp.encode("utf-8"),
-        ("newton-approve-v1:" + device).encode("utf-8"),
-        600000, 32).hex()
+        "sha256", pp.encode("utf-8"), full, 600000, 32).hex()
+
+
+#: A v2 fingerprint file: ``v2 <salt, 32 hex> <fingerprint, 64 hex>``.
+FP_V2_RE = re.compile(r"^v2 ([0-9a-f]{32}) ([0-9a-f]{64})\n$")
+
+
+def fp_salt(env, device="r1"):
+    """The salt of the device's v2 fingerprint file (fails on anything
+    else)."""
+    text = env.fp_path(device).read_text()
+    m = FP_V2_RE.match(text)
+    assert m, "not a v2 fingerprint file: %r" % text
+    return bytes.fromhex(m.group(1))
+
+
+def stored_k(env, pp, device="r1"):
+    """The K a new passphrase gets: v2, with the salt of the file."""
+    return approve_k(pp, device, fp_salt(env, device))
+
+
+SEED_SALT = bytes(range(16))
+
+
+def seed_fp(env, pp, device="r1", salt=SEED_SALT):
+    """Write the v2 fingerprint file of ``pp`` with a known salt before a
+    run, so the K that run writes is known up front (the leak scan has
+    it from the first call); returns that K."""
+    k = approve_k(pp, device, salt)
+    path = env.fp_path(device)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.write_text("v2 %s %s\n" % (salt.hex(), approval_fp(k)))
+    path.chmod(0o600)
+    return k
 
 
 def approval_fp(k_hex):
@@ -72,10 +108,11 @@ def test_approval_lab_writes_key(setup_env):
 	600000, 32).hex()``; the PASS line appears and the passphrase or
 	the key is never printed; call argv carries neither."""
 	env = setup_env
-	pp = "seCr3t-é"
-	expected_k = approve_k(pp, "r1")
-	env.register_secrets(GOOD_PW, pp, expected_k)
+	pp = "seCr3t-é-long-pp"
+	env.register_secrets(GOOD_PW, pp)
 	install_ok(env)
+	expected_k = seed_fp(env, pp)
+	env.register_secrets(expected_k)
 	r = env.run("r1", "approval-key", typed=(GOOD_PW, pp, pp))
 	assert r.rc == 0
 	assert r.out.splitlines()[-1] == "DONE approval-key r1"
@@ -99,9 +136,9 @@ def test_approval_lab_writes_key(setup_env):
 
 # -- 2. salt includes the device name ----------------------------------------
 
-def test_approval_salt_includes_device_name(setup_env):
-	"""The PBKDF2 salt is ``newton-approve-v1:`` + device id, so the
-	same passphrase on a second inventory device gives a different K."""
+def test_approval_salt_differs_per_device(setup_env):
+	"""Each device gets its own random v2 salt, so the same passphrase
+	on a second inventory device gives a different K."""
 	env = setup_env
 	install_ok(env)
 	env.inventory.write_text(
@@ -110,16 +147,17 @@ def test_approval_salt_includes_device_name(setup_env):
 		"[devices.r2]\nhost = \"10.1.2.3\"\nprofile = \"lab\"\n"
 		"auth = \"password\"\n")
 	shutil.copy(env.known_hosts, env.keys_dir / "r2.known_hosts")
-	pp = "shared-pass"
-	expected_k_r1 = approve_k(pp, "r1")
-	expected_k_r2 = approve_k(pp, "r2")
-	assert expected_k_r1 != expected_k_r2
+	pp = "shared-pass-long"
 	r1 = env.run("r1", "approval-key", typed=(GOOD_PW, pp, pp))
 	assert r1.rc == 0
+	expected_k_r1 = stored_k(env, pp, "r1")
 	assert env.router.read("etc/newton/approve.key").strip() == expected_k_r1
 	r2 = env.run("r2", "approval-key", typed=(GOOD_PW, pp, pp))
 	assert r2.rc == 0
+	expected_k_r2 = stored_k(env, pp, "r2")
 	assert env.router.read("etc/newton/approve.key").strip() == expected_k_r2
+	assert fp_salt(env, "r1") != fp_salt(env, "r2")
+	assert expected_k_r1 != expected_k_r2
 
 
 # -- 3. idempotence and a different passphrase ------------------------------
@@ -128,7 +166,7 @@ def test_approval_idempotent_same_passphrase(setup_env):
 	"""A second run with the same passphrase: ``PASS approval key
 	already set``, no upload, snapshot unchanged."""
 	env = setup_env
-	pp = "stable-pp"
+	pp = "stable-pp-long"
 	install_ok(env)
 	r1 = env.run("r1", "approval-key", typed=(GOOD_PW, pp, pp))
 	assert r1.rc == 0
@@ -147,16 +185,16 @@ def test_approval_different_passphrase_changes_key(setup_env):
 	env = setup_env
 	install_ok(env)
 	r1 = env.run("r1", "approval-key",
-	             typed=(GOOD_PW, "firstpw1", "firstpw1"))
+	             typed=(GOOD_PW, "firstpw1-long-pp", "firstpw1-long-pp"))
 	assert r1.rc == 0
 	k1 = env.router.read("etc/newton/approve.key").strip()
 	r2 = env.run("r1", "approval-key",
-	             typed=(GOOD_PW, "secondpw2", "secondpw2"))
+	             typed=(GOOD_PW, "secondpw2-long-pp", "secondpw2-long-pp"))
 	assert r2.rc == 0
 	assert PASS_OK in r2.out.splitlines()
 	k2 = env.router.read("etc/newton/approve.key").strip()
 	assert k1 != k2
-	assert k2 == approve_k("secondpw2", "r1")
+	assert k2 == stored_k(env, "secondpw2-long-pp")
 
 
 # -- 4. prod refuses the lab passphrase file ---------------------------------
@@ -212,13 +250,13 @@ def test_approval_pulsar_other_passphrase_works(pulsar_env):
 	env = pulsar_env
 	_write_lab_passphrase(env, "labpass")
 	install_pulsar(env)
-	pp = "prod-pp-9"
+	pp = "prod-pp-9-long-pp"
 	r = env.run("--plain-key", env.plain_key, "pulsar", "approval-key",
 	            typed=(pp, pp))
 	assert r.rc == 0
 	assert r.out.splitlines()[-1] == "DONE approval-key pulsar"
 	assert env.router.read("etc/newton/approve.key") == (
-		approve_k(pp, "pulsar") + "\n")
+		stored_k(env, pp, "pulsar") + "\n")
 
 
 def test_approval_pulsar_lab_file_missing_prints_note(pulsar_env):
@@ -229,7 +267,7 @@ def test_approval_pulsar_lab_file_missing_prints_note(pulsar_env):
 	env.lab_toml.write_text(
 		"[ssh]\napprove_passphrase_file = \"%s\"\n" % missing)
 	install_pulsar(env)
-	pp = "anypw-a"
+	pp = "anypw-a-long-pp"
 	r = env.run("--plain-key", env.plain_key, "pulsar", "approval-key",
 	            typed=(pp, pp))
 	assert r.rc == 0
@@ -239,7 +277,7 @@ def test_approval_pulsar_lab_file_missing_prints_note(pulsar_env):
 	# NOTE is printed before ``PASS approval key verified``.
 	assert r.out.splitlines().index(note) < r.out.splitlines().index(PASS_OK)
 	assert env.router.read("etc/newton/approve.key").strip() == (
-		approve_k(pp, "pulsar"))
+		stored_k(env, pp, "pulsar"))
 
 
 # -- 5. typed-input edge cases ----------------------------------------------
@@ -275,6 +313,45 @@ def test_approval_empty_passphrase(setup_env):
 	assert not env.router.path("etc/newton/approve.key").exists()
 
 
+def test_approval_passphrase_shorter_than_12_characters(setup_env):
+	"""An 11-character typed pair: STOPPED shorter, no approve.key."""
+	env = setup_env
+	install_ok(env)
+	r = env.run("r1", "approval-key",
+	            typed=(GOOD_PW, "elevenchars", "elevenchars"))
+	assert r.rc == 1
+	lines = r.out.splitlines()
+	assert "NOTE state: router unchanged" in lines
+	last = lines[-1]
+	assert last.startswith("STOPPED approval-key r1")
+	assert "the approval passphrase is shorter than 12 characters" in last
+	assert not has_upload(r.calls)
+	assert not env.router.path("etc/newton/approve.key").exists()
+
+
+@pytest.mark.parametrize("pp", ["twelve-chars", "\u00e9" * 12],
+                         ids=["ascii", "non-ascii"])
+def test_approval_passphrase_of_12_characters_is_set(setup_env, pp):
+	"""Exactly 12 characters is enough, counted as characters: twelve
+	two-byte letters pass (24 bytes), so the count is not of bytes."""
+	env = setup_env
+	install_ok(env)
+	r = env.run("r1", "approval-key", typed=(GOOD_PW, pp, pp))
+	assert r.rc == 0, r.out
+	assert env.router.path("etc/newton/approve.key").exists()
+
+
+def test_approval_non_ascii_passphrase_of_11_characters_stops(setup_env):
+	"""Eleven two-byte letters are 22 bytes but 11 characters: stopped."""
+	env = setup_env
+	install_ok(env)
+	pp = "\u00e9" * 11
+	r = env.run("r1", "approval-key", typed=(GOOD_PW, pp, pp))
+	assert r.rc == 1
+	assert "the approval passphrase is shorter than 12 characters" in r.out.splitlines()[-1]
+	assert not env.router.path("etc/newton/approve.key").exists()
+
+
 # -- 6. --passphrase-file ----------------------------------------------------
 
 def test_approval_passphrase_file_lab(setup_env):
@@ -293,7 +370,7 @@ def test_approval_passphrase_file_lab(setup_env):
 	assert r.out.splitlines()[-1] == "DONE approval-key r1"
 	assert PASS_OK in r.out.splitlines()
 	assert env.router.read("etc/newton/approve.key") == (
-		approve_k(pp, "r1") + "\n")
+		stored_k(env, pp) + "\n")
 
 
 def test_approval_passphrase_file_prod_refused(pulsar_env):
@@ -336,7 +413,7 @@ def test_approval_selftest_lie_stopped(setup_env):
 	install_ok(env)
 	lie = "0" * 64
 	env.router.write("etc/newton/fixture-lie", "selftest=%s\n" % lie)
-	r = env.run("r1", "approval-key", typed=(GOOD_PW, "pp", "pp"))
+	r = env.run("r1", "approval-key", typed=(GOOD_PW, "lie-test-passphrase", "lie-test-passphrase"))
 	assert r.rc == 1
 	lines = r.out.splitlines()
 	assert any("approve.key was written but the selftest failed" in l
@@ -356,10 +433,11 @@ def test_approval_no_secret_leaks(setup_env):
 	env = setup_env
 	pp = "TopSecret-éx"
 	labpass = "labpass-z9"
-	expected_k = approve_k(pp, "r1")
-	env.register_secrets(GOOD_PW, pp, expected_k, labpass)
+	env.register_secrets(GOOD_PW, pp, labpass)
 	_write_lab_passphrase(env, labpass)
 	install_ok(env)
+	expected_k = seed_fp(env, pp)
+	env.register_secrets(expected_k)
 	r = env.run("r1", "approval-key", typed=(GOOD_PW, pp, pp))
 	assert r.rc == 0
 	for call in env.router.calls():
@@ -382,23 +460,27 @@ def test_approval_no_secret_leaks(setup_env):
 
 def test_approval_writes_fingerprint_after_verified(setup_env):
 	"""After ``PASS approval key verified`` the host-side fingerprint is
-	written under state/approval-fp, mode 0600, holding ``v1 <hex>`` of
-	HMAC-SHA256(K bytes, ``newton-approval-fingerprint-v1``). K, the
+	written under state/approval-fp, mode 0600, holding ``v2 <salt>
+	<hex>``: a fresh random salt and HMAC-SHA256(K bytes,
+	``newton-approval-fingerprint-v1``) of the K derived with it. K, the
 	passphrase and the HMAC never appear in output, call argv or any
 	file the leak scan reads."""
 	env = setup_env
 	pp = "freshwrite-pp"
-	expected_k = approve_k(pp, "r1")
-	expected_fp = approval_fp(expected_k)
-	env.register_secrets(GOOD_PW, pp, expected_k)
+	env.register_secrets(GOOD_PW, pp)
 	install_ok(env)
 	r = env.run("r1", "approval-key", typed=(GOOD_PW, pp, pp))
 	assert r.rc == 0
 	fp_path = env.fp_path("r1")
 	assert fp_path.exists()
 	assert (fp_path.stat().st_mode & 0o777) == 0o600
+	salt = fp_salt(env)
+	expected_k = approve_k(pp, "r1", salt)
+	expected_fp = approval_fp(expected_k)
+	env.register_secrets(expected_k)
 	content = fp_path.read_text()
-	assert content == "v1 %s\n" % expected_fp
+	assert content == "v2 %s %s\n" % (salt.hex(), expected_fp)
+	assert env.router.read("etc/newton/approve.key") == expected_k + "\n"
 	text = r.out + r.err
 	assert pp not in text
 	assert expected_k not in text
@@ -419,23 +501,23 @@ def test_approval_writes_fingerprint_on_already_set_path(setup_env):
 	who runs setup once may have been someone other than the operator
 	who runs approve)."""
 	env = setup_env
-	pp = "stable-pp"
-	expected_k = approve_k(pp, "r1")
-	expected_fp = approval_fp(expected_k)
-	env.register_secrets(GOOD_PW, pp, expected_k)
+	pp = "stable-pp-long"
+	env.register_secrets(GOOD_PW, pp)
 	install_ok(env)
 	r1 = env.run("r1", "approval-key", typed=(GOOD_PW, pp, pp))
 	assert r1.rc == 0
 	fp_path = env.fp_path("r1")
 	assert fp_path.exists()
-	assert fp_path.read_text() == "v1 %s\n" % expected_fp
+	first = fp_path.read_text()
+	expected_k = stored_k(env, pp)
+	assert first == "v2 %s %s\n" % (fp_salt(env).hex(), approval_fp(expected_k))
 	# second run keeps the existing approve.key on the router but
-	# writes the fingerprint again (the contents are identical so any
-	# re-write is no observable change).
+	# writes the fingerprint again, with the same salt (the contents are
+	# identical so any re-write is no observable change).
 	r2 = env.run("r1", "approval-key", typed=(GOOD_PW, pp, pp))
 	assert r2.rc == 0
 	assert PASS_ALREADY in r2.out.splitlines()
-	assert fp_path.read_text() == "v1 %s\n" % expected_fp
+	assert fp_path.read_text() == first
 	assert not has_upload(r2.calls)
 
 
@@ -444,9 +526,8 @@ def test_approval_no_fingerprint_on_failed_selftest(setup_env):
 	path: the host-side fingerprint is NOT written. approve.py will
 	fall back to the missing-file notice on a later run."""
 	env = setup_env
-	pp = "lying-pp"
-	expected_k = approve_k(pp, "r1")
-	env.register_secrets(GOOD_PW, pp, expected_k)
+	pp = "lying-pp-long-pp"
+	env.register_secrets(GOOD_PW, pp)
 	install_ok(env)
 	lie = "0" * 64
 	env.router.write("etc/newton/fixture-lie", "selftest=%s\n" % lie)
@@ -458,20 +539,17 @@ def test_approval_no_fingerprint_on_failed_selftest(setup_env):
 	last = lines[-1]
 	assert last.startswith("STOPPED approval-key r1")
 	assert "approval selftest mismatch" in last
+	# a fingerprint (or a new salt) of a key the router never confirmed
+	# would mislead the approve check
 	assert not env.fp_path("r1").exists()
-	# K is the same one approve.py would derive; the file just must not
-	# exist (a wrong fingerprint would mislead the approve check).
-	expected_fp = approval_fp(expected_k)
-	assert not (env.state_dir / "approval-fp").joinpath("r1").exists() \
-		or env.fp_path("r1").read_text() != "v1 %s\n" % expected_fp
 
 
 def test_approval_no_fingerprint_on_mismatched_passphrase(setup_env):
 	"""A mismatched typed confirmation stops before the key is ever
 	confirmed: the host-side fingerprint is NOT written."""
 	env = setup_env
-	pp = "alpha"
-	pp2 = "beta"
+	pp = "alpha-long-passphrase"
+	pp2 = "beta-long-passphrase"
 	env.register_secrets(GOOD_PW, pp, pp2)
 	install_ok(env)
 	r = env.run("r1", "approval-key", typed=(GOOD_PW, pp, pp2))
@@ -533,7 +611,7 @@ def _fail_python3_dir(env, real_python):
 		'    "import tempfile", "import tempfile\\n" + inject, 1)\n'
 		'print(modified, end="")\n'
 		'\')\n'
-		'    printf \'%%s\' "$MODIFIED" | "%s" - "$2"\n'
+		'    printf \'%%s\' "$MODIFIED" | "%s" - "$2" "$3"\n'
 		'    exit $?\n'
 		'fi\n'
 		'exec "%s" "$@"\n' % (real_python, real_python, real_python)
@@ -553,16 +631,15 @@ def test_approval_fingerprint_write_failure_removes_old_fingerprint(
 	leaves an empty fp dir and prints the existing NOTE."""
 	env = setup_env
 	pp = "fp-rotate-pp"
-	expected_k = approve_k(pp, "r1")
-	expected_fp = approval_fp(expected_k)
-	env.register_secrets(GOOD_PW, pp, expected_k)
+	env.register_secrets(GOOD_PW, pp)
 	install_ok(env)
 	# First run: fingerprint is written and matches K.
 	r1 = env.run("r1", "approval-key", typed=(GOOD_PW, pp, pp))
 	assert r1.rc == 0
 	fp_path = env.fp_path("r1")
 	assert fp_path.exists()
-	assert fp_path.read_text() == "v1 %s\n" % expected_fp
+	expected_fp = approval_fp(stored_k(env, pp))
+	assert fp_path.read_text().endswith(" %s\n" % expected_fp)
 	# Inject the failing wrapper before the second run.  The setup
 	# tool rebuilds PATH inside init() from FIXED_PATH, optionally with
 	# NEWTON_SETUP_BIN prepended -- override NEWTON_SETUP_BIN so the
@@ -593,22 +670,21 @@ def test_approval_fingerprint_write_success_keeps_new_fingerprint(setup_env):
 	breaks loudly."""
 	env = setup_env
 	pp = "rotate-success-pp"
-	expected_k = approve_k(pp, "r1")
-	expected_fp = approval_fp(expected_k)
-	env.register_secrets(GOOD_PW, pp, expected_k)
+	env.register_secrets(GOOD_PW, pp)
 	install_ok(env)
 	r1 = env.run("r1", "approval-key", typed=(GOOD_PW, pp, pp))
 	assert r1.rc == 0
 	fp_path = env.fp_path("r1")
 	assert fp_path.exists()
-	assert fp_path.read_text() == "v1 %s\n" % expected_fp
+	first = fp_path.read_text()
+	assert first.endswith(" %s\n" % approval_fp(stored_k(env, pp)))
 	# Second run with the same passphrase: idempotent re-write, no
 	# wrapper, selftest passes, fp is rewritten and matches.
 	r2 = env.run("r1", "approval-key", typed=(GOOD_PW, pp, pp))
 	assert r2.rc == 0
 	assert PASS_ALREADY in r2.out.splitlines()
 	assert fp_path.exists()
-	assert fp_path.read_text() == "v1 %s\n" % expected_fp
+	assert fp_path.read_text() == first
 	fp_dir = env.state_dir / "approval-fp"
 	assert sorted(p.name for p in fp_dir.iterdir()) == ["r1"]
 
@@ -680,7 +756,7 @@ def test_approval_offers_the_authenticator_and_asks(setup_env):
 	env = setup_env
 	install_ok(env)
 	log = write_fake_enrol(env)
-	r = env.run("r1", "approval-key", typed=(GOOD_PW, "offer-pp", "offer-pp"))
+	r = env.run("r1", "approval-key", typed=(GOOD_PW, "offer-pp-long-pp", "offer-pp-long-pp"))
 	assert r.rc == 0, r.out + r.err
 	lines = r.out.splitlines()
 	for line in OFFER_LINES:
@@ -697,7 +773,7 @@ def test_approval_enrols_the_authenticator_when_accepted(setup_env):
 	install_ok(env)
 	log = write_fake_enrol(env, exit_code=0)
 	r = env.run("r1", "approval-key",
-	            typed=(GOOD_PW, "offer-pp", "offer-pp", "y"))
+	            typed=(GOOD_PW, "offer-pp-long-pp", "offer-pp-long-pp", "y"))
 	assert r.rc == 0, r.out + r.err
 	assert log.read_text().splitlines() == ["totp r1"]
 	assert "PASS authenticator set up" in r.out.splitlines(), r.out
@@ -711,7 +787,7 @@ def test_approval_says_so_when_the_enrolment_fails(setup_env):
 	install_ok(env)
 	log = write_fake_enrol(env, exit_code=1)
 	r = env.run("r1", "approval-key",
-	            typed=(GOOD_PW, "offer-pp", "offer-pp", "y"))
+	            typed=(GOOD_PW, "offer-pp-long-pp", "offer-pp-long-pp", "y"))
 	assert r.rc == 0, r.out + r.err
 	assert log.read_text().splitlines() == ["totp r1"]
 	assert ("NOTE authenticator not set up; the passphrase stays in use"
@@ -726,7 +802,7 @@ def test_approval_does_not_enrol_when_the_answer_is_no(setup_env):
 	install_ok(env)
 	log = write_fake_enrol(env)
 	r = env.run("r1", "approval-key",
-	            typed=(GOOD_PW, "offer-pp", "offer-pp", "n"))
+	            typed=(GOOD_PW, "offer-pp-long-pp", "offer-pp-long-pp", "n"))
 	assert r.rc == 0, r.out + r.err
 	assert not log.exists()
 	assert "PASS authenticator set up" not in r.out
@@ -741,7 +817,7 @@ def test_approval_offers_without_asking_when_the_program_is_missing(setup_env):
 	env = setup_env
 	install_ok(env)
 	r = env.run("r1", "approval-key",
-	            typed=(GOOD_PW, "offer-pp", "offer-pp", "y"))
+	            typed=(GOOD_PW, "offer-pp-long-pp", "offer-pp-long-pp", "y"))
 	assert r.rc == 0, r.out + r.err
 	lines = r.out.splitlines()
 	for line in OFFER_LINES:
@@ -776,7 +852,7 @@ def test_approval_skips_the_offer_when_the_environment_says_so(setup_env):
 	env = setup_env
 	install_ok(env)
 	log = write_fake_enrol(env)
-	r = env.run("r1", "approval-key", typed=(GOOD_PW, "offer-pp", "offer-pp"),
+	r = env.run("r1", "approval-key", typed=(GOOD_PW, "offer-pp-long-pp", "offer-pp-long-pp"),
 	            env={"NEWTON_SKIP_TOTP_OFFER": "1"})
 	assert r.rc == 0, r.out + r.err
 	assert not any(line.startswith("INFO ") for line in r.out.splitlines()), r.out
@@ -792,12 +868,12 @@ def test_approval_says_the_authenticator_is_already_set_up(setup_env):
 	env = setup_env
 	install_ok(env)
 	log = write_fake_enrol(env)
-	first = env.run("r1", "approval-key", typed=(GOOD_PW, "offer-pp", "offer-pp"))
+	first = env.run("r1", "approval-key", typed=(GOOD_PW, "offer-pp-long-pp", "offer-pp-long-pp"))
 	assert first.rc == 0, first.out + first.err
 	levels = env.state_dir / "levels"
 	levels.mkdir(parents=True, exist_ok=True)
 	(levels / "r1").write_text("totp\n")
-	r = env.run("r1", "approval-key", typed=(GOOD_PW, "offer-pp", "offer-pp"))
+	r = env.run("r1", "approval-key", typed=(GOOD_PW, "offer-pp-long-pp", "offer-pp-long-pp"))
 	assert r.rc == 0, r.out + r.err
 	lines = r.out.splitlines()
 	assert ALREADY_LINE in lines, r.out
@@ -813,9 +889,10 @@ def test_approval_offer_keeps_the_passphrase_secret(setup_env):
 	argv holds ``totp r1`` only, and the leak scan is empty."""
 	env = setup_env
 	pp = "offer-secret-pp"
-	expected_k = approve_k(pp, "r1")
-	env.register_secrets(GOOD_PW, pp, expected_k)
+	env.register_secrets(GOOD_PW, pp)
 	install_ok(env)
+	expected_k = seed_fp(env, pp)
+	env.register_secrets(expected_k)
 	log = write_fake_enrol(env)
 	r = env.run("r1", "approval-key", typed=(GOOD_PW, pp, pp, "y"))
 	assert r.rc == 0, r.out + r.err
@@ -842,7 +919,7 @@ def test_approval_new_passphrase_with_an_authenticator_offers_it_again(setup_env
 	levels.mkdir(parents=True, exist_ok=True)
 	(levels / "r1").write_text("totp\n")
 	r = env.run("r1", "approval-key",
-	            typed=(GOOD_PW, "new-pp", "new-pp", "y"))
+	            typed=(GOOD_PW, "new-pp-long-pp", "new-pp-long-pp", "y"))
 	assert r.rc == 0, r.out + r.err
 	lines = r.out.splitlines()
 	assert STALE_LINE in lines, r.out
@@ -850,3 +927,101 @@ def test_approval_new_passphrase_with_an_authenticator_offers_it_again(setup_env
 	assert PROMPT_TEXT in r.err, r.err
 	assert log.read_text().splitlines() == ["totp r1"]
 	assert lines[-1] == "DONE approval-key r1"
+
+
+# -- v2 salt (the maintainer 2026-12-09: a random salt when a passphrase is set) ------
+
+
+def test_approval_new_passphrase_gets_a_fresh_salt(setup_env):
+	"""A passphrase that is not the one of the fingerprint file gets a
+	new random salt: the second key is derived with it, not the old
+	one."""
+	env = setup_env
+	install_ok(env)
+	r1 = env.run("r1", "approval-key",
+	             typed=(GOOD_PW, "first-long-pp", "first-long-pp"))
+	assert r1.rc == 0
+	salt1 = fp_salt(env)
+	r2 = env.run("r1", "approval-key",
+	             typed=(GOOD_PW, "second-long-pp", "second-long-pp"))
+	assert r2.rc == 0
+	assert PASS_OK in r2.out.splitlines()
+	salt2 = fp_salt(env)
+	assert salt2 != salt1
+	assert env.router.read("etc/newton/approve.key") == (
+		approve_k("second-long-pp", "r1", salt2) + "\n")
+
+
+def test_approval_keeps_the_v1_file_of_the_same_passphrase(setup_env):
+	"""A device set before v2 (a v1 file and a v1 key on the router)
+	keeps both when the owner types the same passphrase again: nothing
+	is uploaded and the file stays v1, so approve keeps working."""
+	env = setup_env
+	pp = "legacy-v1-long-pp"
+	install_ok(env)
+	k1 = approve_k(pp, "r1")
+	env.router.write("etc/newton/approve.key", k1 + "\n")
+	fp = env.fp_path()
+	fp.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+	fp.write_text("v1 %s\n" % approval_fp(k1))
+	r = env.run("r1", "approval-key", typed=(GOOD_PW, pp, pp))
+	assert r.rc == 0, r.out + r.err
+	assert PASS_ALREADY in r.out.splitlines()
+	assert not has_upload(r.calls)
+	assert fp.read_text() == "v1 %s\n" % approval_fp(k1)
+
+
+@pytest.mark.parametrize("wrap", ["%s\r\n", " %s \n", "%s\n\n", "\t%s"])
+def test_approval_reads_a_fingerprint_line_as_newton_approve_does(setup_env, wrap):
+	"""newton-approve strips the line (python strip): a CRLF or padded
+	file is the same key to both sides, so the same passphrase keeps it
+	(a cross-model review, 2026-12-10)."""
+	env = setup_env
+	pp = "padded-file-long-pp"
+	install_ok(env)
+	k1 = approve_k(pp, "r1", SEED_SALT)
+	env.router.write("etc/newton/approve.key", k1 + "\n")
+	fp = env.fp_path()
+	fp.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+	text = wrap % ("v2 %s %s" % (SEED_SALT.hex(), approval_fp(k1)))
+	fp.write_text(text)
+	r = env.run("r1", "approval-key", typed=(GOOD_PW, pp, pp))
+	assert r.rc == 0, r.out + r.err
+	assert PASS_ALREADY in r.out.splitlines()
+	assert not has_upload(r.calls)
+	assert fp.read_text().strip() == text.strip()
+
+
+def test_approval_v1_file_with_a_new_passphrase_moves_to_v2(setup_env):
+	"""A new passphrase on a v1 device gets a v2 file and a v2 key."""
+	env = setup_env
+	install_ok(env)
+	k1 = approve_k("legacy-v1-long-pp", "r1")
+	env.router.write("etc/newton/approve.key", k1 + "\n")
+	fp = env.fp_path()
+	fp.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+	fp.write_text("v1 %s\n" % approval_fp(k1))
+	pp = "brand-new-long-pp"
+	r = env.run("r1", "approval-key", typed=(GOOD_PW, pp, pp))
+	assert r.rc == 0, r.out + r.err
+	assert PASS_OK in r.out.splitlines()
+	assert env.router.read("etc/newton/approve.key") == stored_k(env, pp) + "\n"
+
+
+@pytest.mark.parametrize("damaged", [
+	"garbage\n",
+	"v2 zz112233445566778899aabbccddeeff %s\n" % ("0" * 64),
+	"v1 %s\n" % ("0" * 63),
+])
+def test_approval_damaged_file_gets_a_fresh_salt(setup_env, damaged):
+	"""A fingerprint file that is not a v1 or v2 line is replaced by a
+	v2 file with a fresh salt (its salt, if any, is never used)."""
+	env = setup_env
+	install_ok(env)
+	fp = env.fp_path()
+	fp.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+	fp.write_text(damaged)
+	pp = "after-damage-long-pp"
+	r = env.run("r1", "approval-key", typed=(GOOD_PW, pp, pp))
+	assert r.rc == 0, r.out + r.err
+	assert env.router.read("etc/newton/approve.key") == stored_k(env, pp) + "\n"

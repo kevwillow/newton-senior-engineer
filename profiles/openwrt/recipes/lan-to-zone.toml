@@ -3,6 +3,7 @@ title = "Let the LAN reach a guest or IoT network"
 summary = "Devices on the LAN can open connections into a guest or IoT network, which still cannot reach the LAN."
 platform = "openwrt"
 version = 1
+requires_unset = ["firewall.lan_{zone}"]
 risk = "LOW: LAN devices can open connections into the zone, which still cannot reach the LAN; the router asks for approval: it touches its admin zone; if the inside zone is not lan, read the zones first."
 
 [params.zone]

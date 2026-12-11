@@ -47,6 +47,7 @@ from newton_mcp import probes
 from newton_mcp import recipes as recipes_mod
 from newton_mcp import touched
 from newton_mcp.recipes import RecipeError
+import release_answers
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -435,7 +436,8 @@ def _fake_plan_lanes(
     calls: list[tuple[str, ...]] = []
     planned: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     monkeypatch.setattr(server.NewtonService, "run_script", _fake_script(calls))
-    monkeypatch.setattr(server.NewtonService, "read", read)
+    # the release read answers the measured bytes of a 25.12.5 router
+    monkeypatch.setattr(server.NewtonService, "read", release_answers.with_release(read))
     monkeypatch.setattr(server.NewtonService, "plan", _fake_plan(planned))
     return calls, planned
 
@@ -510,21 +512,29 @@ def test_a_name_the_router_does_not_hold_goes_on_to_the_plan(
     assert result["recipe"] == RECIPE_ID, result
 
 
-def test_a_no_install_router_leaves_the_route_section_unchecked(
+def test_a_no_install_router_reads_the_route_section_and_plans_when_it_is_free(
     configured: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A router Newton cannot install on is never read for a path that
-    must not be there (that lane reports a refused read the same way as a
-    missing path), so the plan goes on and the result lists
-    ``network.<name>`` under ``preconditions_unchecked``: the owner runs
-    the script there and sees what was not checked."""
-    calls, planned = _fake_plan_lanes(monkeypatch, _fake_read_that_must_not_run)
+    """A router Newton cannot install on is read for the route section too,
+    as ``uci show`` (that mode reads a section that way).  Its "not found"
+    answer means the name is free: the plan goes on, and nothing is left
+    unchecked."""
+    reads: list[str] = []
+    not_found = _read_answer(1)
+    not_found["stderr"]["text"] = "uci: Entry not found\n"
+
+    def read(self: Any, device_name: str, command: str) -> dict[str, Any]:
+        reads.append(command)
+        return not_found
+
+    calls, planned = _fake_plan_lanes(monkeypatch, read)
 
     result = server.NewtonService().plan_recipe(
         "lab-r1", RECIPE_ID, values=VALUES, **explained(ROUTE_BATCH)
     )
 
-    assert result["preconditions_unchecked"] == ["network.lab_net"], result
+    assert reads == ["uci show network.lab_net"], reads
+    assert result["preconditions_unchecked"] == [], result
     assert planned, result
     assert planned[0][0][0] == "lab-r1", planned
     assert planned[0][0][1] == ROUTE_BATCH, planned

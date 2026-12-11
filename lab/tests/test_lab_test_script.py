@@ -571,6 +571,27 @@ def test_approval_k_matches_derive_k(tmp_path, lab):
     assert k_from_lab == k_from_module
 
 
+def test_approval_k_uses_the_v2_salt_of_the_fingerprint_file(
+        tmp_path, lab, monkeypatch):
+    """A device whose fingerprint file is v2 gets the K derived with that
+    file's salt (the K the setup wrote on the router), not the v1 K."""
+    passphrase_bytes = b"unit-test-passphrase"
+    pp = tmp_path / "lab-approve.pw"
+    pp.write_bytes(passphrase_bytes + b"\n")
+    state = tmp_path / "state"
+    salt = bytes(range(16))
+    k_v2 = approve.derive_k(passphrase_bytes, "lab-r1", salt)
+    (state / "approval-fp").mkdir(parents=True)
+    (state / "approval-fp" / "lab-r1").write_text(
+        approve.fingerprint_line(k_v2, salt) + "\n")
+    monkeypatch.setenv("NEWTON_STATE_DIR", str(state))
+    lab_toml = _make_lab_toml(tmp_path, router_key=str(_make_router_key_file(tmp_path)),
+                              approve_passphrase_file=str(pp))
+    lab2 = nl.load_lab(lab_toml)
+    assert nl._approval_k(lab2, "lab-r1", cache=None) == k_v2
+    assert k_v2 != approve.derive_k(passphrase_bytes, "lab-r1")
+
+
 def test_approval_token_matches_hand_computed_value(tmp_path, lab):
     """approval_token == hmac(K bytes, 'newton-approval-v2\\n' + digest +
     '\\n' + NBF + '\\n' + EXP + '\\n') -- SW2 Item 2 binds the window."""

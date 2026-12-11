@@ -73,6 +73,7 @@ def test_a_netmask_only_change_over_an_absent_committed_address_plans(lab):
     assert "error" not in result, result
     assert result["session_id"] == SID
     assert lab.reads == [
+        "ubus call system board",
         "ubus call network.interface dump",
         "uci get network.lan.ipaddr",
         "uci get network.lan.ip6addr",

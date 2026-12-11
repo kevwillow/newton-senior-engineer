@@ -2327,6 +2327,29 @@ def test_derive_k_differs_per_device(unit):
 	assert k1 != k2
 
 
+def test_derive_k_with_a_salt_is_v2(unit):
+	# v2: the salt is `newton-approve-v2:` + the 16 salt bytes (the
+	# device name is not in it); the same contract as approve.derive_k
+	salt = bytes(range(16))
+	pwfile = unit.tmp / "pp.bin"
+	pwfile.write_bytes("pässwörd-ü".encode("utf-8"))
+	r = unit.run("derive_k r1 %s < '%s'\n" % (salt.hex(), pwfile))
+	assert r.returncode == 0
+	assert r.stdout.strip() == hashlib.pbkdf2_hmac(
+		"sha256", pwfile.read_bytes(), b"newton-approve-v2:" + salt,
+		600000, 32).hex()
+
+
+@pytest.mark.parametrize("bad", ["00", "zz" * 16, "00" * 17, "-1"])
+def test_derive_k_refuses_a_bad_salt(unit, bad):
+	# a salt that is not 32 lowercase hex prints nothing and fails
+	pwfile = unit.tmp / "pp.bin"
+	pwfile.write_bytes(b"any-passphrase")
+	r = unit.run("derive_k r1 '%s' < '%s'\n" % (bad, pwfile))
+	assert r.returncode != 0
+	assert r.stdout.strip() == ""
+
+
 def test_selftest_hmac_matches_hmac_new(unit):
 	# HMAC-SHA256(bytes of K, "newton-selftest-v1\n" + NONCE + "\n")
 	k = os.urandom(32).hex()
@@ -5727,7 +5750,8 @@ def test_add_key_run_does_not_print_done_line(router_unit):
 def test_approval_key_run_does_not_print_done_line(router_unit):
 	# approval_key_run with an already-set key returns from the
 	# function after printing PASS approval key already set; no DONE
-	# line.
+	# line.  The key is set when the router holds the K of the
+	# fingerprint file's passphrase (here a v1 file of a v1 key).
 	router = router_unit.router
 	_install_code_files(router, router_unit.tmp)
 	ppfile = router_unit.tmp / "pp.bin"
@@ -5735,6 +5759,7 @@ def test_approval_key_run_does_not_print_done_line(router_unit):
 	derive = router_unit.run(
 		"k=$(derive_k r1 < '%s')\n"
 		"printf '%%s\\n' \"$k\" > '%s'\n"
+		"DEVICE=r1 SALT_NEW='' approval_fingerprint_write\n"
 		% (ppfile, router_unit.tmp / "k.hex"),
 	)
 	assert derive.returncode == 0, (derive.stdout, derive.stderr)

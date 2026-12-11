@@ -15,6 +15,8 @@ installed uninstall, which must not change.
 """
 
 import datetime
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -1461,7 +1463,7 @@ def test_the_probe_says_none_for_a_missing_owner_and_username(setup_env):
 APPROVAL_PP = "no-install-approval-passphrase"
 
 #: The fingerprint file the setup writes on this host.
-FP_RE = re.compile(r"^v1 [0-9a-f]{64}\n$")
+FP_RE = re.compile(r"^v2 [0-9a-f]{32} [0-9a-f]{64}\n$")
 
 
 def test_no_install_setup_stores_the_approval_fingerprint(setup_env):
@@ -1509,9 +1511,51 @@ def test_approval_key_on_a_no_install_device_writes_no_router_file(setup_env):
     assert r.out.splitlines()[-1] == "DONE approval-key r1"
 
 
+def test_approval_key_on_a_no_install_device_keeps_the_salt_of_the_same_passphrase(
+    setup_env,
+):
+    """The same passphrase again keeps the file (and its salt); a new
+    one gets a fresh salt, as on an installed device."""
+    env = setup_env
+    fake_home(env)
+    set_inventory(env, ['access = "no-install"'], auth="key")
+    r = env.run("r1", "approval-key", typed=(APPROVAL_PP, APPROVAL_PP))
+    assert r.rc == 0, r.out + r.err
+    first = env.fp_path().read_text()
+    r = env.run("r1", "approval-key", typed=(APPROVAL_PP, APPROVAL_PP))
+    assert r.rc == 0, r.out + r.err
+    assert env.fp_path().read_text() == first
+    other = "another-no-install-passphrase"
+    r = env.run("r1", "approval-key", typed=(other, other))
+    assert r.rc == 0, r.out + r.err
+    second = env.fp_path().read_text()
+    assert FP_RE.match(second), second
+    assert second.split()[1] != first.split()[1]
+
+
+def test_approval_key_on_a_no_install_device_keeps_a_v1_file(setup_env):
+    """A v1 file of the same passphrase stays v1 (approve keeps working
+    with the K it already derives)."""
+    env = setup_env
+    fake_home(env)
+    set_inventory(env, ['access = "no-install"'], auth="key")
+    k1 = hashlib.pbkdf2_hmac(
+        "sha256", APPROVAL_PP.encode(), b"newton-approve-v1:r1",
+        600000, 32)
+    line = "v1 %s\n" % hmac.new(
+        k1, b"newton-approval-fingerprint-v1", hashlib.sha256).hexdigest()
+    fp = env.fp_path()
+    fp.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fp.write_text(line)
+    r = env.run("r1", "approval-key", typed=(APPROVAL_PP, APPROVAL_PP))
+    assert r.rc == 0, r.out + r.err
+    assert fp.read_text() == line
+
+
 def test_approval_key_on_a_no_install_device_refuses_a_mismatch(setup_env):
     """The prompt rules are the ones of the installed approval step: the
-    two answers must match and the passphrase must not be empty."""
+    two answers must match, the passphrase must not be empty and it must
+    be at least 12 characters."""
     env = setup_env
     fake_home(env)
     set_inventory(env, ['access = "no-install"'], auth="key")
@@ -1524,6 +1568,11 @@ def test_approval_key_on_a_no_install_device_refuses_a_mismatch(setup_env):
     assert r.rc == 1, r.out + r.err
     assert r.out.splitlines()[-1] == (
         "STOPPED approval-key r1: the approval passphrase is empty")
+    assert not env.fp_path().exists()
+    r = env.run("r1", "approval-key", typed=("elevenchars", "elevenchars"))
+    assert r.rc == 1, r.out + r.err
+    assert r.out.splitlines()[-1] == (
+        "STOPPED approval-key r1: the approval passphrase is shorter than 12 characters")
     assert not env.fp_path().exists()
 
 

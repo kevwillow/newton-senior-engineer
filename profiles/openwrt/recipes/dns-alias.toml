@@ -3,6 +3,7 @@ title = "Give a device a second name"
 summary = "A second local name answers with the address of the name it points at."
 platform = "openwrt"
 version = 1
+requires_unset = ["dhcp.{name}"]
 risk = "LOW: a second local name answers with the first one's address; the router answers only for a target it already knows (a DHCP name or a dns-host entry); an unknown target gives a name with no address."
 
 [params.name]

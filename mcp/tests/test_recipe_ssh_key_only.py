@@ -56,6 +56,7 @@ from newton_mcp import recipes as recipes_mod
 from newton_mcp import touched
 from newton_mcp.plan import compute_plan_hash
 from newton_mcp.recipes import RecipeError
+import release_answers
 
 
 #: The manifest of the repo: the recipe file it ships sits next to it.
@@ -193,7 +194,13 @@ def _fake_script(calls: list[tuple[str, ...]], outputs: dict[str, str]) -> Any:
 
 
 def _fake_read(self: Any, device_name: str, command: str) -> dict[str, Any]:
-    """A read lane that answers nothing: the recipe reads nothing."""
+    """A read lane that answers nothing: the recipe reads nothing.
+
+    The release read is the one exception: it answers with the measured
+    bytes of a 25.12.5 router, so the release gate lets the plan through.
+    """
+    if command == "ubus call system board":
+        return release_answers.read_result(release_answers.BOARD_TEXT)
     return {
         "exit_code": 1,
         "stdout": {

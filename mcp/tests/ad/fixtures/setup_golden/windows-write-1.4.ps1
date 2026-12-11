@@ -475,12 +475,25 @@ function Add-NewtonSharedRootRead([string]$Path, [object]$Sid) {
     Set-Acl -LiteralPath $Path -AclObject $acl
 }
 
-function Get-ApprovalKeyHex([string]$Passphrase, [string]$DeviceName) {
+function Get-ApprovalKeyHex([string]$Passphrase, [string]$DeviceName, [string]$SaltHex) {
     # The approval key K: PBKDF2-HMAC-SHA256, the UTF-8 bytes of the
-    # passphrase, the salt "newton-approve-v1:" and the device, 600000
-    # iterations, 32 bytes.  It is the same key the Newton host derives
-    # with derive_k.
-    $salt = [System.Text.Encoding]::UTF8.GetBytes('newton-approve-v1:' + $DeviceName)
+    # passphrase, 600000 iterations, 32 bytes.  The salt is
+    # "newton-approve-v2:" and the 16 bytes of $SaltHex (the salt the
+    # Newton host recorded for the domain), or, when $SaltHex is empty,
+    # "newton-approve-v1:" and the device (a domain set up before v2).
+    # It is the same key the Newton host derives with derive_k.
+    if ($SaltHex -eq '') {
+        $salt = [System.Text.Encoding]::UTF8.GetBytes('newton-approve-v1:' + $DeviceName)
+    } elseif ($SaltHex -cmatch '\A[0-9a-f]{32}\z') {
+        $prefix = [System.Text.Encoding]::UTF8.GetBytes('newton-approve-v2:')
+        $salt = New-Object 'System.Byte[]' ($prefix.Length + 16)
+        [Array]::Copy($prefix, $salt, $prefix.Length)
+        for ($index = 0; $index -lt 16; $index++) {
+            $salt[$prefix.Length + $index] = [System.Convert]::ToByte($SaltHex.Substring($index * 2, 2), 16)
+        }
+    } else {
+        throw 'the approval salt is not 32 lowercase hexadecimal'
+    }
     $password = [System.Text.Encoding]::UTF8.GetBytes($Passphrase)
     try {
         $derive = [System.Security.Cryptography.Rfc2898DeriveBytes]::new($password, $salt, 600000, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
@@ -916,11 +929,18 @@ if (-not $passphrase) {
 if ($passphrase -ne $passphraseAgain) {
     throw 'the two approval passphrases do not match'
 }
+# Only a key installed for the first time needs 12 characters (step 3
+# below); a DC that already holds one only compares.
+$passphraseLength = $passphrase.Length
 # The approval key K is the key of the domain: it is derived with the
 # name of the device that stands for the domain as its salt, the name
 # the Newton host derived its own copy with, so every DC of the domain
-# holds the same K (SPEC-1.4-REQUEST section 1).
-$keyHex = Get-ApprovalKeyHex $passphrase $DomainDevice
+# holds the same K (SPEC-1.4-REQUEST section 1).  The salt is the one
+# the Newton host recorded for the domain (newton-ad-setup approval-key
+# printed it); an empty one derives the key of a domain set up before
+# the salt existed.
+$ApprovalSalt = ''
+$keyHex = Get-ApprovalKeyHex $passphrase $DomainDevice $ApprovalSalt
 $fingerprint = Get-ApprovalFingerprintHex $keyHex
 $passphrase = $null
 $passphraseAgain = $null
@@ -938,9 +958,14 @@ if (Test-Path -LiteralPath $ApprovalKeyPath) {
     if ($installedKey -ne $keyHex) {
         $keyHex = $null
         $installedKey = $null
-        throw ('this DC already holds a different approval key: the passphrase typed now is not the one it was set up with. The key was not changed and the setup stopped; its earlier steps (the newton-ops account and its delegation) have already run. Run the setup again with the domain''s approval passphrase. To change the passphrase on purpose, remove ' + $ApprovalKeyPath + ' on every DC of the domain, run the setup again on each, then run newton-ad-setup approval-key for the domain on the Newton host.')
+        throw ('this DC already holds a different approval key: the passphrase typed now is not the one it was set up with. The key was not changed and the setup stopped; its earlier steps (the newton-ops account and its delegation) have already run. Run the setup again with the domain''s approval passphrase. To change the passphrase on purpose, remove ' + $ApprovalKeyPath + ' on every DC of the domain, run newton-ad-setup approval-key for the domain on the Newton host, make each DC''s setup script again with the --approval-salt it prints and run it on each.')
     }
 }
+if ($null -eq $installedKey -and $null -ne $passphraseLength -and $passphraseLength -lt 12) {
+    $keyHex = $null
+    throw 'the approval passphrase is shorter than 12 characters; nothing was written'
+}
+$passphraseLength = $null
 if ($null -eq $installedKey) {
     [System.IO.File]::WriteAllText($ApprovalKeyPath, $keyHex + "`n", (New-Object System.Text.UTF8Encoding($false)))
 }

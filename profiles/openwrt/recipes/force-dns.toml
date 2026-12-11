@@ -3,6 +3,7 @@ title = "Send all DNS to the router"
 summary = "Every DNS question from a zone is answered by the router, even from devices with a hard-coded DNS server."
 platform = "openwrt"
 version = 1
+requires_unset = ["firewall.{zone}_dnsredir"]
 risk = "LOW: every DNS question from the zone goes to the router, even from devices with hard-coded DNS; apps and browsers using DNS over HTTPS (port 443) are not caught."
 
 [params.zone]

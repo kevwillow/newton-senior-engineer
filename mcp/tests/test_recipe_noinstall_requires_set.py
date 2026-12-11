@@ -31,6 +31,7 @@ from newton_mcp import recipes as recipes_mod
 from newton_mcp import redact as _redact
 from noinstall_fakes import FakeRouter
 from test_recipe_files import VALUES as SHIPPED_VALUES
+import release_answers
 
 
 SID = "fd595e20f2cd6c2b928fe3156f82d5db"
@@ -82,12 +83,12 @@ PLAIN_BATCH = "set dhcp.laptop=host\n"
 # ---- the fakes -------------------------------------------------------------
 
 
-def _read_result(text: str, exit_code: int = 0) -> dict:
+def _read_result(text: str, exit_code: int = 0, stderr: str = "") -> dict:
     """One read's answer, in the shape both lanes return."""
     return {
         "exit_code": exit_code,
         "stdout": {"kind": "untrusted-device-data", "source": "router:read", "text": text},
-        "stderr": {"kind": "untrusted-device-data", "source": "router:read", "text": ""},
+        "stderr": {"kind": "untrusted-device-data", "source": "router:read", "text": stderr},
         "truncated": False,
     }
 
@@ -100,6 +101,9 @@ def _fake_read(calls, *, set_paths=(), value="lan", installed=(), error=None):
 
     def fake_read(self, device_name, command):
         calls.append(command)
+        if command == "ubus call system board":
+            # the release read: the measured answer of a 25.12.5 router
+            return release_answers.read_result(release_answers.BOARD_TEXT)
         if error is not None:
             raise error
         if command.startswith("apk list -I "):
@@ -109,11 +113,11 @@ def _fake_read(calls, *, set_paths=(), value="lan", installed=(), error=None):
                     f"{package}-1.0-r1 x86_64 {{origin}} (GPL) [installed]\n"
                 )
             return _read_result("", exit_code=1)
-        if command.startswith("uci get "):
-            path = command[len("uci get "):]
+        if command.startswith(("uci get ", "uci show ")):
+            path = command.split(" ", 2)[2]
             if path in set_paths:
                 return _read_result(f"{value}\n")
-            return _read_result("", exit_code=1)
+            return _read_result("", exit_code=1, stderr="uci: Entry not found\n")
         return _read_result("", exit_code=1)
 
     return fake_read
@@ -125,6 +129,9 @@ def _fake_read_answer(calls, answer):
 
     def fake_read(self, device_name, command):
         calls.append(command)
+        if command == "ubus call system board":
+            # the release read: the measured answer of a 25.12.5 router
+            return release_answers.read_result(release_answers.BOARD_TEXT)
         return answer
 
     return fake_read
@@ -135,10 +142,13 @@ def _fake_read_answers(calls, answers, *, installed=()):
     ``answers``, a map of command to read result.  A package read answers as
     installed for a package in ``installed``; anything else answers what the
     router's own web API answers for an entry that is not there: exit 1, no
-    output."""
+    output, and for a ``uci`` read the "Entry not found" text on stderr."""
 
     def fake_read(self, device_name, command):
         calls.append(command)
+        if command == "ubus call system board":
+            # the release read: the measured answer of a 25.12.5 router
+            return release_answers.read_result(release_answers.BOARD_TEXT)
         if command in answers:
             return dict(answers[command])
         if command.startswith("apk list -I "):
@@ -148,6 +158,8 @@ def _fake_read_answers(calls, answers, *, installed=()):
                     f"{package}-1.0-r1 x86_64 {{origin}} (GPL) [installed]\n"
                 )
             return _read_result("", exit_code=1)
+        if command.startswith(("uci get ", "uci show ")):
+            return _read_result("", exit_code=1, stderr="uci: Entry not found\n")
         return _read_result("", exit_code=1)
 
     return fake_read
@@ -317,7 +329,7 @@ def test_the_no_install_read_is_a_uci_get_of_exactly_the_required_paths(
         **explained(resolved["uci_batch"]),
     )
 
-    assert reads == [ZONE_READ], reads
+    assert reads == ["ubus call system board", ZONE_READ], reads
 
 
 def test_a_no_install_wireguard_checks_the_key_path_and_leaves_the_packages_unchecked(
@@ -347,7 +359,7 @@ def test_a_no_install_wireguard_checks_the_key_path_and_leaves_the_packages_unch
         **explained(resolved["uci_batch"]),
     )
 
-    assert reads == [WG_READ], reads
+    assert reads == ["ubus call system board", WG_READ, "uci show network.wg_peer"], reads
     assert planned, planned
     assert planned[0][1] == resolved["uci_batch"]
     assert result["preconditions_unchecked"] == [
@@ -416,7 +428,8 @@ def test_a_recipe_without_requires_set_makes_no_read_on_a_no_install_router(
         **explained(PLAIN_BATCH),
     )
 
-    assert reads == [], reads
+    # the release read, and no read of the recipe's own
+    assert reads == ["ubus call system board"], reads
     assert planned, planned
     assert planned[0][1] == PLAIN_BATCH
     assert result["preconditions_unchecked"] == [], result
@@ -452,9 +465,11 @@ def test_the_installed_path_still_checks_packages_then_paths_in_order(
     )
 
     assert reads == [
+        "ubus call system board",
         "apk list -I wireguard-tools",
         "apk list -I kmod-wireguard",
         WG_READ,
+        "uci get network.wg_peer",
     ], reads
 
     # a package the router lacks refuses before any path is read
@@ -467,6 +482,7 @@ def test_the_installed_path_still_checks_packages_then_paths_in_order(
     )
 
     assert reads == [
+        "ubus call system board",
         "apk list -I wireguard-tools",
         "apk list -I kmod-wireguard",
     ], reads
@@ -528,7 +544,7 @@ def test_a_read_that_failed_is_not_set_even_when_it_printed_a_value(
         **explained(resolved["uci_batch"]),
     )
 
-    assert reads == [ZONE_READ], reads
+    assert reads == ["ubus call system board", ZONE_READ], reads
     assert result["error"] == (
         f"recipe zone-no-internet: {ZONE_PATH} is not set; the owner runs on "
         f"the router: {resolved['owner_command']}; nothing planned"
@@ -558,7 +574,7 @@ def test_a_read_that_printed_no_value_is_not_set_whatever_its_exit_code(
         **explained(resolved["uci_batch"]),
     )
 
-    assert reads == [ZONE_READ], reads
+    assert reads == ["ubus call system board", ZONE_READ], reads
     assert result["error"] == (
         f"recipe zone-no-internet: {ZONE_PATH} is not set; the owner runs on "
         f"the router: {resolved['owner_command']}; nothing planned"
@@ -588,7 +604,7 @@ def test_a_read_without_an_exit_code_is_not_set_even_when_it_printed_a_value(
         **explained(resolved["uci_batch"]),
     )
 
-    assert reads == [ZONE_READ], reads
+    assert reads == ["ubus call system board", ZONE_READ], reads
     assert result["error"] == (
         f"recipe zone-no-internet: {ZONE_PATH} is not set; the owner runs on "
         f"the router: {resolved['owner_command']}; nothing planned"
@@ -619,7 +635,7 @@ def test_an_option_that_exists_but_is_empty_is_not_set_on_a_no_install_router(
         **explained(resolved["uci_batch"]),
     )
 
-    assert reads == [WG_READ], reads
+    assert reads == ["ubus call system board", WG_READ], reads
     assert result["error"] == _redact.redact_text(
         f"recipe wireguard: {WG_PATH} is not set; the owner runs on "
         f"the router: {resolved['owner_command']}; nothing planned"
@@ -656,6 +672,7 @@ def test_an_option_that_exists_but_is_empty_is_not_set_on_an_installed_router(
     )
 
     assert reads == [
+        "ubus call system board",
         "apk list -I wireguard-tools",
         "apk list -I kmod-wireguard",
         WG_READ,
@@ -706,10 +723,14 @@ def test_an_option_that_holds_a_value_is_still_set_in_both_modes(
         "kmod-wireguard",
     ], no_install
     assert reads == [
+        "ubus call system board",
         WG_READ,
+        "uci show network.wg_peer",
+        "ubus call system board",
         "apk list -I wireguard-tools",
         "apk list -I kmod-wireguard",
         WG_READ,
+        "uci get network.wg_peer",
     ], reads
     assert planned, planned
 

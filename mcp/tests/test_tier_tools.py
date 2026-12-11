@@ -45,6 +45,7 @@ import newton_mcp.probes as probes
 import newton_mcp.server as server
 import newton_mcp.tiers as tiers
 from newton_mcp.server import NewtonError
+import release_answers
 
 
 SID = "fd595e20f2cd6c2b928fe3156f82d5db"
@@ -282,7 +283,7 @@ def test_newton_plan_tier_submits_resolved_text_and_returns_tier_metadata(config
             uci_text_holder=uci_text_holder, probes_holder=probes_holder,
         ),
     )
-    monkeypatch.setattr(server.NewtonService, "read", lambda self, d, c: {"exit_code": 1, "stdout": "", "stderr": "", "truncated": False})
+    monkeypatch.setattr(server.NewtonService, "read", release_answers.fake_read())
 
     result = server.newton_plan_tier(
         "quasar", "hardened", batch_index=0,
@@ -331,7 +332,7 @@ def test_sealed_probe_file_contains_the_batch_touched_controls(configured, monke
             uci_text_holder={}, probes_holder=probes_holder,
         ),
     )
-    monkeypatch.setattr(server.NewtonService, "read", lambda self, d, c: {"exit_code": 1, "stdout": "", "stderr": "", "truncated": False})
+    monkeypatch.setattr(server.NewtonService, "read", release_answers.fake_read())
 
     server.newton_plan_tier(
         "quasar", "hardened", batch_index=0,
@@ -475,7 +476,7 @@ def test_plan_tier_result_session_id_is_from_plan_path_only(tmp_path, monkeypatc
             uci_text_holder={}, probes_holder={},
         ),
     )
-    monkeypatch.setattr(server.NewtonService, "read", lambda self, d, c: {"exit_code": 1, "stdout": "", "stderr": "", "truncated": False})
+    monkeypatch.setattr(server.NewtonService, "read", release_answers.fake_read())
     result = server.newton_plan_tier(
         "quasar", "hardened", batch_index=0,
         values={"fw_wan_zone": "wan", "fw_allow_ping": "Allow-Ping"}, **tier_explained("hardened", 0, {"fw_wan_zone": "wan", "fw_allow_ping": "Allow-Ping"}),
@@ -495,7 +496,7 @@ def test_plan_tier_audit_records_the_call(configured, monkeypatch):
             uci_text_holder={}, probes_holder={},
         ),
     )
-    monkeypatch.setattr(server.NewtonService, "read", lambda self, d, c: {"exit_code": 1, "stdout": "", "stderr": "", "truncated": False})
+    monkeypatch.setattr(server.NewtonService, "read", release_answers.fake_read())
     server.newton_plan_tier(
         "quasar", "hardened", batch_index=0,
         values={"fw_wan_zone": "wan", "fw_allow_ping": "Allow-Ping"}, **tier_explained("hardened", 0, {"fw_wan_zone": "wan", "fw_allow_ping": "Allow-Ping"}),
@@ -518,7 +519,7 @@ def test_plan_tier_with_a_tier_having_no_placeholders_works_without_values(confi
             uci_text_holder={}, probes_holder={},
         ),
     )
-    monkeypatch.setattr(server.NewtonService, "read", lambda self, d, c: {"exit_code": 1, "stdout": "", "stderr": "", "truncated": False})
+    monkeypatch.setattr(server.NewtonService, "read", release_answers.fake_read())
     # Use the values for every placeholder standard needs. The contract
     # is fail-closed; standard has fw_wan_zone, so missing it is refused.
     # This shape of test asserts the success path of an all-present dict.
@@ -539,7 +540,7 @@ def _tier_plan(configured, monkeypatch, tier, batch_index, values):
         "run_script",
         _fake_script([], output=_plan_output(), uci_text_holder={}, probes_holder={}),
     )
-    monkeypatch.setattr(server.NewtonService, "read", lambda self, d, c: {"exit_code": 1, "stdout": "", "stderr": "", "truncated": False})
+    monkeypatch.setattr(server.NewtonService, "read", release_answers.fake_read())
     return server.newton_plan_tier(
         "quasar", tier, batch_index=batch_index, values=values,
         **tier_explained(tier, batch_index, values),

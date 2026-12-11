@@ -387,6 +387,26 @@ def _refuse_route_over_connected(
         raise NewtonError(str(exc)) from None
 
 
+def _require_release(device: Any, device_name: str, factory: Any) -> None:
+    """Refuse a router whose release Newton has no lab proof for.
+
+    The release is read over the router's own web API with the same
+    client the rest of the plan uses.  A read that fails is a release
+    Newton could not read: nothing is planned.
+    """
+    from . import openwrt_release as _openwrt_release
+
+    try:
+        result = noinstall_read.read_noinstall(
+            device, _openwrt_release.RELEASE_COMMAND, factory
+        )
+    except (NewtonError, RecursionError):
+        # RecursionError: the web API's answer nested past the encoder's
+        # limit is a release that cannot be read either
+        raise NewtonError(_openwrt_release.unreadable(device_name)) from None
+    _openwrt_release.require_supported(device_name, result)
+
+
 def plan(
     svc: Any,
     device_name: str,
@@ -463,6 +483,8 @@ def plan(
         _server.check_explanation_inputs(
             explanation, True, change_lines, waived=True
         )
+        # the release gate: the first device contact of this plan
+        _require_release(device, device_name, factory)
         backup = _take_backup(factory, device, uci_batch)
         waived = _server._grant_waives_chat(
             device_name,
@@ -483,6 +505,9 @@ def plan(
     except owner_flow.OwnerFlowError as exc:
         raise NewtonError(str(exc)) from None
     if backup is None:
+        # the release gate: the first device contact of this plan, after
+        # the owner's yes and the explanation (ADR-018)
+        _require_release(device, device_name, factory)
         backup = _take_backup(factory, device, uci_batch)
 
     try:

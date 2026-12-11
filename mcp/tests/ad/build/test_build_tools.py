@@ -69,6 +69,90 @@ def test_agent_mode_stores_the_plan_and_writes_a_bootstrap_per_server(state_dir:
     assert state["run"] == plan_id and state["plan_digest"] == plan.digest(stored)
 
 
+def test_each_bootstrap_carries_its_servers_recorded_salt(state_dir: Path) -> None:
+    """Each server's bootstrap derives K with the salt this host recorded
+    for it, and the host's build key is derived with that same salt; a
+    second plan (a resume) keeps the salt."""
+    out = build_tools.plan_build(_inputs(two=True), mode="agent")
+    salts = {}
+    for device, path in out["bootstrap"].items():
+        salt = approve.salt_record(device)
+        salts[device] = salt
+        assert f"$ApprovalSalt = '{salt.hex()}'" in Path(path).read_text()
+        assert plan.server_key(b"pass", device) == approve.derive_k(b"pass", device, salt)
+    assert salts["build1"] != salts["build2"]
+    again = build_tools.plan_build(_inputs(two=True), mode="agent")
+    for device, path in again["bootstrap"].items():
+        assert f"$ApprovalSalt = '{salts[device].hex()}'" in Path(path).read_text()
+
+
+def test_a_damaged_salt_record_stops_the_plan(state_dir: Path) -> None:
+    record = state_dir / "approval-salt" / "build1"
+    record.parent.mkdir(parents=True)
+    record.write_text("garbage\n", encoding="ascii")
+    with pytest.raises(build_tools.BuildToolError, match="salt record"):
+        build_tools.plan_build(_inputs(two=True), mode="agent")
+    assert record.read_text(encoding="ascii") == "garbage\n"
+    # the salts are known before anything is stored: no plan is left behind
+    assert not approve.build_plan_dir().exists() or list(approve.build_plan_dir().iterdir()) == []
+
+
+def _fp_file(state_dir: Path, device: str, line: str) -> None:
+    path = state_dir / "approval-fp" / device
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(line, encoding="ascii")
+
+
+def test_a_recorded_v2_fingerprint_gives_the_bootstrap_its_salt(state_dir: Path) -> None:
+    """The owner recorded the domain's key before the build: the server
+    derives K with the fingerprint's salt, which newton-approve uses too
+    (a cross-model review, 2026-12-10: two salts of truth)."""
+    salt = bytes(range(16))
+    k = approve.derive_k(b"pass", "build1", salt)
+    _fp_file(state_dir, "build1", approve.fingerprint_line(k, salt) + "\n")
+    out = build_tools.plan_build(_inputs(), mode="agent")
+    assert f"$ApprovalSalt = '{salt.hex()}'" in Path(out["bootstrap"]["build1"]).read_text()
+    assert plan.server_key(b"pass", "build1") == k
+    assert not (state_dir / "approval-salt" / "build1").exists()
+
+
+def test_a_recorded_v1_fingerprint_gives_the_bootstrap_v1(state_dir: Path) -> None:
+    _fp_file(state_dir, "build1", "v1 " + "0" * 64 + "\n")
+    out = build_tools.plan_build(_inputs(), mode="agent")
+    assert "$ApprovalSalt = ''" in Path(out["bootstrap"]["build1"]).read_text()
+    assert not (state_dir / "approval-salt" / "build1").exists()
+
+
+def test_a_refused_plan_makes_no_salt_record(state_dir: Path) -> None:
+    """Every server is checked before any record is made: a plan refused
+    for its second server leaves no record for its first."""
+    _fp_file(state_dir, "build2", "garbage\n")
+    with pytest.raises(build_tools.BuildToolError, match="fingerprint"):
+        build_tools.plan_build(_inputs(two=True), mode="agent")
+    assert not (state_dir / "approval-salt" / "build1").exists()
+
+
+def test_a_damaged_fingerprint_stops_the_plan(state_dir: Path) -> None:
+    _fp_file(state_dir, "build1", "garbage\n")
+    with pytest.raises(build_tools.BuildToolError, match="fingerprint"):
+        build_tools.plan_build(_inputs(), mode="agent")
+    assert not approve.build_plan_dir().exists() or list(approve.build_plan_dir().iterdir()) == []
+
+
+def test_a_resume_with_no_salt_record_stays_v1(state_dir: Path) -> None:
+    """A build started before v2 has servers holding a v1 K and no record:
+    its resume plan keeps v1 and makes no record."""
+    first = build_tools.plan_build(_inputs(), mode="agent")
+    digest = plan.digest(json.loads(approve.build_plan_path(first["plan_id"]).read_text()))
+    (state_dir / "approval-salt" / "build1").unlink()
+    resumed = _inputs()
+    resumed["resume_from"] = digest
+    resumed["start_stage"] = "5"
+    second = build_tools.plan_build(resumed, mode="agent")
+    assert "$ApprovalSalt = ''" in Path(second["bootstrap"]["build1"]).read_text()
+    assert not (state_dir / "approval-salt" / "build1").exists()
+
+
 def test_the_agent_mode_note_tells_the_owner_where_to_run_the_bootstrap(state_dir: Path) -> None:
     # Open point 75 (the maintainer, 2026-11-21): the passphrase prompt needs a console.
     out = build_tools.plan_build(_inputs(), mode="agent")

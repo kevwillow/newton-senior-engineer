@@ -267,7 +267,7 @@ def test_approval_key_leaves_no_new_file_when_the_upload_call_dies(setup_env):
 	env.router.update_state(die_after_commands=["cat > "])
 	r = env.run(env.device, "approval-key",
 	            typed=(env.router.state()["root_password"],
-	                   "its-a-pass", "its-a-pass"))
+	                   "its-a-pass-long-pp", "its-a-pass-long-pp"))
 	assert r.rc != 0, r.out
 	lines = r.out.splitlines()
 	last = lines[-1]
@@ -294,7 +294,7 @@ def test_failed_final_mv_leaves_no_new_file(setup_env):
 	env.router.update_state(drop_commands=['mv "'])
 	r = env.run(env.device, "approval-key",
 	            typed=(env.router.state()["root_password"],
-	                   "its-a-pass", "its-a-pass"))
+	                   "its-a-pass-long-pp", "its-a-pass-long-pp"))
 	assert r.rc != 0, r.out
 	fs = env.router.root / "fs"
 	assert not (fs / "etc/newton/approve.key.new").exists()

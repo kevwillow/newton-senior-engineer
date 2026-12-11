@@ -14,17 +14,19 @@ it fake sockets and a fixed clock: no test touches a network.
 from __future__ import annotations
 
 import base64
+import io
 import shlex
 import shutil
 import socket
 import struct
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Callable
 
 import pytest
 
-from newton_mcp.ad import discover
+from newton_mcp.ad import discover, setupgen_write
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -155,6 +157,25 @@ def test_the_pdc_is_marked_and_comes_first_in_the_write_commands(keyfile, capsys
     assert "--device dc2-ops" in lines[1] and "--domain-device dc1-ops" in lines[1]
     assert f"--ou {shlex.quote(ou)}" in lines[0]
     assert f"--host dc1.{DOMAIN}" in lines[0]
+
+
+def test_the_write_commands_need_the_salt_of_the_domain_first(keyfile, capsys) -> None:
+    """The DC scripts are made with the salt the host's approval-key
+    printed (the maintainer 2026-12-10: host key first): the approval-key line comes
+    before the write commands, and each carries the salt placeholder,
+    which the setup refuses until the owner puts the salt in its place."""
+    code, out, _ = _run(
+        _args(keyfile, "--write", "--ou", "OU=Staff,DC=corp,DC=example,DC=test"),
+        FakeLookup(_two_dc_table()), capsys,
+    )
+    assert code == 0
+    lines = out.splitlines()
+    key = [i for i, line in enumerate(lines)
+           if line == "sudo -u newton /usr/local/bin/newton-ad-setup approval-key dc1-ops"]
+    writes = [i for i, line in enumerate(lines) if line.startswith("newton-ad-setup write")]
+    assert len(key) == 1 and writes and key[0] < writes[0]
+    for i in writes:
+        assert "--approval-salt '<the salt approval-key printed>'" in lines[i]
 
 
 def test_no_pdc_record_says_so_and_withholds_the_write_commands(keyfile, capsys) -> None:
@@ -1833,3 +1854,382 @@ def test_the_preflight_and_the_host_key_scan_work_in_one_run(keyfile, capsys) ->
     assert code == 0
     assert "Preflight: 2 DCs checked, 2 passed" in out
     assert f"{host} ssh-ed25519 {blob}" in out
+
+
+# ---- --add: the entries handed to add-entry ---------------------------------
+
+OU = f"OU=Staff,DC=corp,DC=example,DC=test"
+
+ADD_LINE = "adding the entries to the inventory (it asks before it writes):"
+
+ADD_ARGV = ["sudo", "-u", "newton", "/usr/local/bin/newton-ad-setup", "add-entry"]
+
+
+def _audit_table(device: str, host: str, platform: str, key_dir: str) -> str:
+    audit_platform = "ad-windows" if platform == "windows" else "ad-samba"
+    user = f"newton-audit@{DOMAIN}" if platform == "windows" else "newton-ssh"
+    return (
+        f"[devices.{device}]\n"
+        f'platform = "{audit_platform}"\n'
+        f'host = "{host}"\n'
+        f'user = "{user}"\n'
+        "experimental_readonly = true\n"
+        f'key_file = "{key_dir}/audit"\n'
+        f'known_hosts = "{key_dir}/{device}.known_hosts"\n'
+        f'domain = "{DOMAIN}"'
+    )
+
+
+def _write_table(
+    write_device: str, host: str, platform: str, key_dir: str, device: str
+) -> str:
+    write_platform = "ad-windows-write" if platform == "windows" else "ad-samba-write"
+    user = f"newton-ops@{DOMAIN}" if platform == "windows" else "newton-ops-ssh"
+    return (
+        f"[devices.{write_device}]\n"
+        f'platform = "{write_platform}"\n'
+        'ad_domain = "dc1-ops"\n'
+        f'host = "{host}"\n'
+        f'user = "{user}"\n'
+        f'key_file = "{key_dir}/ops"\n'
+        f'known_hosts = "{key_dir}/{device}.known_hosts"\n'
+        f'domain = "{DOMAIN}"'
+    )
+
+
+def _expected_tables(
+    *, platform: str = "windows", key_dir: str = "/var/lib/newton/.ssh", write: bool = True
+) -> str:
+    """The tables --add builds for the fake two-DC lookup, PDC first."""
+    tables = []
+    for device in ("dc1", "dc2"):
+        host = f"{device}.{DOMAIN}"
+        tables.append(_audit_table(device, host, platform, key_dir))
+        if write:
+            tables.append(_write_table(f"{device}-ops", host, platform, key_dir, device))
+    return "\n\n".join(tables) + "\n"
+
+
+def _handed(monkeypatch) -> list[str]:
+    """The texts add-entry is called with in process."""
+    handed: list[str] = []
+
+    def fake_add_entry(text: str) -> int:
+        handed.append(text)
+        return 0
+
+    monkeypatch.setattr(setupgen_write, "add_entry", fake_add_entry)
+    return handed
+
+
+def _run_add(keyfile, capsys, monkeypatch, *extra: str, platform: str = "windows"):
+    return _run(
+        _args(keyfile, "--add", *extra, platform=platform),
+        FakeLookup(_two_dc_table()),
+        capsys,
+    )
+
+
+def test_add_hands_the_audit_and_write_tables_to_add_entry_in_a_source_tree(
+    keyfile, capsys, monkeypatch
+) -> None:
+    monkeypatch.delenv("NEWTON_HOME", raising=False)
+    handed = _handed(monkeypatch)
+
+    code, out, err = _run_add(keyfile, capsys, monkeypatch, "--write", "--ou", OU)
+
+    assert code == 0, err
+    assert handed == [_expected_tables()]
+    lines = out.splitlines()
+    assert ADD_LINE in lines
+    # the normal output comes first, unchanged
+    assert f"newton-ad-setup windows --domain {DOMAIN}" in out
+    first_command = next(
+        index
+        for index, line in enumerate(lines)
+        if line.startswith(f"newton-ad-setup windows --domain {DOMAIN}")
+    )
+    assert first_command < lines.index(ADD_LINE)
+
+
+def test_add_hands_the_audit_tables_alone_without_write(keyfile, capsys, monkeypatch) -> None:
+    monkeypatch.delenv("NEWTON_HOME", raising=False)
+    handed = _handed(monkeypatch)
+
+    code, _, err = _run_add(keyfile, capsys, monkeypatch)
+
+    assert code == 0, err
+    assert handed == [_expected_tables(write=False)]
+
+
+def test_add_names_the_samba_accounts_on_the_samba_platform(keyfile, capsys, monkeypatch) -> None:
+    monkeypatch.delenv("NEWTON_HOME", raising=False)
+    handed = _handed(monkeypatch)
+
+    code, _, err = _run_add(keyfile, capsys, monkeypatch, "--write", "--ou", OU, platform="samba")
+
+    assert code == 0, err
+    assert handed == [_expected_tables(platform="samba")]
+    assert 'user = "newton-ssh"' in handed[0]
+    assert 'user = "newton-ops-ssh"' in handed[0]
+
+
+def test_add_hands_the_tables_to_the_installed_launcher_when_newton_home_is_set(
+    keyfile, capsys, monkeypatch
+) -> None:
+    monkeypatch.setenv("NEWTON_HOME", "/opt/newton")
+    handed = _handed(monkeypatch)
+    seen: dict[str, object] = {}
+
+    def fake_runner(argv: list[str], text: str) -> int:
+        seen["argv"] = list(argv)
+        seen["text"] = text
+        return 0
+
+    monkeypatch.setattr(discover, "_run_add_entry", fake_runner)
+
+    code, out, err = _run_add(keyfile, capsys, monkeypatch, "--write", "--ou", OU)
+
+    assert code == 0, err
+    assert seen["argv"] == ADD_ARGV
+    assert seen["text"] == _expected_tables()
+    assert handed == []
+    assert ADD_LINE in out.splitlines()
+
+
+def test_the_exit_code_of_add_entry_becomes_the_exit_code(keyfile, capsys, monkeypatch) -> None:
+    monkeypatch.delenv("NEWTON_HOME", raising=False)
+    monkeypatch.setattr(setupgen_write, "add_entry", lambda text: 2)
+
+    code, _, _ = _run_add(keyfile, capsys, monkeypatch)
+
+    assert code == 2
+
+
+def test_the_exit_code_of_the_installed_add_entry_becomes_the_exit_code(
+    keyfile, capsys, monkeypatch
+) -> None:
+    monkeypatch.setenv("NEWTON_HOME", "/opt/newton")
+    monkeypatch.setattr(discover, "_run_add_entry", lambda argv, text: 1)
+
+    code, _, _ = _run_add(keyfile, capsys, monkeypatch)
+
+    assert code == 1
+
+
+def test_add_uses_the_key_dir_it_is_given(keyfile, capsys, monkeypatch) -> None:
+    monkeypatch.delenv("NEWTON_HOME", raising=False)
+    handed = _handed(monkeypatch)
+
+    code, _, err = _run_add(
+        keyfile, capsys, monkeypatch, "--write", "--ou", OU, "--key-dir", "/srv/newton-keys"
+    )
+
+    assert code == 0, err
+    assert handed == [_expected_tables(key_dir="/srv/newton-keys")]
+
+
+def test_add_takes_the_key_file_name_from_the_public_key_file(keyfile, capsys, monkeypatch) -> None:
+    """The owner's copy is named like the newton user's key: the entry
+    names the private key beside it, without the .pub."""
+    monkeypatch.delenv("NEWTON_HOME", raising=False)
+    handed = _handed(monkeypatch)
+    other = keyfile.parent / "dc1-audit.pub"
+    other.write_text(_key_line(3), encoding="utf-8")
+
+    code, _, err = _run(
+        ["--domain", DOMAIN, "--platform", "windows", "--pubkey", str(other), "--add"],
+        FakeLookup(_two_dc_table()),
+        capsys,
+    )
+
+    assert code == 0, err
+    assert 'key_file = "/var/lib/newton/.ssh/dc1-audit"' in handed[0]
+
+
+@pytest.mark.parametrize("which", ["audit", "ops"])
+def test_add_refuses_a_key_that_does_not_end_in_pub(
+    keyfile, capsys, monkeypatch, tmp_path, which: str
+) -> None:
+    monkeypatch.delenv("NEWTON_HOME", raising=False)
+    handed = _handed(monkeypatch)
+    audit = tmp_path / "audit-key"
+    audit.write_text(_key_line(), encoding="utf-8")
+    ops = tmp_path / "ops-key"
+    ops.write_text(_key_line(1), encoding="utf-8")
+    args = ["--domain", DOMAIN, "--platform", "windows", "--pubkey", str(audit), "--add"]
+    if which == "ops":
+        args += ["--write", "--ou", OU, "--ops-pubkey", str(ops)]
+
+    code, out, err = _run(args, FakeLookup(_two_dc_table()), capsys)
+
+    assert code == 2
+    assert ".pub" in err
+    assert out == ""
+    assert handed == []
+
+
+@pytest.mark.parametrize(
+    "key_dir",
+    ["relative/keys", "/var/lib/newton/.ssh; rm -rf /", "/var/lib/new ton", "keys", ""],
+)
+def test_a_key_dir_outside_the_inventory_path_rule_is_refused(
+    keyfile, capsys, monkeypatch, key_dir: str
+) -> None:
+    monkeypatch.delenv("NEWTON_HOME", raising=False)
+    handed = _handed(monkeypatch)
+
+    code, out, err = _run(
+        _args(keyfile, "--add", "--key-dir", key_dir), FakeLookup(_two_dc_table()), capsys
+    )
+
+    assert code == 2
+    assert "--key-dir" in err
+    assert out == ""
+    assert handed == []
+
+
+def test_without_add_nothing_is_handed_over_and_the_output_is_unchanged(
+    keyfile, capsys, monkeypatch
+) -> None:
+    monkeypatch.delenv("NEWTON_HOME", raising=False)
+    handed = _handed(monkeypatch)
+    runner_calls: list[list[str]] = []
+    monkeypatch.setattr(
+        discover, "_run_add_entry", lambda argv, text: runner_calls.append(argv) or 0
+    )
+
+    code, out, _ = _run(_args(keyfile), FakeLookup(_two_dc_table()), capsys)
+
+    assert code == 0
+    assert handed == []
+    assert runner_calls == []
+    assert ADD_LINE not in out
+    assert "Inventory entries" in out
+
+
+def test_a_key_dir_without_add_is_refused(keyfile, capsys, monkeypatch) -> None:
+    handed = _handed(monkeypatch)
+
+    code, out, err = _run(
+        _args(keyfile, "--key-dir", "/var/lib/newton/.ssh"),
+        FakeLookup(_two_dc_table()),
+        capsys,
+    )
+
+    assert code == 2
+    assert "--key-dir" in err
+    assert out == ""
+    assert handed == []
+
+
+def test_add_with_no_pdc_hands_the_audit_tables_alone(keyfile, capsys, monkeypatch) -> None:
+    monkeypatch.delenv("NEWTON_HOME", raising=False)
+    handed = _handed(monkeypatch)
+    table = _two_dc_table()
+    del table[(PDC_SRV, "SRV")]
+
+    code, out, _ = _run(
+        _args(keyfile, "--add", "--write", "--ou", OU), FakeLookup(table), capsys
+    )
+
+    assert code == 6
+    assert handed == [_expected_tables(write=False)]
+    assert ADD_LINE in out.splitlines()
+
+
+
+# ---- Gemini review of the entry helper, 2026-12-10 ---------------------------
+
+
+def test_add_adds_nothing_when_the_preflight_fails(keyfile, capsys, monkeypatch) -> None:
+    monkeypatch.delenv("NEWTON_HOME", raising=False)
+    handed = _handed(monkeypatch)
+    net = FakeSockets(ports={22: "open", 389: "closed", 88: "open"})
+
+    code, out, _ = _run(
+        _args(keyfile, "--preflight", "--add"), FakeLookup(_two_dc_table()), capsys,
+        net=net, now=lambda: NOW,
+    )
+
+    assert code == discover.EXIT_PREFLIGHT
+    assert handed == []
+    assert "nothing was added" in out
+
+
+@pytest.mark.parametrize("name", ["..pub", "...pub", ".x.pub"])
+def test_add_refuses_a_key_name_that_is_a_dot_name(tmp_path, keyfile, capsys, monkeypatch, name) -> None:
+    monkeypatch.delenv("NEWTON_HOME", raising=False)
+    handed = _handed(monkeypatch)
+    odd = tmp_path / name
+    odd.write_text(keyfile.read_text(encoding="utf-8"), encoding="utf-8")
+
+    code, _, err = _run(
+        ["--domain", DOMAIN, "--platform", "windows", "--pubkey", str(odd), "--add"],
+        FakeLookup(_two_dc_table()), capsys,
+    )
+
+    assert code == discover.EXIT_ARGUMENTS
+    assert ".pub" in err
+    assert handed == []
+
+
+def test_add_drops_a_trailing_slash_of_the_key_dir(keyfile, capsys, monkeypatch) -> None:
+    monkeypatch.delenv("NEWTON_HOME", raising=False)
+    handed = _handed(monkeypatch)
+
+    code, _, err = _run_add(keyfile, capsys, monkeypatch, "--key-dir", "/srv/keys/")
+
+    assert code == 0, err
+    assert handed == [_expected_tables(key_dir="/srv/keys", write=False)]
+
+
+# ---- flushed output, the checked backup, line endings and key paths ---------
+
+
+def test_add_flushes_stdout_before_the_installed_add_entry_runs(keyfile, monkeypatch) -> None:
+    """The installed add-entry is a child process that asks on the terminal:
+    the report and the line that says the entries are handed over have to be
+    out of Python's buffer before it starts, or the owner is asked y/N
+    before reading what ``discover._add_tables`` built for them."""
+    monkeypatch.setenv("NEWTON_HOME", "/opt/newton")
+    buffer = io.BytesIO()
+    stream = io.TextIOWrapper(
+        buffer, encoding="utf-8", write_through=False, line_buffering=False
+    )
+    monkeypatch.setattr(sys, "stdout", stream)
+    seen: list[bytes] = []
+
+    def fake_runner(argv: list[str], text: str) -> int:
+        seen.append(buffer.getvalue())
+        return 0
+
+    monkeypatch.setattr(discover, "_run_add_entry", fake_runner)
+
+    code = discover.main(_args(keyfile, "--add"), lookup=FakeLookup(_two_dc_table()))
+
+    assert code == 0
+    assert len(seen) == 1
+    assert ADD_LINE.encode("utf-8") in seen[0]
+    assert b"newton-ad-setup windows --domain" in seen[0]
+
+
+@pytest.mark.parametrize(
+    "key_dir,prefix",
+    [("/", "/"), ("/var/lib/newton/.ssh/", "/var/lib/newton/.ssh/")],
+)
+def test_a_key_dir_never_gives_a_double_slash(
+    keyfile, capsys, monkeypatch, key_dir: str, prefix: str
+) -> None:
+    """The paths the tables of ``discover._add_tables`` name have one form:
+    a key dir of / gives /audit and /dc1.known_hosts, never //audit."""
+    monkeypatch.delenv("NEWTON_HOME", raising=False)
+    handed = _handed(monkeypatch)
+
+    code, _, err = _run_add(keyfile, capsys, monkeypatch, "--key-dir", key_dir)
+
+    assert code == 0, err
+    assert handed == [_expected_tables(key_dir=prefix[:-1], write=False)]
+    assert f'key_file = "{prefix}audit"' in handed[0]
+    assert f'known_hosts = "{prefix}dc1.known_hosts"' in handed[0]
+    assert "//" not in handed[0]

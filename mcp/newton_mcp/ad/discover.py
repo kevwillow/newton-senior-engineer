@@ -90,6 +90,7 @@ import secrets
 import shlex
 import socket
 import struct
+import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
@@ -97,6 +98,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from . import hostkeys
+from . import setupgen_write
 from .hostkeys import HostKey, Runner
 from .setupgen import DEVICE_RE, DOMAIN_RE, SetupError, _read_public_key
 from .setupgen_write import validate_ous
@@ -773,6 +775,11 @@ _PORT_NEXT_STEP = (
 )
 
 
+#: What the printed write commands hold in place of the domain's salt;
+#: the setup refuses it, so a command pasted as it is changes nothing.
+SALT_PLACEHOLDER = "<the salt approval-key printed>"
+
+
 def _command(setup: str, *parts: str) -> str:
     return " ".join([shlex.quote(setup), *(shlex.quote(part) for part in parts)])
 
@@ -946,10 +953,21 @@ def render(
             lines.append("Not printed: " + (found.pdc_problem or "no PDC emulator") + ".")
             lines.append(_PDC_NEXT_STEP)
         else:
+            # The DC scripts are made with the domain's approval salt, so
+            # the approval key is recorded first (the maintainer 2026-12-10).
+            lines += [
+                "First record the domain's approval key on this host; it prints the "
+                "salt to put in place of the placeholder below:",
+                "",
+                "sudo -u newton /usr/local/bin/newton-ad-setup approval-key "
+                + shlex.quote(found.pdc.write_device),
+                "",
+            ]
             for dc in found.dcs:
                 parts = [
                     "write", platform, "--domain", domain, "--pubkey", ops_pubkey,
                     "--device", dc.write_device, "--host", dc.host,
+                    "--approval-salt", SALT_PLACEHOLDER,
                 ]
                 if not dc.is_pdc:
                     parts += ["--domain-device", found.pdc.write_device]
@@ -959,6 +977,133 @@ def render(
     elif found.pdc_problem:
         lines += ["", _PDC_NEXT_STEP]
     return "\n".join(lines) + "\n"
+
+
+# ---- --add: the entries, handed to add-entry ---------------------------------
+#
+# The entries are the ones the DC setup scripts print (SPEC-1.3 step 7 and
+# SPEC-1.4 step 7), without the GUIDs only a DC can read, and with the real
+# paths of the newton user's keys and known_hosts files.  They are handed
+# to ``newton-ad-setup add-entry``, which shows the change, asks on the
+# terminal and writes only after ``y``.
+
+
+#: The directory of the newton user's keys and known_hosts files.
+DEFAULT_KEY_DIR = "/var/lib/newton/.ssh"
+
+#: The command that merges the entries into the inventory of an installed
+#: Newton, run as the newton user: an argument list, never a shell.
+ADD_ENTRY_ARGV = ["sudo", "-u", "newton", "/usr/local/bin/newton-ad-setup", "add-entry"]
+
+#: The line printed before the entries are handed over.
+ADD_LINE = "adding the entries to the inventory (it asks before it writes):"
+
+
+def _in_key_dir(key_dir: str, name: str) -> str:
+    """The file ``name`` in the key directory, one slash between the two:
+    ``/`` gives ``/audit`` and ``/var/lib/newton/.ssh/`` gives
+    ``/var/lib/newton/.ssh/audit``, never a double slash."""
+    base = key_dir.rstrip("/")
+    return f"/{name}" if not base else f"{base}/{name}"
+
+
+def _key_file(pubkey: str, key_dir: str) -> str:
+    """The private key an entry names: the public key file's own name
+    without its ``.pub``, in the key directory (the owner's copy is named
+    like the newton user's key)."""
+    name = Path(pubkey).name
+    stem = name[: -len(".pub")] if name.endswith(".pub") else ""
+    if not name.endswith(".pub") or not stem or stem.startswith("."):
+        raise SetupError(
+            "--add needs a public key file whose name ends in .pub "
+            f"(the entry names the private key beside it): {name} does not"
+        )
+    return _in_key_dir(key_dir, stem)
+
+
+def _check_inventory_path(value: str, what: str) -> str:
+    """The path rule of the inventory loader: [A-Za-z0-9_./-] and no more."""
+    from ..server import INVENTORY_PATH_RE
+
+    if INVENTORY_PATH_RE.fullmatch(value) is None:
+        raise SetupError(f"{what} must be a path of [A-Za-z0-9_./-]: {value}")
+    return value
+
+
+def _check_key_dir(key_dir: str) -> str:
+    if not key_dir.startswith("/"):
+        raise SetupError("--key-dir must be an absolute path")
+    # one form of the path, so an entry's key_file matches the one already
+    # recorded: no trailing slash
+    key_dir = key_dir.rstrip("/") or "/"
+    return _check_inventory_path(key_dir, "--key-dir")
+
+
+def _add_tables(
+    found: Discovery,
+    *,
+    platform: str,
+    domain: str,
+    key_dir: str,
+    audit_key: str,
+    ops_key: str | None,
+    write: bool,
+) -> str:
+    """The audit entry of every controller found and, with ``--write`` and
+    a PDC emulator, the write entry of every one of them, as TOML text.
+
+    The order is the order the output lists the controllers in.
+    """
+    windows = platform == "windows"
+    audit_fields = {
+        "platform": "ad-windows" if windows else "ad-samba",
+        "user": f"newton-audit@{domain}" if windows else "newton-ssh",
+    }
+    write_fields = {
+        "platform": "ad-windows-write" if windows else "ad-samba-write",
+        "user": f"newton-ops@{domain}" if windows else "newton-ops-ssh",
+    }
+    tables: list[str] = []
+    for dc in found.dcs:
+        known_hosts = _in_key_dir(key_dir, f"{dc.device}.known_hosts")
+        tables.append(
+            setupgen_write.toml_table_text(
+                dc.device,
+                {
+                    "platform": audit_fields["platform"],
+                    "host": dc.host,
+                    "user": audit_fields["user"],
+                    "experimental_readonly": True,
+                    "key_file": audit_key,
+                    "known_hosts": known_hosts,
+                    "domain": domain,
+                },
+            )
+        )
+        if write and found.pdc is not None:
+            tables.append(
+                setupgen_write.toml_table_text(
+                    dc.write_device,
+                    {
+                        "platform": write_fields["platform"],
+                        "ad_domain": found.pdc.write_device,
+                        "host": dc.host,
+                        "user": write_fields["user"],
+                        "key_file": ops_key,
+                        "known_hosts": known_hosts,
+                        "domain": domain,
+                    },
+                )
+            )
+    return "\n\n".join(tables) + "\n"
+
+
+def _run_add_entry(argv: list[str], text: str) -> int:
+    """Hand the tables to add-entry of an installed Newton, with the text
+    on its stdin; its exit code.  The question add-entry asks goes to the
+    terminal, so nothing is captured."""
+    finished = subprocess.run(argv, input=text, text=True)
+    return finished.returncode
 
 
 # ---- the command line --------------------------------------------------------
@@ -1011,6 +1156,27 @@ def _parser() -> argparse.ArgumentParser:
             "their fingerprints and their known_hosts lines"
         ),
     )
+    parser.add_argument(
+        "--add",
+        action="store_true",
+        help=(
+            "after printing everything, hand the inventory entries (the audit entry "
+            "of every controller and, with --write, its write entry, without the "
+            "GUIDs) to newton-ad-setup add-entry, which shows the change and asks "
+            "before it writes; --pubkey and --ops-pubkey must then be files whose "
+            "name ends in .pub"
+        ),
+    )
+    parser.add_argument(
+        "--key-dir",
+        dest="key_dir",
+        default=None,
+        metavar="DIR",
+        help=(
+            "the directory of the newton user's keys and known_hosts files the "
+            f"entries of --add name (default {DEFAULT_KEY_DIR}); an absolute path"
+        ),
+    )
     return parser
 
 
@@ -1049,6 +1215,21 @@ def main(
             raise SetupError("--ou is only used with --write")
         elif args.ops_pubkey is not None:
             raise SetupError("--ops-pubkey is only used with --write")
+        if args.key_dir is not None and not args.add:
+            raise SetupError("--key-dir is only used with --add")
+        add_key_dir = add_audit_key = add_ops_key = ""
+        if args.add:
+            add_key_dir = _check_key_dir(
+                DEFAULT_KEY_DIR if args.key_dir is None else args.key_dir
+            )
+            add_audit_key = _check_inventory_path(
+                _key_file(args.pubkey, add_key_dir), "the key_file of the audit entry"
+            )
+            if args.write:
+                add_ops_key = _check_inventory_path(
+                    _key_file(args.ops_pubkey, add_key_dir),
+                    "the key_file of the write entry",
+                )
         if args.resolver is not None:
             try:
                 ipaddress.ip_address(args.resolver)
@@ -1103,6 +1284,34 @@ def main(
             checked=checked,
         )
     )
+    if args.add and checked is not None and not checked.ok:
+        print("the preflight failed, so nothing was added to the inventory")
+        return EXIT_PREFLIGHT
+    if args.add:
+        print(ADD_LINE, flush=True)
+        text = _add_tables(
+            found,
+            platform=args.platform,
+            domain=domain,
+            key_dir=add_key_dir,
+            audit_key=add_audit_key,
+            ops_key=add_ops_key or None,
+            write=args.write,
+        )
+        if os.environ.get("NEWTON_HOME"):
+            try:
+                # The child asks on the terminal: the report and the line
+                # above have to be out of Python's buffer before it starts,
+                # or the owner is asked y/N before reading them.
+                sys.stdout.flush()
+                code = _run_add_entry(list(ADD_ENTRY_ARGV), text)
+            except OSError as exc:
+                print(f"error: the entries could not be added: {exc}", file=sys.stderr)
+                return EXIT_ARGUMENTS
+        else:
+            code = setupgen_write.add_entry(text)
+        if code:
+            return code
     if checked is not None and not checked.ok:
         return EXIT_PREFLIGHT
     if args.write and found.pdc is None:

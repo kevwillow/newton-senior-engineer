@@ -3,6 +3,7 @@ title = "Local DNS name"
 summary = "One local name answers with one IPv4 address on your network."
 platform = "openwrt"
 version = 1
+requires_unset = ["dhcp.{name}"]
 risk = "LOW: one local name answers with one IPv4 address on your network."
 
 [params.name]

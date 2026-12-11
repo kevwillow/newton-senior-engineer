@@ -3,6 +3,7 @@ title = "Guest network"
 summary = "Adds a separate network for guests or IoT devices, with its own Wi-Fi name."
 platform = "openwrt"
 version = 1
+requires_unset = ["network.{purpose}_dev", "network.{purpose}", "dhcp.{purpose}", "firewall.{purpose}_zone", "firewall.{purpose}_fwd", "firewall.{purpose}_dhcp", "firewall.{purpose}_dns"]
 risk = "MEDIUM: adds a separate network that reaches the internet but not your LAN or the router's admin pages; with a Wi-Fi name it also adds a Wi-Fi network."
 suggest_rule = "newton-rules add <device> {purpose}-no-admin {purpose} blocked router --label 'the {purpose} network cannot reach the router admin'"
 

@@ -1,4 +1,4 @@
-"""I7a: read-only six-item guided audit (ROADMAP item 7)."""
+"""I7a: read-only seven-item guided audit (ROADMAP item 7; the SSH item since 2026-12-10)."""
 
 from __future__ import annotations
 
@@ -49,6 +49,7 @@ EXPECTED_ITEMS = [
         "DHCP devices",
         ["cat /tmp/dhcp.leases", "uci show dhcp"],
     ),
+    ("ssh", "SSH login", ["uci show dropbear"]),
 ]
 
 ALL_COMMANDS = [

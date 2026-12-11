@@ -1,6 +1,7 @@
 """Cross-cutting session tests for scripts/newton-router-setup."""
 
 import hashlib
+import hmac
 import os
 import re
 import shlex
@@ -16,14 +17,26 @@ from test_router_setup_install import GOOD_PW, no_dot_files, seed_known_hosts  #
 from test_router_setup_keys import direct_fake_ssh  # noqa: E402
 
 
-PASSPHRASE = "pp-one-é"
+PASSPHRASE = "pp-one-é-long-pp"
 PRIVATE_KEY_MARKER = "FAKE-OPENSSH-PRIVATE-KEY"
 
 
-def approval_key(device):
-	return hashlib.pbkdf2_hmac(
-		"sha256", PASSPHRASE.encode(),
-		("newton-approve-v1:%s" % device).encode(), 600000, 32).hex()
+def approval_key(env, device):
+	"""The K approval-key writes for PASSPHRASE.  A v2 fingerprint file
+	with a known salt is put in place first (the same passphrase keeps
+	its salt), so K is known before the session and the leak scan looks
+	for it from the first call."""
+	salt = bytes(range(16))
+	k = hashlib.pbkdf2_hmac(
+		"sha256", PASSPHRASE.encode(), b"newton-approve-v2:" + salt,
+		600000, 32).hex()
+	fp = hmac.new(bytes.fromhex(k), b"newton-approval-fingerprint-v1",
+	              hashlib.sha256).hexdigest()
+	path = env.fp_path(device)
+	path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+	path.write_text("v2 %s %s\n" % (salt.hex(), fp))
+	path.chmod(0o600)
+	return k
 
 
 def run(env, *args, typed=(GOOD_PW,), src=None):
@@ -77,7 +90,7 @@ def call_kind(call):
 
 def test_lab_whole_session_secrets_and_known_hosts(setup_env):
 	env = setup_env
-	k = approval_key("r1")
+	k = approval_key(env, "r1")
 	secrets = (GOOD_PW, PASSPHRASE, k)
 	env.register_secrets(*secrets)
 	second = src2(env.tmp / "second")
@@ -127,7 +140,7 @@ def test_lab_whole_session_secrets_and_known_hosts(setup_env):
 
 def test_pulsar_whole_session_has_no_secret_or_private_key_output(pulsar_env):
 	env = pulsar_env
-	k = approval_key("pulsar")
+	k = approval_key(env, "pulsar")
 	secrets = (GOOD_PW, PASSPHRASE, k)
 	env.register_secrets(*secrets)
 	results = []

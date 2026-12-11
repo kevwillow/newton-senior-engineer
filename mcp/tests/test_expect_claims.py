@@ -22,6 +22,7 @@ import newton_mcp.server as server
 from exhelp import explained, make_explanation
 from newton_mcp import explanation as ex
 from newton_mcp.plan import compute_plan_hash
+import release_answers
 
 SID = "0123456789abcdef0123456789abcdef"
 BASE = "b" * 64
@@ -213,8 +214,7 @@ def test_tier_plans_also_seal_the_claims(env, monkeypatch):
 
     values = {"fw_wan_zone": "wan", "fw_allow_ping": "Allow-Ping"}
     monkeypatch.setattr(
-        server.NewtonService, "read",
-        lambda self, d, c: {"exit_code": 1, "stdout": "", "stderr": "", "truncated": False},
+        server.NewtonService, "read", release_answers.fake_read(),
     )
     kw = tier_explained("hardened", 0, values)
     kw["explanation"] = dict(kw["explanation"], expect=[C_UCI])
@@ -383,8 +383,7 @@ def test_every_tier_batch_plans_with_the_most_claims_of_the_longest_length(env, 
     from newton_mcp import tiers
 
     monkeypatch.setattr(
-        server.NewtonService, "read",
-        lambda self, d, c: {"exit_code": 1, "stdout": "", "stderr": "", "truncated": False},
+        server.NewtonService, "read", release_answers.fake_read(),
     )
     values = {"fw_wan_zone": "wan", "fw_allow_ping": "Allow-Ping"}
     longest = [

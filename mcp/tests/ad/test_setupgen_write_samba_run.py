@@ -78,7 +78,7 @@ def helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture
 def samba_script(helpers: Path) -> str:
     """The real generated setup, with the package's real helper payload."""
-    return write.samba_write_script(
+    return write.samba_write_script(approval_salt=None, 
         domain=DOMAIN,
         pubkey=PUBLIC_KEY,
         device="sdc1",
@@ -523,7 +523,7 @@ def test_a_non_pdc_that_names_another_device_is_not_warned(
     and there is nothing to warn about.
     """
     bindir, log = fake_commands
-    script = write.samba_write_script(
+    script = write.samba_write_script(approval_salt=None, 
         domain=DOMAIN,
         pubkey=PUBLIC_KEY,
         device="sdc1",
@@ -743,7 +743,7 @@ def test_missing_replication_rights_is_a_refusal_on_samba(
 def test_missing_replication_rights_is_a_refusal_on_windows(
     tmp_path: Path, samba_script: str
 ) -> None:
-    windows = write.windows_write_script(
+    windows = write.windows_write_script(approval_salt=None, 
         domain="win2.newton.test",
         pubkey=PUBLIC_KEY,
         device="wsbxdc1",

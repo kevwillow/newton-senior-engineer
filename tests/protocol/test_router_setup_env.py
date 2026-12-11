@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 import pytest
@@ -590,3 +591,48 @@ def test_default_tool_follows_router_setup_tool_env(tmp_path):
     out = subprocess.run([sys.executable, "-c", code], env=env,
                          capture_output=True, text=True, timeout=60)
     assert out.stdout.strip().endswith("scripts/newton-router-setup")
+
+
+
+def test_sweep_removes_dead_link_dirs_only(tmp_path):
+    """A dead run's link dir goes: its link dangles, or it is a day old (a
+    SIGKILLed worker's link still resolves; a kill before the symlink leaves
+    no link).  A live link and a fresh unlinked dir stay.  The root is
+    private, so other xdist workers' sweeps of /tmp cannot touch it."""
+    import router_setup_env
+    root = tmp_path / "root"
+    root.mkdir()
+    target = tmp_path / "target"
+    target.mkdir()
+    dead = root / "nrs-dead"
+    dead.mkdir()
+    os.symlink(tmp_path / "gone", dead / "t")
+    killed = root / "nrs-killed"
+    killed.mkdir()
+    os.symlink(target, killed / "t")
+    nolink_old = root / "nrs-nolink-old"
+    nolink_old.mkdir()
+    day_ago = time.time() - 25 * 3600
+    for d in (killed, nolink_old):
+        os.utime(d, (day_ago, day_ago))
+    live = root / "nrs-live"
+    live.mkdir()
+    os.symlink(target, live / "t")
+    fresh = root / "nrs-fresh"
+    fresh.mkdir()
+    other = root / "keep-me"
+    other.mkdir()
+    os.utime(other, (day_ago, day_ago))
+
+    router_setup_env._sweep_stale_links(root)
+
+    assert sorted(p.name for p in root.iterdir()) == ["keep-me", "nrs-fresh", "nrs-live"]
+    assert target.is_dir()
+
+
+def test_setup_env_runs_the_sweep(tmp_path, monkeypatch):
+    import router_setup_env
+    calls = []
+    monkeypatch.setattr(router_setup_env, "_sweep_stale_links", lambda: calls.append(1))
+    SetupEnv(tmp_path / "env")
+    assert calls == [1]

@@ -3376,7 +3376,7 @@ def _approval_k(lab: Lab, device_name: str,
     if cache is not None and device_name in cache:
         return cache[device_name]
     pp = approve.read_passphrase_file(lab.approve_passphrase_file)
-    k = approve.derive_k(pp, device_name)
+    k = approve.derive_k(pp, device_name, approve.device_salt(device_name))
     if cache is not None:
         cache[device_name] = k
     return k

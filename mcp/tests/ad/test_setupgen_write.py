@@ -36,6 +36,8 @@ OU = "OU=Users,DC=win,DC=newton,DC=test"
 DEVICE = "windc1"
 HOST = "windc1.win.newton.test"
 PASSPHRASE = "correct horse battery staple"
+#: The v2 salt the fixtures bake in (key format v2, the maintainer 2026-12-09/10).
+SALT = bytes(range(16))
 
 #: The objectGUID of the domain head, the format the loader accepts
 #: (``AD_GUID_RE``), one per platform of the printed entries.
@@ -101,6 +103,7 @@ def windows_script(helpers: Path) -> str:
         device=DEVICE,
         host=HOST,
         ous=[OU],
+        approval_salt=SALT,
     )
 
 
@@ -113,6 +116,7 @@ def samba_script(helpers: Path) -> str:
         device="sambadc1",
         host="sambadc1.lab.newton.test",
         ous=["OU=Users,DC=lab,DC=newton,DC=test"],
+        approval_salt=SALT,
     )
 
 
@@ -592,9 +596,12 @@ def test_the_approval_key_is_derived_with_the_domain_device(
     for the domain: the derivation on the DC must salt with that name,
     or the key of a second DC never matches the one the host holds.
     """
-    assert "Get-ApprovalKeyHex $passphrase $DomainDevice" in windows_script
+    assert "Get-ApprovalKeyHex $passphrase $DomainDevice $ApprovalSalt" in windows_script
     assert "Get-ApprovalKeyHex $passphrase $Device" not in windows_script
-    assert 'approval.py" "${DOMAIN_DEVICE}" "${APPROVAL_KEY_PATH}"' in samba_script
+    assert (
+        'approval.py" "${DOMAIN_DEVICE}" "${APPROVAL_KEY_PATH}" "${APPROVAL_SALT}"'
+        in samba_script
+    )
     assert 'approval.py" "${DEVICE}"' not in samba_script
     # The passphrase is asked for the key of the domain device, the one
     # the owner also types on the Newton host.
@@ -610,7 +617,7 @@ def test_the_generated_lines_write_the_domain_device_into_the_device_file(
     assignments of a setup that names win-dc1 as the domain device of
     win-dc2.
     """
-    windows = write.windows_write_script(
+    windows = write.windows_write_script(approval_salt=None, 
         domain=DOMAIN,
         pubkey=write.validate_public_key(PUBLIC_KEY),
         device="win-dc2",
@@ -644,7 +651,7 @@ def test_the_generated_lines_write_the_domain_device_into_the_device_file(
     assert result.returncode == 0, result.stdout + result.stderr
     assert device_file.read_text(encoding="utf-8") == "windc1\n"
 
-    samba = write.samba_write_script(
+    samba = write.samba_write_script(approval_salt=None, 
         domain="lab.newton.test",
         pubkey=write.validate_public_key(PUBLIC_KEY),
         device="sambadc2",
@@ -1018,7 +1025,7 @@ def test_the_entry_prints_the_domain_device_of_the_argument(
     helpers: Path, tmp_path: Path
 ) -> None:
     """With --domain-device the entry names that device."""
-    windows = write.windows_write_script(
+    windows = write.windows_write_script(approval_salt=None, 
         domain=DOMAIN,
         pubkey=write.validate_public_key(PUBLIC_KEY),
         device=DEVICE,
@@ -1026,7 +1033,7 @@ def test_the_entry_prints_the_domain_device_of_the_argument(
         ous=[OU],
         domain_device="dc1",
     )
-    samba = write.samba_write_script(
+    samba = write.samba_write_script(approval_salt=None, 
         domain="lab.newton.test",
         pubkey=write.validate_public_key(PUBLIC_KEY),
         device="sambadc1",
@@ -1067,7 +1074,7 @@ def test_a_domain_device_outside_the_grammar_is_refused(
     error, the same exit code.
     """
     with pytest.raises(write.SetupError):
-        write.windows_write_script(
+        write.windows_write_script(approval_salt=None, 
             domain=DOMAIN,
             pubkey=write.validate_public_key(PUBLIC_KEY),
             device=DEVICE,
@@ -1076,7 +1083,7 @@ def test_a_domain_device_outside_the_grammar_is_refused(
             domain_device="Win.newton.test",
         )
     with pytest.raises(write.SetupError):
-        write.samba_write_script(
+        write.samba_write_script(approval_salt=None, 
             domain="lab.newton.test",
             pubkey=write.validate_public_key(PUBLIC_KEY),
             device="sambadc1",
@@ -1092,6 +1099,8 @@ def test_a_domain_device_outside_the_grammar_is_refused(
             [
                 "write",
                 platform,
+                "--approval-salt",
+                "v1",
                 "--domain",
                 DOMAIN,
                 "--pubkey",
@@ -1290,11 +1299,16 @@ def test_the_approval_key_stores_only_the_fingerprint(
     code = write.main(["approval-key", DEVICE])
 
     assert code == 0
-    key = approve.derive_k(PASSPHRASE.encode("utf-8"), DEVICE)
-    fingerprint = approve.approval_fingerprint(key)
-    assert capsys.readouterr().out.strip() == fingerprint
     path = tmp_path / "state" / "approval-fp" / DEVICE
-    assert path.read_text(encoding="ascii") == f"v1 {fingerprint}\n"
+    salt = _v2_salt(path)
+    key = approve.derive_k(PASSPHRASE.encode("utf-8"), DEVICE, salt)
+    fingerprint = approve.approval_fingerprint(key)
+    assert capsys.readouterr().out.splitlines() == [
+        fingerprint,
+        "make each DC's setup script of this domain with "
+        f"--approval-salt {salt.hex()} (newton-ad-setup write windows|samba)",
+    ]
+    assert path.read_text(encoding="ascii") == f"v2 {salt.hex()} {fingerprint}\n"
     assert key not in path.read_text(encoding="ascii")
     assert PASSPHRASE not in path.read_text(encoding="ascii")
     assert oct(path.stat().st_mode & 0o777) == "0o600"
@@ -1314,6 +1328,37 @@ def test_the_approval_key_refuses_an_empty_passphrase(
     assert code == 2
     assert "must not be empty" in capsys.readouterr().err
     assert not (tmp_path / "state" / "approval-fp" / DEVICE).exists()
+
+
+@pytest.mark.parametrize("typed", ["elevenchars", "\u00e9" * 11],
+                         ids=["ascii", "non-ascii"])
+def test_the_approval_key_refuses_a_passphrase_shorter_than_12(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    ad_inventory: Path, typed: str,
+) -> None:
+    """Eleven characters, typed twice the same, are a refusal and nothing
+    is written (counted in characters: eleven two-byte letters too)."""
+    monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(write, "_getpass", lambda prompt: typed)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=True)
+
+    code = write.main(["approval-key", DEVICE])
+
+    assert code == 2
+    assert "shorter than 12 characters" in capsys.readouterr().err
+    assert not (tmp_path / "state" / "approval-fp" / DEVICE).exists()
+
+
+def test_the_approval_key_accepts_a_passphrase_of_12(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ad_inventory: Path,
+) -> None:
+    """Exactly twelve characters are enough."""
+    monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(write, "_getpass", lambda prompt: "twelve-chars")
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=True)
+
+    assert write.main(["approval-key", DEVICE]) == 0
+    assert (tmp_path / "state" / "approval-fp" / DEVICE).exists()
 
 
 def test_the_approval_key_refuses_two_different_passphrases(
@@ -1385,9 +1430,10 @@ def test_the_powershell_code_derives_the_same_key(
         [
             _powershell_function(windows_script, "Get-ApprovalKeyHex"),
             _powershell_function(windows_script, "Get-ApprovalFingerprintHex"),
-            f"$key = Get-ApprovalKeyHex '{PASSPHRASE}' '{DEVICE}'",
+            f"$key = Get-ApprovalKeyHex '{PASSPHRASE}' '{DEVICE}' '{SALT.hex()}'",
             "Write-Output $key",
             "Write-Output (Get-ApprovalFingerprintHex $key)",
+            f"Write-Output (Get-ApprovalKeyHex '{PASSPHRASE}' '{DEVICE}' '')",
         ]
     )
     path = tmp_path / "key.ps1"
@@ -1401,9 +1447,10 @@ def test_the_powershell_code_derives_the_same_key(
     )
 
     assert result.returncode == 0, result.stderr
-    key = approve.derive_k(PASSPHRASE.encode("utf-8"), DEVICE)
+    key = approve.derive_k(PASSPHRASE.encode("utf-8"), DEVICE, SALT)
     fingerprint = approve.approval_fingerprint(key)
-    assert result.stdout.split() == [key, fingerprint]
+    v1 = approve.derive_k(PASSPHRASE.encode("utf-8"), DEVICE)
+    assert result.stdout.split() == [key, fingerprint, v1]
 
 
 def test_the_python_code_derives_the_same_key(samba_script: str) -> None:
@@ -1412,11 +1459,14 @@ def test_the_python_code_derives_the_same_key(samba_script: str) -> None:
     source = _embedded_python(samba_script, "approval.py")
     exec(compile(source, "approval.py", "exec"), namespace)
 
-    key = namespace["derive"](PASSPHRASE, DEVICE)  # type: ignore[operator]
+    key = namespace["derive"](PASSPHRASE, DEVICE, SALT.hex())  # type: ignore[operator]
     fingerprint = namespace["fingerprint"](key)  # type: ignore[operator]
 
-    assert key.hex() == approve.derive_k(PASSPHRASE.encode("utf-8"), DEVICE)
+    assert key.hex() == approve.derive_k(PASSPHRASE.encode("utf-8"), DEVICE, SALT)
     assert fingerprint == approve.approval_fingerprint(key.hex())
+    # an empty salt is the v1 key of a domain set up before v2
+    v1 = namespace["derive"](PASSPHRASE, DEVICE, "")  # type: ignore[operator]
+    assert v1.hex() == approve.derive_k(PASSPHRASE.encode("utf-8"), DEVICE)
 
 
 def test_the_two_scripts_ask_the_passphrase_twice(
@@ -1456,6 +1506,8 @@ def test_the_command_prints_the_windows_script(
         [
             "write",
             "windows",
+            "--approval-salt",
+            "v1",
             "--domain",
             DOMAIN,
             "--pubkey",
@@ -1486,6 +1538,8 @@ def test_the_command_prints_the_samba_script(
         [
             "write",
             "samba",
+            "--approval-salt",
+            "v1",
             "--domain",
             "lab.newton.test",
             "--pubkey",
@@ -1516,6 +1570,8 @@ def test_the_command_refuses_a_location_outside_the_domain(
         [
             "write",
             "windows",
+            "--approval-salt",
+            "v1",
             "--domain",
             DOMAIN,
             "--pubkey",
@@ -1547,6 +1603,8 @@ def test_the_command_refuses_a_build_without_the_write_helper(
         [
             "write",
             "windows",
+            "--approval-salt",
+            "v1",
             "--domain",
             DOMAIN,
             "--pubkey",
@@ -1576,6 +1634,8 @@ def test_the_wrapper_routes_the_write_command(
             str(SCRIPT),
             "write",
             "windows",
+            "--approval-salt",
+            "v1",
             "--domain",
             DOMAIN,
             "--pubkey",
@@ -1672,7 +1732,8 @@ def test_skill_md_says_every_dc_takes_the_same_passphrase() -> None:
 
 
 def _key_run(
-    monkeypatch: pytest.MonkeyPatch, device: str, phrase: str, answer: str | None = None
+    monkeypatch: pytest.MonkeyPatch, device: str, phrase: str, answer: str | None = None,
+    *, v1: bool = False,
 ) -> int:
     monkeypatch.setattr(write, "_getpass", lambda prompt: phrase)
     monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=True)
@@ -1685,11 +1746,22 @@ def _key_run(
         return answer
 
     monkeypatch.setattr(write, "_ask", ask, raising=False)
-    return write.main(["approval-key", device])
+    return write.main(["approval-key", device] + (["--v1"] if v1 else []))
 
 
-def _fp(phrase: str, device: str) -> str:
-    return approve.approval_fingerprint(approve.derive_k(phrase.encode("utf-8"), device))
+def _fp(phrase: str, device: str, salt: bytes | None = None) -> str:
+    return approve.approval_fingerprint(
+        approve.derive_k(phrase.encode("utf-8"), device, salt)
+    )
+
+
+def _v2_salt(path: Path) -> bytes:
+    """The salt of a v2 fingerprint file (key format v2, 2026-12-10)."""
+    match = re.fullmatch(
+        r"v2 ([0-9a-f]{32}) ([0-9a-f]{64})\n", path.read_text(encoding="ascii")
+    )
+    assert match, path.read_text(encoding="ascii")
+    return bytes.fromhex(match.group(1))
 
 
 def test_the_approval_key_refuses_a_router_name(
@@ -1713,17 +1785,21 @@ def test_the_approval_key_refuses_a_router_name(
     assert path.read_text(encoding="ascii") == f"v1 {_fp('router-pass', 'router1')}\n"
 
 
-def test_the_approval_key_refuses_a_name_not_in_the_inventory(
+def test_the_approval_key_records_a_name_not_yet_in_the_inventory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
     ad_inventory: Path,
 ) -> None:
+    """A new domain: the key comes first and the entry after the DC
+    script printed it (the maintainer 2026-12-10: land with this
+    stopgap), so a name the inventory does not hold yet is recorded,
+    and the owner is told to add its entry."""
     monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path / "state"))
 
-    code = _key_run(monkeypatch, "nosuchdc", PASSPHRASE)
+    code = _key_run(monkeypatch, "newdc", PASSPHRASE)
 
-    assert code == 2
-    assert "not an AD write entry" in capsys.readouterr().err
-    assert not (tmp_path / "state" / "approval-fp" / "nosuchdc").exists()
+    assert code == 0
+    assert _v2_salt(tmp_path / "state" / "approval-fp" / "newdc")
+    assert "not in the inventory yet" in capsys.readouterr().err
 
 
 def test_the_approval_key_of_a_second_dc_names_the_domain_entry(
@@ -1742,11 +1818,56 @@ def test_the_approval_key_of_a_second_dc_names_the_domain_entry(
     assert not (tmp_path / "state" / "approval-fp" / "windc2").exists()
 
 
-def test_the_approval_key_refuses_without_a_readable_inventory(
+def test_the_approval_key_records_a_name_with_no_inventory_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """No inventory file yet (a host that manages only this new domain):
+    no name can clash, so the key is recorded."""
     monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("NEWTON_INVENTORY", str(tmp_path / "no-such-devices.toml"))
+
+    code = _key_run(monkeypatch, DEVICE, PASSPHRASE)
+
+    assert code == 0
+    assert (tmp_path / "state" / "approval-fp" / DEVICE).exists()
+    assert "not in the inventory yet" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("shape", ["dangling-link", "under-a-file"])
+def test_the_approval_key_refuses_an_inventory_path_that_is_not_simply_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    shape: str,
+) -> None:
+    """Only a missing file is "no inventory": a dangling link or a path
+    through a file is an inventory that cannot be read, so a router's
+    name can never slip through (a cross-model review, 2026-12-10)."""
+    monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path / "state"))
+    if shape == "dangling-link":
+        inventory_path = tmp_path / "devices.toml"
+        inventory_path.symlink_to(tmp_path / "gone.toml")
+    else:
+        plain = tmp_path / "plain"
+        plain.write_text("", encoding="utf-8")
+        inventory_path = plain / "devices.toml"
+    monkeypatch.setenv("NEWTON_INVENTORY", str(inventory_path))
+
+    code = _key_run(monkeypatch, DEVICE, PASSPHRASE)
+
+    assert code == 2
+    assert "inventory" in capsys.readouterr().err
+    assert not (tmp_path / "state" / "approval-fp" / DEVICE).exists()
+
+
+def test_the_approval_key_refuses_an_inventory_it_cannot_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An inventory that is there but does not load cannot say whether
+    the name is a router's, so nothing is asked or written."""
+    monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path / "state"))
+    broken = tmp_path / "devices.toml"
+    broken.write_text("[devices.x\n", encoding="utf-8")
+    broken.chmod(0o644)
+    monkeypatch.setenv("NEWTON_INVENTORY", str(broken))
 
     code = _key_run(monkeypatch, DEVICE, PASSPHRASE)
 
@@ -1761,12 +1882,45 @@ def test_the_approval_key_again_with_the_same_passphrase_changes_nothing(
 ) -> None:
     monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path / "state"))
     assert _key_run(monkeypatch, DEVICE, PASSPHRASE) == 0
+    path = tmp_path / "state" / "approval-fp" / DEVICE
+    before = path.read_text(encoding="ascii")
 
     code = _key_run(monkeypatch, DEVICE, PASSPHRASE)
 
     assert code == 0
+    assert path.read_text(encoding="ascii") == before
+    salt = _v2_salt(path)
+    assert before == f"v2 {salt.hex()} {_fp(PASSPHRASE, DEVICE, salt)}\n"
+
+
+def test_the_approval_key_keeps_a_v1_file_for_the_same_passphrase(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    ad_inventory: Path,
+) -> None:
+    """No silent migration: an older v1 key keeps working until the owner
+    sets a new passphrase."""
+    monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path / "state"))
     path = tmp_path / "state" / "approval-fp" / DEVICE
+    path.parent.mkdir(parents=True, mode=0o700)
+    path.write_text(f"v1 {_fp(PASSPHRASE, DEVICE)}\n", encoding="ascii")
+
+    code = _key_run(monkeypatch, DEVICE, PASSPHRASE)
+
+    assert code == 0
     assert path.read_text(encoding="ascii") == f"v1 {_fp(PASSPHRASE, DEVICE)}\n"
+
+
+def test_two_setups_of_the_same_device_get_different_salts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    ad_inventory: Path,
+) -> None:
+    salts = []
+    for name in ("one", "two"):
+        monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path / name))
+        assert _key_run(monkeypatch, DEVICE, PASSPHRASE) == 0
+        salts.append(_v2_salt(tmp_path / name / "approval-fp" / DEVICE))
+
+    assert salts[0] != salts[1]
 
 
 def test_the_approval_key_asks_before_it_replaces_another_fingerprint(
@@ -1779,12 +1933,14 @@ def test_the_approval_key_asks_before_it_replaces_another_fingerprint(
     assert _key_run(monkeypatch, DEVICE, PASSPHRASE) == 0
     capsys.readouterr()
 
+    path = tmp_path / "state" / "approval-fp" / DEVICE
+    before = path.read_text(encoding="ascii")
+
     code = _key_run(monkeypatch, DEVICE, PASSPHRASE + " typo", answer="no")
 
     assert code == 2
     assert "nothing was changed" in capsys.readouterr().err
-    path = tmp_path / "state" / "approval-fp" / DEVICE
-    assert path.read_text(encoding="ascii") == f"v1 {_fp(PASSPHRASE, DEVICE)}\n"
+    assert path.read_text(encoding="ascii") == before
 
 
 def test_the_approval_key_replaces_a_fingerprint_when_the_owner_says_replace(
@@ -1793,12 +1949,110 @@ def test_the_approval_key_replaces_a_fingerprint_when_the_owner_says_replace(
 ) -> None:
     monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path / "state"))
     assert _key_run(monkeypatch, DEVICE, PASSPHRASE) == 0
+    path = tmp_path / "state" / "approval-fp" / DEVICE
+    old_salt = _v2_salt(path)
 
     code = _key_run(monkeypatch, DEVICE, "a new passphrase", answer="replace")
 
     assert code == 0
-    path = tmp_path / "state" / "approval-fp" / DEVICE
+    # The domain keeps its salt (ruling 2026-12-10): a mistyped first
+    # passphrase is fixed on the host alone, as with v1.
+    assert path.read_text(encoding="ascii") == (
+        f"v2 {old_salt.hex()} {_fp('a new passphrase', DEVICE, old_salt)}\n"
+    )
+
+
+def test_replacing_a_v1_passphrase_keeps_v1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    ad_inventory: Path,
+) -> None:
+    monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path))
+    path = tmp_path / "approval-fp" / DEVICE
+    path.parent.mkdir(parents=True)
+    path.write_text(f"v1 {_fp(PASSPHRASE, DEVICE)}\n", encoding="ascii")
+
+    code = _key_run(monkeypatch, DEVICE, "a new passphrase", answer="replace")
+
+    assert code == 0
     assert path.read_text(encoding="ascii") == f"v1 {_fp('a new passphrase', DEVICE)}\n"
+    assert "--approval-salt v1" in capsys.readouterr().out
+
+
+def test_v1_records_a_v1_fingerprint_for_a_domain_whose_dcs_hold_v1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    ad_inventory: Path,
+) -> None:
+    """A v1 domain whose fingerprint file was lost: --v1 records it again
+    as v1, and no salt record is made."""
+    monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path))
+
+    code = _key_run(monkeypatch, DEVICE, PASSPHRASE, v1=True)
+
+    assert code == 0
+    path = tmp_path / "approval-fp" / DEVICE
+    assert path.read_text(encoding="ascii") == f"v1 {_fp(PASSPHRASE, DEVICE)}\n"
+    assert "--approval-salt v1" in capsys.readouterr().out
+    assert not (tmp_path / "approval-salt").exists()
+
+
+def test_v1_is_refused_where_an_ad_build_recorded_a_salt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    ad_inventory: Path,
+) -> None:
+    """A build server derived K with the recorded salt, so a v1 key would
+    never match it (a cross-model review, 2026-12-10)."""
+    monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path))
+    approve.salt_record(DEVICE)
+
+    assert _key_run(monkeypatch, DEVICE, PASSPHRASE, v1=True) == 2
+    assert "salt record" in capsys.readouterr().err
+    assert not (tmp_path / "approval-fp" / DEVICE).exists()
+
+
+def test_v1_over_a_v2_fingerprint_asks_before_it_replaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    ad_inventory: Path,
+) -> None:
+    monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path))
+    assert _key_run(monkeypatch, DEVICE, PASSPHRASE) == 0
+    path = tmp_path / "approval-fp" / DEVICE
+    before = path.read_text(encoding="ascii")
+
+    assert _key_run(monkeypatch, DEVICE, PASSPHRASE, answer="no", v1=True) == 2
+    assert path.read_text(encoding="ascii") == before
+
+    assert _key_run(monkeypatch, DEVICE, PASSPHRASE, answer="replace", v1=True) == 0
+    assert path.read_text(encoding="ascii") == f"v1 {_fp(PASSPHRASE, DEVICE)}\n"
+
+
+def test_a_damaged_fingerprint_takes_the_build_salt_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    ad_inventory: Path,
+) -> None:
+    """The build's servers derived K with the recorded salt; a damaged
+    fingerprint file recorded again keeps that salt."""
+    monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path))
+    build_salt = approve.salt_record(DEVICE)
+    path = tmp_path / "approval-fp" / DEVICE
+    path.parent.mkdir(parents=True)
+    path.write_text("garbage\n", encoding="ascii")
+
+    assert _key_run(monkeypatch, DEVICE, PASSPHRASE, answer="replace") == 0
+    assert _v2_salt(path) == build_salt
+
+
+def test_a_damaged_salt_record_stops_the_approval_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    ad_inventory: Path,
+) -> None:
+    monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path))
+    record = tmp_path / "approval-salt" / DEVICE
+    record.parent.mkdir(parents=True)
+    record.write_text("garbage\n", encoding="ascii")
+
+    assert _key_run(monkeypatch, DEVICE, PASSPHRASE) == 2
+    assert "salt record" in capsys.readouterr().err
+    assert not (tmp_path / "approval-fp" / DEVICE).exists()
 
 
 # ---- step 3 on the DC never changes the key in silence ------------
@@ -1812,13 +2066,16 @@ def _approval_program(samba_script: str) -> dict[str, object]:
 
 
 def _run_approval(
-    samba_script: str, monkeypatch: pytest.MonkeyPatch, path: Path, phrase: str
+    samba_script: str, monkeypatch: pytest.MonkeyPatch, path: Path, phrase: str,
+    salt_hex: str = SALT.hex(),
 ) -> int:
+    """approval.py's main with the arguments step 3 gives it: the domain
+    device, the key path and the salt (the script's APPROVAL_SALT)."""
     import getpass as getpass_module
 
     monkeypatch.setattr(getpass_module, "getpass", lambda prompt: phrase)
     program = _approval_program(samba_script)
-    return program["main"](["approval.py", DEVICE, str(path)])  # type: ignore[operator]
+    return program["main"](["approval.py", DEVICE, str(path), salt_hex])  # type: ignore[operator]
 
 
 def test_step_3_on_samba_writes_a_new_key(
@@ -1829,7 +2086,7 @@ def test_step_3_on_samba_writes_a_new_key(
 
     assert _run_approval(samba_script, monkeypatch, path, PASSPHRASE) == 0
 
-    key = approve.derive_k(PASSPHRASE.encode("utf-8"), DEVICE)
+    key = approve.derive_k(PASSPHRASE.encode("utf-8"), DEVICE, SALT)
     assert path.read_text(encoding="ascii") == key + "\n"
     assert capsys.readouterr().out.strip() == approve.approval_fingerprint(key)
 
@@ -1845,7 +2102,7 @@ def test_step_3_on_samba_again_with_the_same_passphrase_changes_nothing(
 
     assert _run_approval(samba_script, monkeypatch, path, PASSPHRASE) == 0
 
-    key = approve.derive_k(PASSPHRASE.encode("utf-8"), DEVICE)
+    key = approve.derive_k(PASSPHRASE.encode("utf-8"), DEVICE, SALT)
     assert path.read_text(encoding="ascii") == key + "\n"
     assert capsys.readouterr().out.strip() == approve.approval_fingerprint(key)
 
@@ -1872,6 +2129,55 @@ def test_step_3_on_samba_refuses_a_different_passphrase_and_keeps_the_key(
     assert "nothing was changed" not in captured.err.lower()
     assert "the key was not changed and the setup stopped" in captured.err.lower()
     assert "have already run" in captured.err
+
+
+def test_step_3_on_samba_refuses_to_install_a_passphrase_shorter_than_12(
+    samba_script: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A key installed for the first time needs 12 characters: eleven
+    write nothing."""
+    path = tmp_path / "approval.key"
+
+    assert _run_approval(samba_script, monkeypatch, path, "elevenchars") == 1
+
+    assert not path.exists()
+    assert "shorter than 12 characters" in capsys.readouterr().err
+
+
+def test_step_3_on_samba_keeps_working_with_an_older_short_key(
+    samba_script: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A DC that already holds the key of a short passphrase (set before
+    the rule) only compares: the rerun with that passphrase passes."""
+    short = "short-pp"
+    path = tmp_path / "approval.key"
+    key = approve.derive_k(short.encode("utf-8"), DEVICE)
+    path.write_text(key + "\n", encoding="ascii")
+
+    # a domain set up before the salt existed: its scripts carry no salt
+    assert _run_approval(samba_script, monkeypatch, path, short, "") == 0
+
+    assert path.read_text(encoding="ascii") == key + "\n"
+    assert capsys.readouterr().out.strip() == approve.approval_fingerprint(key)
+
+
+def test_step_3_on_windows_checks_the_length_only_before_a_first_write(
+    windows_script: str,
+) -> None:
+    """The Windows step refuses a short passphrase only when no key is
+    installed, before the write; the build variant asks nothing and sets
+    no length.  (Static: no PowerShell on the test host runs this step.)"""
+    step = _step(windows_script, 3)
+    ask = step.index("$passphraseLength = $passphrase.Length")
+    guard = step.index(
+        "if ($null -eq $installedKey -and $null -ne $passphraseLength "
+        "-and $passphraseLength -lt 12) {"
+    )
+    write_at = step.index("[System.IO.File]::WriteAllText($ApprovalKeyPath")
+    assert ask < guard < write_at
+    assert "throw 'the approval passphrase is shorter than 12 characters" in step[guard:write_at]
 
 
 def test_step_3_on_windows_compares_an_installed_key_before_it_writes(
@@ -1959,3 +2265,120 @@ def test_a_source_tree_approval_key_names_the_scripts(
     assert "scripts/newton-router-setup router1 approval-key" in err
     assert "scripts/newton-ad-setup approval-key windc1" in err
     assert "/usr/local/bin" not in err
+
+
+# ---- the v2 salt in the DC scripts (the maintainer 2026-12-10: host key first) ---------
+
+
+def test_the_scripts_carry_the_salt_of_the_domain(
+    windows_script: str, samba_script: str
+) -> None:
+    """The salt the host recorded is baked into both scripts, once."""
+    assert windows_script.count(f"$ApprovalSalt = '{SALT.hex()}'") == 1
+    assert samba_script.count(f"APPROVAL_SALT='{SALT.hex()}'") == 1
+    assert "@@APPROVAL_SALT@@" not in windows_script + samba_script
+
+
+def test_a_v1_domain_gets_an_empty_salt(helpers: Path) -> None:
+    """``approval_salt=None`` is a domain set up before v2: the scripts
+    derive the v1 key, so its DCs keep matching the host."""
+    windows = write.windows_write_script(
+        domain=DOMAIN, pubkey=write.validate_public_key(PUBLIC_KEY),
+        device=DEVICE, host=HOST, ous=[OU], approval_salt=None,
+    )
+    samba = write.samba_write_script(
+        domain="lab.newton.test", pubkey=write.validate_public_key(PUBLIC_KEY),
+        device="sambadc1", host="sambadc1.lab.newton.test",
+        ous=["OU=Users,DC=lab,DC=newton,DC=test"], approval_salt=None,
+    )
+    assert windows.count("$ApprovalSalt = ''") == 1
+    assert samba.count("APPROVAL_SALT=''") == 1
+
+
+@pytest.mark.parametrize("bad", [b"", bytes(15), bytes(17), "00" * 16])
+def test_a_salt_of_another_shape_is_refused(helpers: Path, bad: object) -> None:
+    for make in (write.windows_write_script, write.samba_write_script):
+        with pytest.raises(write.SetupError, match="salt"):
+            make(
+                domain=DOMAIN, pubkey=write.validate_public_key(PUBLIC_KEY),
+                device=DEVICE, host=HOST, ous=[OU], approval_salt=bad,
+            )
+
+
+@pytest.mark.parametrize("value, salt", [("v1", None), (SALT.hex(), SALT)])
+def test_the_write_command_takes_the_approval_salt(
+    helpers: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], value: str, salt: bytes | None,
+) -> None:
+    pub = tmp_path / "k.pub"
+    pub.write_text(PUBLIC_KEY + "\n", encoding="utf-8")
+    got: dict[str, object] = {}
+
+    def fake(**kwargs: object) -> str:
+        got.update(kwargs)
+        return "script\n"
+
+    monkeypatch.setattr(write, "samba_write_script", fake)
+    code = write.main([
+        "write", "samba", "--domain", DOMAIN, "--pubkey", str(pub),
+        "--device", DEVICE, "--host", HOST, "--ou", OU,
+        "--approval-salt", value,
+    ])
+    assert code == 0
+    assert got["approval_salt"] == salt
+
+
+@pytest.mark.parametrize("value", [None, "", "V1", "00" * 15, "zz" * 16, "00" * 17])
+def test_the_write_command_refuses_a_missing_or_bad_salt(
+    helpers: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    value: str | None,
+) -> None:
+    pub = tmp_path / "k.pub"
+    pub.write_text(PUBLIC_KEY + "\n", encoding="utf-8")
+    argv = ["write", "windows", "--domain", DOMAIN, "--pubkey", str(pub),
+            "--device", DEVICE, "--host", HOST, "--ou", OU]
+    if value is not None:
+        argv += ["--approval-salt", value]
+    with pytest.raises(SystemExit) as exit_info:
+        write.main(argv)
+    assert exit_info.value.code == 2
+    assert "approval-salt" in capsys.readouterr().err
+
+
+def test_the_approval_key_prints_the_salt_to_pass_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    ad_inventory: Path,
+) -> None:
+    """A v2 key prints the --approval-salt value each DC script needs."""
+    monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path))
+    assert _key_run(monkeypatch, DEVICE, PASSPHRASE) == 0
+    salt = _v2_salt(tmp_path / "approval-fp" / DEVICE)
+    out = capsys.readouterr().out
+    assert f"--approval-salt {salt.hex()}" in out
+    assert _fp(PASSPHRASE, DEVICE, salt) in out
+
+
+def test_the_approval_key_of_a_v1_domain_says_v1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    ad_inventory: Path,
+) -> None:
+    monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path))
+    path = tmp_path / "approval-fp" / DEVICE
+    path.parent.mkdir(parents=True)
+    path.write_text(f"v1 {_fp(PASSPHRASE, DEVICE)}\n", encoding="ascii")
+    assert _key_run(monkeypatch, DEVICE, PASSPHRASE) == 0
+    assert "--approval-salt v1" in capsys.readouterr().out
+
+
+def test_the_approval_key_of_a_build_domain_keeps_the_build_salt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    ad_inventory: Path,
+) -> None:
+    """An AD build server derived K with the salt the build recorded
+    (approval-salt/<device>); the first approval-key of that domain must
+    use the same salt, or every apply is refused with bad_token."""
+    monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path))
+    build_salt = approve.salt_record(DEVICE)
+    assert _key_run(monkeypatch, DEVICE, PASSPHRASE) == 0
+    assert _v2_salt(tmp_path / "approval-fp" / DEVICE) == build_salt
+    assert f"--approval-salt {build_salt.hex()}" in capsys.readouterr().out

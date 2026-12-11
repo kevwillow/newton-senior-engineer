@@ -1728,12 +1728,12 @@ def test_the_loader_refuses_a_reason_with_a_line_break(
 #: not change without a change to this test.
 SHIPPED_RECIPE_SHA256 = {
     "bufferbloat": "01f23e78da0758ed20b31d33f9c5373d143848fc8061b0287d8a841eec693388",
-    "dhcp-reservation": "6afa5aeb9aec6fd7f827c2766b93a1d9180b762d3bb1c26fd6486164e57b3965",
-    "dns-host": "ab1f796cc2c4768f590aba58272920a94a179c415c72da54f0ae83a5f8444b77",
+    "dhcp-reservation": "38b0e82e7adcb0a018ff6ebc71cb0175698a6355d0329ab0b509aca79583e2dd",
+    "dns-host": "d870d5949abe91f5a2caa9c240b0c846c20a74efe2290564a6ad1471d45cb530",
     "dns-upstream": "7ae75b7adc5295a7f053c5261b400c3e0c1975a75eeeee2b8d90df84e2d279bf",
-    "guest-network": "248375c057348ae0542ce5850350570cf43d81c0ecf52c98b035afd4d785c3e0",
-    "port-forward": "2cf0e19c7558f751d547a622ad3b3fa7e8039e4b6c74200c9d2f110c713f78f8",
-    "wireguard": "e9f86f82e5730c934f2506650449b35bdac6e657e6f59a66e27dc55c4f6a7623",
+    "guest-network": "c6ef334c1615a7eeb4384cc4d9c245b17a46d432c8700ea430415a7a31d2eacd",
+    "port-forward": "655dd21d7ab27691d41175043b3bb22f7b91285fa95283066cff01bafebad220",
+    "wireguard": "648c3330eafde6ee59e14e2988a70292f4e1645aaf0c6cd3d9e91416df2e79a8",
 }
 
 

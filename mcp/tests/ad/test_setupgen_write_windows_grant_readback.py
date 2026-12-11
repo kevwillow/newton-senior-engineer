@@ -293,7 +293,7 @@ SILENT_COMMANDS = frozenset(
 
 #: The .NET methods of the script that write nothing.
 VOID_DOTNET_METHODS = re.compile(
-    r"^\[[^\]]+\]::(?:WriteAllText|WriteAllBytes|WriteAllLines|Clear|ZeroFreeBSTR)\("
+    r"^\[[^\]]+\]::(?:WriteAllText|WriteAllBytes|WriteAllLines|Clear|ZeroFreeBSTR|Copy)\("
 )
 
 #: The words that open a statement that is not a command.

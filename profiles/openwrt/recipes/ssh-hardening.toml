@@ -3,6 +3,7 @@ title = "Harden SSH logins"
 summary = "SSH answers on one inside interface only, with a limit on login tries and an idle timeout, and it works on port 22 only."
 platform = "openwrt"
 version = 1
+requires_unset = ["dropbear.@dropbear[1]"]
 risk = "HIGH: a wrong interface cuts SSH, Newton included; the router then undoes the change; SSH stays on port 22 and password login does not change."
 
 [params.net]

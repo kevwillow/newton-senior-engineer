@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from exhelp import explained, record_fields, record_fields_display
+import release_answers
 
 import newton_mcp.redact as redact_mod
 import newton_mcp.server as server
@@ -236,7 +237,7 @@ def test_canonical_plan_hash_vector():
 
 def test_plan_persists_complete_hashed_state_and_new_instance_enforces_it(configured_lab, monkeypatch):
     monkeypatch.setattr(server.NewtonService, "run_script", lambda *a, **k: _plan_cp())
-    monkeypatch.setattr(server.NewtonService, "read", lambda self, d, c: {"exit_code": 1, "stdout": "", "stderr": "", "truncated": False})
+    monkeypatch.setattr(server.NewtonService, "read", release_answers.fake_read())
     planned = server.newton_plan_change(
         "quasar", "set dhcp.skilltest=host", timeout_s=120, probes=[["fail"]], **explained("set dhcp.skilltest=host"),
     )
@@ -574,7 +575,7 @@ def test_plan_timeout_bounds(configured, monkeypatch, timeout_s, valid):
         "run_script",
         lambda *a, **k: calls.append((a, k)) or _plan_cp(),
     )
-    monkeypatch.setattr(server.NewtonService, "read", lambda self, d, c: {"exit_code": 1})
+    monkeypatch.setattr(server.NewtonService, "read", release_answers.fake_read())
 
     result = server.newton_plan_change("quasar", "set dhcp.skilltest=host", timeout_s=timeout_s, **explained("set dhcp.skilltest=host"))
 
@@ -795,20 +796,22 @@ def test_plan_existing_section_requires_approval_only_on_prod(configured_lab, mo
     reads = []
     monkeypatch.setattr(server.NewtonService, "run_script", lambda *a, **k: _plan_cp())
     monkeypatch.setattr(
-        server.NewtonService, "read",
-        lambda self, d, c: reads.append(c) or {"exit_code": 0, "stdout": "host", "stderr": "", "truncated": False},
+        server.NewtonService, "read", release_answers.fake_read(calls=reads),
     )
     planned = server.newton_plan_change("quasar", "set dhcp.skilltest=host", **explained("set dhcp.skilltest=host"))
     assert planned["approval_required"] is False
     assert planned["approval_reasons"] == []
-    assert reads == []
+    # the release read, and nothing else: the plan itself reaches no
+    # other read of the router
+    assert reads == ["ubus call system board"]
     prod = configured_lab / "devices-prod.toml"
     prod.write_text('[devices.quasar]\nplatform = "openwrt"\nhost = "192.0.2.1"\nuser = "root"\n')
     monkeypatch.setenv("NEWTON_INVENTORY", str(prod))
     planned_prod = server.newton_plan_change("quasar", "set dhcp.skilltest=host", **explained("set dhcp.skilltest=host"))
     assert planned_prod["approval_required"] is True
     assert planned_prod["approval_reasons"] == ["profile 'prod': every write requires approval"]
-    assert reads == []
+    # the release read of this plan too, and nothing else
+    assert reads == ["ubus call system board", "ubus call system board"]
 
 
 def test_touched_configs_strip_operators():
@@ -902,7 +905,7 @@ def test_inventory_rejects_invalid_profile_and_mgmt_names(tmp_path, monkeypatch,
 def test_plan_without_profile_requires_approval_for_cosmetic_change(configured, monkeypatch):
     """Spec item 8: a device with no profile is prod, so even a cosmetic write needs approval."""
     monkeypatch.setattr(server.NewtonService, "run_script", lambda *a, **k: _plan_cp())
-    monkeypatch.setattr(server.NewtonService, "read", lambda self, d, c: {"exit_code": 1, "stdout": "", "stderr": "", "truncated": False})
+    monkeypatch.setattr(server.NewtonService, "read", release_answers.fake_read())
     planned = server.newton_plan_change("quasar", "set dhcp.skilltest=host", **explained("set dhcp.skilltest=host"))
     assert planned["approval_required"] is True
     assert planned["approval_reasons"] == ["profile 'prod': every write requires approval"]
@@ -982,7 +985,7 @@ def test_plan_record_carries_staged_at_after_successful_stage(
     never lie about how fresh the stage on the device is.
     """
     monkeypatch.setattr(server.NewtonService, "run_script", lambda *a, **k: _plan_cp())
-    monkeypatch.setattr(server.NewtonService, "read", lambda self, d, c: {"exit_code": 1, "stdout": "", "stderr": "", "truncated": False})
+    monkeypatch.setattr(server.NewtonService, "read", release_answers.fake_read())
     before = datetime.now(timezone.utc)
     server.newton_plan_change(
         "quasar", "set dhcp.skilltest=host", timeout_s=120, probes=[["fail"]], **explained("set dhcp.skilltest=host"),
@@ -1072,8 +1075,7 @@ def test_staged_at_is_stamped_before_plan_script_runs(configured_lab, monkeypatc
 
     monkeypatch.setattr(server.NewtonService, "run_script", fake_run)
     monkeypatch.setattr(
-        server.NewtonService, "read",
-        lambda self, d, c: {"exit_code": 1, "stdout": "", "stderr": "", "truncated": False},
+        server.NewtonService, "read", release_answers.fake_read(),
     )
     server.newton_plan_change(
         "quasar", "set dhcp.skilltest=host", timeout_s=120, probes=[["fail"]], **explained("set dhcp.skilltest=host"),
@@ -1305,7 +1307,7 @@ def test_a_plan_undo_whose_backup_times_out_says_so(configured_lab, monkeypatch)
 
 def test_a_plan_that_times_out_says_staging_is_not_known(configured, monkeypatch):
     monkeypatch.setattr(server.NewtonService, "run_script", _timed_out)
-    monkeypatch.setattr(server.NewtonService, "read", lambda self, d, c: {"exit_code": 1})
+    monkeypatch.setattr(server.NewtonService, "read", release_answers.fake_read())
     result = server.newton_plan_change(
         "quasar", "set dhcp.skilltest=host", **explained("set dhcp.skilltest=host")
     )

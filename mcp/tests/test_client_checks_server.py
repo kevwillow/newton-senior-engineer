@@ -21,6 +21,7 @@ from newton_mcp import client_checks as cc
 from newton_mcp import explanation as ex
 from newton_mcp import server
 from newton_mcp.plan import compute_plan_hash
+import release_answers
 
 
 SID = "fd595e20f2cd6c2b928fe3156f82d5db"
@@ -311,7 +312,9 @@ def test_vc05_05_router_block_targets_are_derived_and_stored(tmp_path, monkeypat
     monkeypatch.setattr(
         server.NewtonService,
         "read",
-        lambda self, device, command: reads.append(command) or dump_result(),
+        release_answers.with_release(
+            lambda self, device, command: reads.append(command) or dump_result()
+        ),
     )
     planned = client_plan(server.NewtonService(), [C_BLOCKED])
     record = json.loads(
@@ -584,7 +587,9 @@ def test_vc21_01_an_agent_claim_the_vantage_may_not_probe_refuses_the_plan(
     monkeypatch.setattr(
         server.NewtonService,
         "read",
-        lambda self, device, command: dump_result(),
+        release_answers.with_release(
+            lambda self, device, command: dump_result()
+        ),
     )
     with pytest.raises(server.NewtonError) as err:
         client_plan(server.NewtonService(), [C_BLOCKED])

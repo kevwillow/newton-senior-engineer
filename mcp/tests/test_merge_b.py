@@ -11,6 +11,7 @@ from exhelp import explained, record_fields, record_fields_display
 
 from newton_mcp import approve, envelope, redact, server
 from newton_mcp.plan import compute_plan_hash
+import release_answers
 
 
 SID = "abcdef0123456789abcdef0123456789"
@@ -92,12 +93,14 @@ def test_matching_placeholder_is_resolved_before_staging_and_classification(
     monkeypatch.setattr(
         server.NewtonService,
         "read",
-        lambda self, device, command: {
-            "exit_code": 0,
-            "stdout": envelope.envelope(f"{device}:{command}", f"<redacted:{fp}>\n"),
-            "stderr": envelope.envelope(f"{device}:{command}", ""),
-            "truncated": False,
-        },
+        release_answers.with_release(
+            lambda self, device, command: {
+                "exit_code": 0,
+                "stdout": envelope.envelope(f"{device}:{command}", f"<redacted:{fp}>\n"),
+                "stderr": envelope.envelope(f"{device}:{command}", ""),
+                "truncated": False,
+            }
+        ),
     )
 
     def fake_script(self, device, *args, **kwargs):
@@ -135,12 +138,14 @@ def test_mismatched_placeholder_refuses_before_script_and_writes_no_plan(
     monkeypatch.setattr(
         server.NewtonService,
         "read",
-        lambda self, device, command: {
-            "exit_code": 0,
-            "stdout": envelope.envelope(f"{device}:{command}", "<redacted:11111111>\n"),
-            "stderr": envelope.envelope(f"{device}:{command}", ""),
-            "truncated": False,
-        },
+        release_answers.with_release(
+            lambda self, device, command: {
+                "exit_code": 0,
+                "stdout": envelope.envelope(f"{device}:{command}", "<redacted:11111111>\n"),
+                "stderr": envelope.envelope(f"{device}:{command}", ""),
+                "truncated": False,
+            }
+        ),
     )
     monkeypatch.setattr(
         server.NewtonService,

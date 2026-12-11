@@ -3,6 +3,7 @@ title = "DHCP reservation"
 summary = "One device always gets the same IPv4 address."
 platform = "openwrt"
 version = 1
+requires_unset = ["dhcp.{name}"]
 risk = "LOW: one device always gets the same IPv4 address; nothing else changes."
 
 [params.name]

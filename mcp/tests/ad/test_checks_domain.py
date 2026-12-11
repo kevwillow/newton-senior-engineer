@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from newton_mcp.ad import catalogue, model, render, runner, values
 
 import measured
@@ -153,8 +155,76 @@ def test_ad_a_33_finds_the_weak_password_policy_of_the_measured_domain() -> None
 
     assert result.status == model.Status.FINDING
     assert len(result.findings) == 2
-    assert "14" in result.findings[0].title
-    assert "lock" in result.findings[1].title
+    assert result.findings[0].title == (
+        "The domain policy accepts passwords shorter than 14 characters, "
+        "which are easier to guess or crack"
+    )
+    assert result.findings[1].title == LOCKOUT_33_TITLE
+
+
+#: The lockout finding of AD-A-33.  A threshold of 1 to 10 passes: 0 never
+#: locks, more than 10 allows too many tries (10 is the Windows security
+#: baseline value the AD build sets, baseline-2026.11.toml lockout-threshold).
+LOCKOUT_33_TITLE = (
+    "The domain policy never locks accounts out, allows more than 10 wrong "
+    "passwords before it does, or its lockout threshold could not be read"
+)
+
+
+def _policy_33(threshold: str) -> model.CheckResult:
+    raw = measured.audit_json()
+    row = raw["queries"]["domain_head"]["rows"][0]
+    row["a"]["minPwdLength"] = ["14"]
+    row["a"]["lockoutThreshold"] = [threshold]
+    return run_check("AD-A-33", measured.parse(raw))
+
+
+@pytest.mark.parametrize("threshold", ["1", "3", "5", "10"])
+def test_ad_a_33_passes_a_lockout_of_one_to_ten(threshold: str) -> None:
+    """A stricter lockout (fewer tries) is never a weakness."""
+    result = _policy_33(threshold)
+
+    assert result.status == model.Status.PASS, threshold
+    assert result.findings == ()
+
+
+@pytest.mark.parametrize("threshold", ["\u0665", "1_0", "+5", " 5", "5.0", pytest.param("5" * 5000, id="5000-digits")])
+def test_ad_a_33_reads_only_plain_ascii_digits(threshold: str) -> None:
+    """int() reads "٥" as 5 and "1_0" as 10; a directory value written so
+    is not a number Newton judges, so it is the unread-threshold finding,
+    never a pass (a cross-model review, 2026-12-10).  Neither is a run of
+    5000 digits, which int() refuses with a ValueError (no directory
+    number has more than 20 digits)."""
+    result = _policy_33(threshold)
+
+    assert result.status == model.Status.FINDING, threshold
+    assert [one.title for one in result.findings] == [LOCKOUT_33_TITLE]
+
+
+@pytest.mark.parametrize("threshold", ["0", "11", "50", "999"])
+def test_ad_a_33_finds_no_lockout_or_too_many_tries(threshold: str) -> None:
+    result = _policy_33(threshold)
+
+    assert result.status == model.Status.FINDING, threshold
+    assert [one.title for one in result.findings] == [LOCKOUT_33_TITLE]
+    assert f"is {threshold}" in (result.findings[0].objects[0].evidence or "")
+
+
+@pytest.mark.parametrize("max_age", ["0", "-9223372036854775808"])
+def test_ad_a_33_says_a_password_that_never_expires_never_expires(max_age: str) -> None:
+    """0 and the lowest 64-bit value both mean "never expires" in the
+    directory; the note said "0 days" or "10675199 days".  No expiry is
+    not a finding (current guidance asks for none)."""
+    raw = measured.audit_json()
+    row = raw["queries"]["domain_head"]["rows"][0]
+    row["a"]["minPwdLength"] = ["14"]
+    row["a"]["lockoutThreshold"] = ["5"]
+    row["a"]["maxPwdAge"] = [max_age]
+    result = run_check("AD-A-33", measured.parse(raw))
+
+    assert result.status == model.Status.PASS
+    assert "the password never expires" in (result.note or "")
+    assert " days and may be changed" not in (result.note or "")
 
 
 def test_ad_a_33_passes_when_the_policy_is_strong() -> None:
@@ -266,6 +336,81 @@ def test_ad_a_34_finds_a_ticket_that_lives_too_long() -> None:
     assert result.status == model.Status.FINDING
     assert len(result.findings) == 1
     assert "MaxTicketAge" in (result.findings[0].objects[0].evidence or "")
+
+
+@pytest.mark.parametrize("key", ["MaxTicketAge", "MaxRenewAge", "MaxServiceAge"])
+def test_ad_a_34_finds_a_ticket_that_never_expires(key: str) -> None:
+    """0 is "never expires" for these three (Microsoft's security policy
+    settings pages, read 2026-12-10: "If the value is set to 0,
+    ticket-granting tickets never expire"; a service ticket: "0 (in which
+    case service tickets don't expire)"); before 2026-12-10 it passed as
+    the shortest value."""
+    raw = measured.audit_json()
+    for item in raw["files"]["gpttmpl"]["items"]:
+        if item["section"] == "Kerberos Policy" and item["key"] == key:
+            item["value"] = "0"
+
+    result = assert_the_fix_is_clean("AD-A-34", measured.parse(raw))
+
+    assert result.status == model.Status.FINDING
+    assert len(result.findings) == 1
+    finding = result.findings[0]
+    assert "never expire" in finding.title
+    assert key in (finding.objects[0].evidence or "")
+
+
+def test_ad_a_34_passes_a_clock_skew_of_zero() -> None:
+    """0 minutes of clock skew is the strictest value, not "no limit"."""
+    raw = measured.audit_json()
+    for item in raw["files"]["gpttmpl"]["items"]:
+        if item["section"] == "Kerberos Policy" and item["key"] == "MaxClockSkew":
+            item["value"] = "0"
+
+    result = run_check("AD-A-34", measured.parse(raw))
+
+    assert result.status == model.Status.PASS
+    assert result.findings == ()
+
+
+def test_ad_a_34_passes_a_service_ticket_of_600_minutes() -> None:
+    """600 minutes, the Windows default, is the limit itself."""
+    raw = measured.audit_json()
+    for item in raw["files"]["gpttmpl"]["items"]:
+        if item["section"] == "Kerberos Policy" and item["key"] == "MaxServiceAge":
+            item["value"] = "600"
+
+    result = run_check("AD-A-34", measured.parse(raw))
+
+    assert result.status == model.Status.PASS
+
+
+def test_ad_a_34_finds_a_service_ticket_that_lives_too_long() -> None:
+    """A service ticket of more than 600 minutes is a finding (Microsoft's
+    page: 10 through 99,999 minutes, 0 never expires, 600 by default);
+    before 2026-12-10 MaxServiceAge was read and never judged."""
+    raw = measured.audit_json()
+    for item in raw["files"]["gpttmpl"]["items"]:
+        if item["section"] == "Kerberos Policy" and item["key"] == "MaxServiceAge":
+            item["value"] = "601"
+
+    result = assert_the_fix_is_clean("AD-A-34", measured.parse(raw))
+
+    assert result.status == model.Status.FINDING
+    assert "MaxServiceAge" in (result.findings[0].objects[0].evidence or "")
+
+
+@pytest.mark.parametrize("value", ["\u00b2", "\u0661"])
+def test_ad_a_34_a_non_ascii_digit_is_unknown_not_a_crash(value: str) -> None:
+    """str.isdigit accepts "²" and "١", which int() refuses or reads as
+    a number; the check says it cannot judge the setting."""
+    raw = measured.audit_json()
+    for item in raw["files"]["gpttmpl"]["items"]:
+        if item["section"] == "Kerberos Policy" and item["key"] == "MaxTicketAge":
+            item["value"] = value
+
+    result = run_check("AD-A-34", measured.parse(raw))
+
+    assert result.status == model.Status.UNKNOWN
 
 
 def test_ad_a_34_finds_a_renewal_that_lives_too_long() -> None:
@@ -459,6 +604,39 @@ def test_ad_a_35_finds_the_seeded_policy_in_the_measured_admin_document() -> Non
     assert affected.dn is not None and "seed-pso" in affected.dn
     assert affected.evidence is not None
     assert "minimum password length is 4" in affected.evidence
+    # the policy is judged against fixed limits (14 characters, a lockout
+    # after 1 to 10 wrong passwords), not against the domain policy: the title says
+    # so, and claims neither half; the evidence names the half that failed
+    assert result.findings[0].title == (
+        "A fine-grained password policy is outside what Newton checks for "
+        "(passwords of 14 characters, a lockout after 1 to 10 wrong "
+        "passwords); the evidence says which"
+    )
+
+
+def _policy_35(threshold: str) -> model.CheckResult:
+    raw = measured.audit_json()
+    measured.set_query_status(raw, "psos", "ok")
+    row = dict(measured.admin_json()["queries"]["psos"]["rows"][0])
+    row["a"]["msDS-MinimumPasswordLength"] = ["14"]
+    row["a"]["msDS-LockoutThreshold"] = [threshold]
+    raw["queries"]["psos"]["rows"] = [row]
+    return run_check("AD-A-35", measured.parse(raw))
+
+
+@pytest.mark.parametrize("threshold", ["1", "3", "5", "10"])
+def test_ad_a_35_passes_a_lockout_of_one_to_ten(threshold: str) -> None:
+    assert _policy_35(threshold).status == model.Status.PASS, threshold
+
+
+@pytest.mark.parametrize("threshold", ["0", "11", "999"])
+def test_ad_a_35_finds_no_lockout_or_too_many_tries(threshold: str) -> None:
+    result = _policy_35(threshold)
+
+    assert result.status == model.Status.FINDING, threshold
+    assert f"the lockout threshold is {threshold}" in (
+        result.findings[0].objects[0].evidence or ""
+    )
 
 
 def test_ad_a_35_passes_when_the_policy_is_strong() -> None:
@@ -656,12 +834,20 @@ def test_ad_a_37_finds_a_host_that_does_not_enforce_channel_binding() -> None:
     assert len(result.findings) == 1
 
 
-def test_ad_a_38_is_unknown_when_the_ntlm_settings_were_not_read() -> None:
-    """The measured host does not report the NTLM settings."""
+def test_ad_a_38_finds_the_measured_host_that_does_not_restrict_anonymous_access() -> None:
+    """The measured host reports RestrictAnonymous 0, which is weak.
+
+    The measured host does not report most of the NTLM settings, and
+    before the ruling of 2026-12-10 that made the check UNKNOWN; the one
+    registry value it does report is weak, so the check finds it.
+    """
     result = run_check("AD-A-38", measured.audit_document())
 
-    assert result.status == model.Status.UNKNOWN
-    assert result.reason == model.UnknownReason.UNAVAILABLE
+    assert result.status == model.Status.FINDING
+    assert len(result.findings) == 1
+    assert "RestrictAnonymous on the collector host is 0" in (
+        result.findings[0].objects[0].evidence or ""
+    )
 
 
 def ntlm_host(document: dict[str, Any], **values: str) -> None:
@@ -673,7 +859,7 @@ def ntlm_host(document: dict[str, Any], **values: str) -> None:
     """
     measured.set_setting(document, "LmCompatibilityLevel", values.get("level", "5"))
     measured.set_setting(document, "NoLMHash", values.get("lm_hash", "1"))
-    measured.set_setting(document, "RestrictAnonymous", values.get("anonymous", "0"))
+    measured.set_setting(document, "RestrictAnonymous", values.get("anonymous", "1"))
     measured.set_setting(
         document, "RestrictSendingNTLMTraffic", values.get("sending", "2")
     )
@@ -721,6 +907,32 @@ def test_ad_a_38_finds_a_host_that_still_stores_the_lm_hash() -> None:
     assert "NoLMHash" in (result.findings[0].objects[0].evidence or "")
 
 
+def test_ad_a_38_finds_a_host_that_does_not_restrict_anonymous_access() -> None:
+    """A RestrictAnonymous of zero lets an anonymous user list the domain."""
+    raw = measured.audit_json()
+    ntlm_host(raw, anonymous="0")
+
+    result = assert_the_fix_is_clean("AD-A-38", measured.parse(raw))
+
+    assert result.status == model.Status.FINDING
+    assert len(result.findings) == 1
+    assert (
+        "RestrictAnonymous on the collector host is 0, so anonymous users can list"
+        in (result.findings[0].objects[0].evidence or "")
+    )
+
+
+@pytest.mark.parametrize("anonymous", ["1", "2"])
+def test_ad_a_38_passes_when_anonymous_access_is_restricted(anonymous: str) -> None:
+    """RestrictAnonymous 1 and 2 both restrict what an anonymous user may do."""
+    raw = measured.audit_json()
+    ntlm_host(raw, anonymous=anonymous)
+
+    result = run_check("AD-A-38", measured.parse(raw))
+
+    assert result.status == model.Status.PASS
+
+
 def test_ad_a_38_reports_every_weak_value() -> None:
     """Each value that is read on its own is judged on its own."""
     raw = measured.audit_json()
@@ -761,6 +973,18 @@ def test_ad_a_38_finds_an_allow_list_of_the_vulnerable_channels() -> None:
     assert "VulnerableChannelAllowList" in (
         result.findings[0].objects[0].evidence or ""
     )
+
+
+def test_ad_a_38_is_unknown_when_the_measured_host_holds_no_ntlm_values() -> None:
+    """The measured host holds no value of most NTLM settings: with its one
+    reported value restricted, nothing is weak and the check is UNKNOWN."""
+    raw = measured.audit_json()
+    measured.set_setting(raw, "RestrictAnonymous", "1")
+
+    result = run_check("AD-A-38", measured.parse(raw))
+
+    assert result.status == model.Status.UNKNOWN
+    assert result.reason == model.UnknownReason.UNAVAILABLE
 
 
 def test_ad_a_38_is_unknown_for_a_setting_that_was_not_read() -> None:

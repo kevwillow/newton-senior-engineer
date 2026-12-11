@@ -1566,17 +1566,76 @@ install_next_step_hint() {
 	return 0
 }
 
-# Contract: derive_k DEVICE -- reads the passphrase bytes from stdin
-# (never argv or a file) and prints K on stdout: 64 lowercase hex, the
-# PBKDF2-HMAC-SHA256 of the passphrase with the salt
-# `newton-approve-v1:` + DEVICE, 600000 iterations, 32 bytes; the python
-# code text is a constant (python -c, so stdin stays free for the
-# passphrase); prints nothing else.
+# Contract: derive_k DEVICE [SALT] -- reads the passphrase bytes from
+# stdin (never argv or a file) and prints K on stdout: 64 lowercase hex,
+# the PBKDF2-HMAC-SHA256 of the passphrase, 600000 iterations, 32 bytes,
+# with the salt `newton-approve-v1:` + DEVICE (v1, no SALT) or
+# `newton-approve-v2:` + the 16 bytes of SALT (v2, SALT is 32 lowercase
+# hex and not a secret); the same contract as approve.derive_k.  A SALT
+# of any other shape prints nothing and fails.  The python code text is
+# a constant (python -c, so stdin stays free for the passphrase).
 derive_k() {
-	python3 -c 'import hashlib, sys
-print(hashlib.pbkdf2_hmac("sha256", sys.stdin.buffer.read(),
-                          b"newton-approve-v1:" + sys.argv[1].encode("utf-8"),
-                          600000, 32).hex())' "$1"
+	python3 -c 'import hashlib, re, sys
+if len(sys.argv) > 2:
+    if not re.fullmatch("[0-9a-f]{32}", sys.argv[2]):
+        sys.exit(1)
+    salt = b"newton-approve-v2:" + bytes.fromhex(sys.argv[2])
+else:
+    salt = b"newton-approve-v1:" + sys.argv[1].encode("utf-8")
+print(hashlib.pbkdf2_hmac("sha256", sys.stdin.buffer.read(), salt,
+                          600000, 32).hex())' "$@"
+}
+
+# Contract: approval_fp_hex -- reads K (64 hex) from stdin and prints
+# the fingerprint the approval-fp file stores: the 64 hex HMAC-SHA256 of
+# `newton-approval-fingerprint-v1` keyed with the 32 bytes of K (python
+# -c, so stdin stays free for K).
+approval_fp_hex() {
+	python3 -c 'import hashlib, hmac, sys
+key = bytes.fromhex(sys.stdin.buffer.read().strip().decode("ascii"))
+print(hmac.new(key, b"newton-approval-fingerprint-v1", hashlib.sha256).hexdigest())'
+}
+
+# Contract: approval_k_for -- K for the passphrase in the global
+# APPROVAL_PP on DEVICE, and the salt it goes with, in the
+# globals K_NEW and SALT_NEW.  The same passphrase as the fingerprint
+# file keeps that file's key format: a v1 file gives the v1 K and an
+# empty SALT_NEW, a v2 file its own salt.  Anything else (no file, a
+# damaged one, another passphrase) gets a fresh random salt and the v2
+# K (the maintainer 2026-12-09: a random salt when a passphrase is set).  Returns
+# non-zero when no K could be derived.
+approval_k_for() {
+	local dir line='' salt='' fp=''
+	K_NEW='' SALT_NEW=''
+	dir=$(state_dir) || return 1
+	if [[ -f "${dir}/approval-fp/${DEVICE}" ]]; then
+		line=$(head -c 200 -- "${dir}/approval-fp/${DEVICE}" 2>/dev/null) || line=''
+	fi
+	# leading and trailing blanks, CR included, go, as newton-approve
+	# strips the line (python strip)
+	line="${line#"${line%%[![:space:]]*}"}"
+	line="${line%"${line##*[![:space:]]}"}"
+	if [[ "$line" =~ ^v1\ ([0-9a-f]{64})$ ]]; then
+		fp=${BASH_REMATCH[1]}
+	elif [[ "$line" =~ ^v2\ ([0-9a-f]{32})\ ([0-9a-f]{64})$ ]]; then
+		salt=${BASH_REMATCH[1]}
+		fp=${BASH_REMATCH[2]}
+	fi
+	if [[ -n "$fp" ]]; then
+		if [[ -n "$salt" ]]; then
+			K_NEW=$(printf '%s' "$APPROVAL_PP" | derive_k "$DEVICE" "$salt")
+		else
+			K_NEW=$(printf '%s' "$APPROVAL_PP" | derive_k "$DEVICE")
+		fi
+		if [[ "$K_NEW" =~ ^[0-9a-f]{64}$ ]] \
+			&& [[ "$(printf '%s\n' "$K_NEW" | approval_fp_hex)" == "$fp" ]]; then
+			SALT_NEW=$salt
+			return 0
+		fi
+	fi
+	SALT_NEW=$(new_nonce)
+	K_NEW=$(printf '%s' "$APPROVAL_PP" | derive_k "$DEVICE" "$SALT_NEW")
+	[[ "$K_NEW" =~ ^[0-9a-f]{64}$ ]]
 }
 
 # Contract: selftest_hmac NONCE -- reads K (64 hex) from stdin and
@@ -1591,10 +1650,12 @@ print(hmac.new(key, msg, hashlib.sha256).hexdigest())' "$1"
 }
 
 # Contract: approval_fingerprint_write -- reads K (64 lowercase hex) from
-# the env var K_FOR_FP and writes
+# the env var K_FOR_FP and the salt K was derived with (32 hex, or empty
+# for a v1 K) from SALT_NEW, and writes
 # `STATE_DIR/approval-fp/<DEVICE>` (the NEWTON_STATE_DIR or
 # `$(home_dir)/.local/state/newton`, dir 0700, file 0600, atomic via
-# temp + rename) holding `v1 <HEX>\\n` where HEX is HMAC-SHA256 of the
+# temp + rename) holding `v1 <HEX>\\n`, or `v2 <SALT> <HEX>\\n` for a v2
+# K, where HEX is HMAC-SHA256 of the
 # literal message `newton-approval-fingerprint-v1` keyed with the 32
 # bytes of K; K travels to the python tool via env (NEVER argv, NEVER
 # the command line -- argv never carries secrets, rule 3). The caller
@@ -1611,17 +1672,22 @@ print(hmac.new(key, msg, hashlib.sha256).hexdigest())' "$1"
 # of K over a known digest), so the exposure does not grow.
 approval_fingerprint_write() {
 	local rc
-	K_FOR_FP="$k" python3 - "$DEVICE" <<'PYEOF'
+	K_FOR_FP="$k" python3 - "$DEVICE" "${SALT_NEW:-}" <<'PYEOF'
 import hashlib
 import hmac
 import os
 import pathlib
+import re
 import stat
 import sys
 import tempfile
 
 device = sys.argv[1]
+salt_hex = sys.argv[2]
 k_hex = os.environ["K_FOR_FP"]
+if salt_hex and not re.fullmatch("[0-9a-f]{32}", salt_hex):
+    sys.stderr.write("newton-router-setup: bad approval salt\n")
+    sys.exit(1)
 
 # state_dir resolution matches approve.py's state_dir() (NEWTON_STATE_DIR
 # is set by the setup launcher; when it is not, fall back to the running
@@ -1672,7 +1738,10 @@ fd, tmp = tempfile.mkstemp(prefix="." + device + ".", dir=str(target_dir))
 try:
     os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w", encoding="ascii") as stream:
-        stream.write("v1 %s\n" % fp_hex)
+        if salt_hex:
+            stream.write("v2 %s %s\n" % (salt_hex, fp_hex))
+        else:
+            stream.write("v1 %s\n" % fp_hex)
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(tmp, target)
@@ -1817,10 +1886,15 @@ router_selftest() {
 # two no-echo prompts that must match; on a prod device a passphrase
 # equal to the readable lab passphrase file refuses before anything is
 # sent, an unreadable or absent file prints the NOTE before the prompt;
-# an empty passphrase refuses.  A refusal stops the run with "router
-# unchanged".  The passphrase is never printed, never exported and never
+# an empty passphrase refuses, and a typed one shorter than
+# APPROVAL_PP_MIN characters refuses (the lab-only file is not checked).
+# A refusal stops the run with "router unchanged".  The passphrase is never printed, never exported and never
 # written to a file; the caller unsets APPROVAL_PP when it is done with
-# it.
+# it.  Every passphrase read here is being SET (install, no-install,
+# approval-key rotation); one typed later to approve is never
+# length-checked, so an owner with an older short one keeps working.
+APPROVAL_PP_MIN=12
+
 approval_passphrase_read() {
 	APPROVAL_PP='' APPROVAL_LABPP=''
 	local pp='' pp2=''
@@ -1854,6 +1928,22 @@ approval_passphrase_read() {
 			STATE_NOTE='router unchanged'
 			stopped "the approval passphrase equals the lab passphrase file"
 		fi
+		# characters, not bytes: the script runs under LC_ALL=C, where ${#pp}
+		# counts bytes; the count goes over a pipe, never argv
+		if [[ -n "$pp" ]]; then
+			local ppchars
+			ppchars=$(printf '%s' "$pp" | python3 -I -c \
+				'import sys; print(len(sys.stdin.buffer.read().decode("utf-8", "replace")))') \
+				|| ppchars=''
+			if ! [[ "$ppchars" =~ ^[0-9]+$ ]]; then
+				STATE_NOTE='router unchanged'
+				stopped "the length of the approval passphrase could not be counted"
+			fi
+			if (( ppchars < APPROVAL_PP_MIN )); then
+				STATE_NOTE='router unchanged'
+				stopped "the approval passphrase is shorter than $APPROVAL_PP_MIN characters"
+			fi
+		fi
 		APPROVAL_PP="$pp"
 	fi
 	if [[ -z "$APPROVAL_PP" ]]; then
@@ -1867,7 +1957,7 @@ approval_passphrase_read() {
 # first`, or `error: the admin login failed (see the FAIL line above)`
 # when the admin login itself was refused); the passphrase from
 # approval_passphrase_read (the same prompt and the same rules as the
-# no-install mode asks with); K = derive_k DEVICE; the
+# no-install mode asks with); K and its salt from approval_k_for; the
 # first router_selftest that already matches ends with `PASS approval key
 # already set` and returns from approval_key_run (no write, no done_line);
 # else `K\n` goes from a pipe through put_stream to /etc/newton/approve.key
@@ -1898,11 +1988,12 @@ approval_key_run() {
 	fi
 	approval_passphrase_read
 	pp="$APPROVAL_PP"
-	k=$(printf '%s' "$pp" | derive_k "$DEVICE")
-	if ! [[ "$k" =~ ^[0-9a-f]{64}$ ]]; then
-		unset pp k APPROVAL_PP APPROVAL_LABPP
+	if ! approval_k_for; then
+		unset pp k K_NEW APPROVAL_PP APPROVAL_LABPP
 		die "cannot derive the approval key"
 	fi
+	k=$K_NEW
+	unset K_NEW
 	nonce=$(new_nonce)
 	remote_hmac=$(router_selftest "$nonce")
 	local_hmac=$(printf '%s\n' "$k" | selftest_hmac "$nonce")
@@ -1948,11 +2039,12 @@ approval_key_run() {
 approval_key_no_install_run() {
 	local k=''
 	approval_passphrase_read
-	k=$(printf '%s' "$APPROVAL_PP" | derive_k "$DEVICE")
-	if ! [[ "$k" =~ ^[0-9a-f]{64}$ ]]; then
-		unset k APPROVAL_PP APPROVAL_LABPP
+	if ! approval_k_for; then
+		unset k K_NEW APPROVAL_PP APPROVAL_LABPP
 		die "cannot derive the approval key"
 	fi
+	k=$K_NEW
+	unset K_NEW
 	if ! approval_fingerprint_write; then
 		# On a no-install router the fingerprint is the ONLY thing this
 		# host keeps of the owner's passphrase, so a failed write
