@@ -188,6 +188,10 @@ def test_constants() -> None:
     assert values.GENERIC_ALL_STORED == 0xF01FF
     assert values.GENERIC_WRITE_STORED == 0x20028
     assert values.GENERIC_READ_STORED == 0x20094
+    # schemaIDGUIDs, read 2026-12-11 from Microsoft's AD schema reference
+    # (learn.microsoft.com/windows/win32/adschema, System-Id-Guid of a-member,
+    # a-serviceprincipalname, a-msds-allowedtoactonbehalfofotheridentity,
+    # a-scriptpath) and [MS-ADA2] msDS-KeyCredentialLink (schemaIdGuid).
     assert values.PROPERTY_GUIDS == {
         "bf9679c0-0de6-11d0-a285-00aa003049e2": "member",
         "f3a64788-5306-11d1-a9c5-0000f80367c1": "servicePrincipalName",
@@ -197,12 +201,16 @@ def test_constants() -> None:
         ),
         "bf9679a8-0de6-11d0-a285-00aa003049e2": "scriptPath",
     }
+    # Rights-GUID of r-ds-replication-get-changes, -get-changes-all and
+    # -get-changes-in-filtered-set (adschema reference, read 2026-12-11).
     assert values.EXTENDED_RIGHT_GET_CHANGES == "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2"
     assert values.EXTENDED_RIGHT_GET_CHANGES_ALL == "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2"
     assert (
         values.EXTENDED_RIGHT_GET_CHANGES_IN_FILTERED_SET
         == "89e95b76-444d-4c62-991a-0facbeda640c"
     )
+    # System-Id-Guid of a-gpcfilesyspath, a-gpcmachineextensionnames,
+    # a-gpcuserextensionnames, a-versionnumber (adschema reference, read 2026-12-11).
     assert acl.GPO_PROPERTIES == {
         "f30e3bc1-9ff0-11d1-b603-0000f80367c1": "gPCFileSysPath",
         "32ff8ecc-783f-11d2-9916-0000f87a57d4": "gPCMachineExtensionNames",

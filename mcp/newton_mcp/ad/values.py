@@ -130,20 +130,23 @@ ENC_TYPE_FLAGS: dict[int, str] = {
     0x00010000: "FAST_SUPPORTED",
 }
 
-# The dSHeuristics positions Newton reads (MS-ADTS 7.1.1.2.4.1.2).  The
+# The dSHeuristics positions Newton reads (MS-ADTS 6.1.1.2.4.1.2).  The
 # attribute is a string of hex digits and every position holds the
 # value of one heuristic.  The positions are 1-based: the first
 # character of the attribute is position 1.
 DS_HEURISTICS_LIST_OBJECT = 3
 DS_HEURISTICS_BLOCK_ANONYMOUS_OPS = 7
 
-# The dSHeuristics positions that carry the masks of the AdminSDHolder
-# protection (MS-ADTS 7.1.1.2.4.1.2).  A dSHeuristics string that
-# reaches position 10 carries the exclusion mask there, and one that
-# reaches position 20 carries the second one; both are 1 in a domain
-# that protects the objects the way Microsoft documents.
-DS_HEURISTICS_ADMINSD_MASK = 10
-DS_HEURISTICS_ADMINSD_EXCLUDE = 20
+# dwAdminSDExMask (MS-ADTS 6.1.1.2.4.1.2): a hex digit read as a 4-bit
+# mask, and "Section 3.1.1.6.1 specifies the effects of this heuristic"
+# (3.1.1.6.1 is AdminSDHolder).  0 sets no bit of it.
+DS_HEURISTICS_ADMINSD_EXCLUSION_MASK = 16
+
+# The check characters of MS-ADTS 6.1.1.2.4.1.2: once the string is 10
+# (20) characters long, the server rejects an update whose tenthChar is
+# not "1" (whose twentiethChar is not "2").  They carry no heuristic.
+DS_HEURISTICS_TENTH_CHAR = 10
+DS_HEURISTICS_TWENTIETH_CHAR = 20
 
 # The access mask of a directory ACE (MS-DTYP 2.4.6.2, MS-ADTS
 # 6.1.1.2.4.1).  The bits Newton compares a stored ACE against.
@@ -208,7 +211,7 @@ FUNCTIONAL_LEVELS: dict[int, str] = {
     10: "Windows Server 2025",
 }
 
-# The trust attributes of a trusted domain object (MS-ADTS 6.1.6.9).
+# The trust attributes of a trusted domain object (MS-ADTS 6.1.6.7.9).
 TRUST_ATTRIBUTE_FLAGS: dict[int, str] = {
     0x00000001: "NON_TRANSITIVE",
     0x00000002: "UPLEVEL_ONLY",
@@ -220,7 +223,7 @@ TRUST_ATTRIBUTE_FLAGS: dict[int, str] = {
     0x00000080: "USES_RC4_ENCRYPTION",
 }
 
-# The trust attributes AD-A-48 judges (MS-ADTS 6.1.6.9).  The
+# The trust attributes AD-A-48 judges (MS-ADTS 6.1.6.7.9).  The
 # quarantined-domain attribute is the one that turns the SID filtering
 # of a trust on: without it a principal of the trusted domain is
 # treated as a principal of this one.
@@ -631,7 +634,7 @@ def enc_type_flag_names(value: int) -> tuple[str, ...]:
 def ds_heuristics_positions(text: str) -> dict[int, int]:
     """The dSHeuristics positions and the value each one holds.
 
-    The attribute is a string of hex digits (MS-ADTS 7.1.1.2.4.1.2) and
+    The attribute is a string of hex digits (MS-ADTS 6.1.1.2.4.1.2) and
     every position holds the value of one heuristic.  The positions are
     1-based, the way the specification counts them: the first character
     of the attribute is position 1, so the third character is position

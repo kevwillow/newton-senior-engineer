@@ -28,8 +28,9 @@ The fakes reproduce the shapes the lab DC was measured with:
   not a default value (measured on Samba 4.22.11: ``lp.get("realm")``
   is the realm, ``lp.get("realm", "")`` is None and
   ``lp.get("path", "sysvol")`` is the path of the sysvol share), and an
-  option the loadparm does not hold raises a ``KeyError``, the way the
-  real binding does;
+  option the loadparm does not hold answers None, the way the real
+  binding does (measured on Samba 4.22.11, 2026-12-11: no exception,
+  only "Unknown parameter encountered" on stderr);
 * a result holds the attributes the search named and nothing else, and
   the names are matched without their case, the way ldb matches them.
 
@@ -165,9 +166,9 @@ class FakeLoadParm:
     ``lp.get("realm")`` is the realm, ``lp.get("realm", "")`` is None
     and ``lp.get("path", "sysvol")`` is the path of the sysvol share.
 
-    An option the loadparm does not hold raises a ``KeyError``, the
-    way the real binding does (measured on the lab DC: ``lp.get("no
-    such option")`` raises ``KeyError: 'no such option'``).
+    An option the loadparm does not hold answers None, the way the real
+    binding does (measured on the lab DC, Samba 4.22.11, 2026-12-11:
+    ``lp.get("no such option")`` is None and nothing is raised).
     """
 
     def __init__(self) -> None:
@@ -179,9 +180,7 @@ class FakeLoadParm:
     def get(self, name: str, default: Any = None) -> Any:
         if default is not None:
             return self.share_path(str(default))
-        if name not in PARM:
-            raise KeyError(name)
-        return PARM[name]
+        return PARM.get(name)
 
     def share_path(self, share: str) -> Any:
         """The path of a share, or None when there is no such share.
@@ -226,6 +225,11 @@ class FakeElement:
     def __len__(self) -> int:
         return len(self._values)
 
+    def __getitem__(self, index: int) -> bytes:
+        # The real element is indexable (measured on Samba 4.22.11,
+        # 2026-12-11: ``message["objectSid"][0]`` is bytes).
+        return self._values[index]
+
     @property
     def values(self) -> list[bytes]:
         return list(self._values)
@@ -243,6 +247,11 @@ class FakeObject:
     ) -> None:
         self.dn = dn
         self.attributes = dict(attributes)
+        # Every object of the real directory answers its distinguishedName
+        # when a search names it (measured on Samba 4.22.11, 2026-12-11:
+        # every row of every query of fixtures/samba-dc-audit-2026-12-11.json).
+        if not any(key.lower() == "distinguishedname" for key in self.attributes):
+            self.attributes["distinguishedName"] = [dn.encode("utf-8")]
         self.classes = {name.lower() for name in classes}
         self.categories = {name.lower() for name in categories}
 
@@ -464,6 +473,11 @@ class FakeSamDB:
         failure = FAILURES.get(str(expression))
         if failure is not None:
             raise LdbError(failure[0], failure[1])
+        # A base that is not in the directory raises ERR_NO_SUCH_OBJECT
+        # with a str message (measured on Samba 4.22.11, 2026-12-11,
+        # fixtures/samba-bindings-2026-12-11.json "missing_base").
+        if base and not _base_exists(str(base)):
+            raise LdbError(32, f"no such base: {base}")
         tree = parse_filter(str(expression))
         found = []
         for obj in OBJECTS:
@@ -476,6 +490,47 @@ class FakeSamDB:
 
 
 # ---- the state of the fake --------------------------------------------------
+
+
+def _base_exists(base: str) -> bool:
+    """True when the base is a DN the DC would hold.
+
+    The measured bases of the query set, every object of the fake and
+    every container above one of them (a real directory holds the
+    parents of every object it holds).  An empty base is the whole
+    directory and is never refused.
+    """
+    wanted = base.lower()
+    if wanted in {dn.lower() for dn in BASES}:
+        return True
+    for obj in OBJECTS:
+        dn = obj.dn.lower()
+        if dn == wanted or dn.endswith("," + wanted):
+            return True
+    return False
+
+#: The bases of the query set, every one of which exists on the lab DC
+#: (measured on Samba 4.22.11, 2026-12-11: a base search of each one
+#: answers; fixtures/samba-bindings-2026-12-11.json "query_bases").  A
+#: base the fake holds no object for is still a base the DC has.
+BASES = frozenset(
+    base.format(domain=DOMAIN_DN, config=CONFIG_DN, schema=SCHEMA_DN)
+    for base in (
+        "CN=AdminSDHolder,CN=System,{domain}",
+        "CN=Directory Service,CN=Windows NT,CN=Services,{config}",
+        "CN=ForeignSecurityPrincipals,{domain}",
+        "CN=Master Root Keys,CN=Group Key Distribution Service,CN=Services,{config}",
+        "CN=MicrosoftDNS,DC=DomainDnsZones,{domain}",
+        "CN=Optional Features,CN=Directory Service,CN=Windows NT,CN=Services,{config}",
+        "CN=Partitions,{config}",
+        "CN=Password Settings Container,CN=System,{domain}",
+        "CN=Policies,CN=System,{domain}",
+        "CN=System,{domain}",
+        "OU=Domain Controllers,{domain}",
+        "{domain}",
+        "{schema}",
+    )
+)
 
 OBJECTS: list[FakeObject] = []
 FAILURES: dict[str, tuple[int, str]] = {}

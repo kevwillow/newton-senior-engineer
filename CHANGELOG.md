@@ -47,6 +47,12 @@ Two version numbers exist and are separate:
   result. A key given to a guest network with no Wi-Fi name sets nothing, so it gets no note.
 
 ### Fixed
+- AD-A-43 read dSHeuristics positions 10 and 20 as the AdminSDHolder masks and wanted 1 at both. MS-ADTS
+  6.1.1.2.4.1.2 makes them check characters (position 10 must be "1", position 20 must be "2"), so every directory
+  whose dSHeuristics reached 20 characters got a false finding. The AdminSDHolder exclusion mask is position 16
+  (dwAdminSDExMask): any value but 0 is a finding now. [MS-ADTS] 6.1.1.2.4.1.2 says section 3.1.1.6.1
+  (AdminSDHolder) specifies the effects of that mask.
+  The code, its tests and the AD gap list now cite 6.1.1.2.4.1.2 for dSHeuristics (they said 7.1.1.2.4.1.2).
 - AD-A-38 read RestrictAnonymous and never judged it, so 0 (anonymous users can list the domain's accounts and
   shares) passed. 0 is a finding now; 1 and 2 pass. Windows holds 0 unless it was changed (every lab Windows DC read
   0), so a Windows DC gets this finding until the value is 1. On Samba, Newton reads the value only from the GPOs
@@ -745,6 +751,9 @@ Two version numbers exist and are separate:
   broadest triggers are scoped to a network Newton manages.
 
 ## [1.4.0] - 2026-11-21
+
+There is no 1.2 or 1.3: those numbers were planning labels, and the Active Directory audit planned as 1.3 shipped
+here. See `docs/ROADMAP.md`.
 
 ### Added
 - An Active Directory audit for Windows Server AD and Samba AD domains: `newton_ad_list_checks` and

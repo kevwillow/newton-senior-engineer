@@ -1885,8 +1885,8 @@ def test_the_fake_holds_the_measured_shapes_of_the_bindings(dc: Dc) -> None:
     modules = dc.fake.modules()
 
     assert isinstance(ldb.binary_encode("a*b("), str)
-    with pytest.raises(KeyError):
-        modules["samba.param"].LoadParm().get("no such option")
+    # Measured on Samba 4.22.11, 2026-12-11: None, and nothing raised.
+    assert modules["samba.param"].LoadParm().get("no such option") is None
     assert (
         dc.fake.get_attribute(
             fake_samba_write.ALICE_DN, "msDS-ReplAttributeMetaData"

@@ -1,0 +1,60 @@
+{
+ "binary_encode": [
+  "str",
+  "a\\2Ab\\28"
+ ],
+ "config_basedn_str": "CN=Configuration,DC=lab,DC=newton,DC=test",
+ "config_basedn_type": "Dn",
+ "domain_dn_type": "str",
+ "err_codes": {
+  "ERR_ACCESS_DENIED": null,
+  "ERR_AUTH_ERROR": null,
+  "ERR_BUSY": 51,
+  "ERR_INSUFFICIENT_ACCESS": null,
+  "ERR_INSUFFICIENT_ACCESS_RIGHTS": 50,
+  "ERR_INVALID_CREDENTIALS": 49,
+  "ERR_NO_SUCH_OBJECT": 32,
+  "ERR_OTHER": 80,
+  "ERR_SIZE_LIMIT_EXCEEDED": 4,
+  "ERR_TIME_LIMIT_EXCEEDED": 3,
+  "ERR_UNAVAILABLE": 52,
+  "ERR_UNWILLING_TO_PERFORM": 53
+ },
+ "has_samba_auth_system": false,
+ "has_system_session": true,
+ "lp_path_sysvol_is_str": true,
+ "lp_realm": "LAB.NEWTON.TEST",
+ "lp_realm_with_default": "None",
+ "lp_unknown": "None",
+ "misc_has_ndr_unpack": false,
+ "missing_attribute": "KeyError",
+ "missing_attribute_in": false,
+ "missing_base": [
+  "int",
+  32,
+  "str"
+ ],
+ "ndr_has_ndr_unpack": true,
+ "query_bases": {
+  "CN=AdminSDHolder,CN=System,{domain}": "exists",
+  "CN=Directory Service,CN=Windows NT,CN=Services,{config}": "exists",
+  "CN=ForeignSecurityPrincipals,{domain}": "exists",
+  "CN=Master Root Keys,CN=Group Key Distribution Service,CN=Services,{config}": "exists",
+  "CN=MicrosoftDNS,DC=DomainDnsZones,{domain}": "exists",
+  "CN=Optional Features,CN=Directory Service,CN=Windows NT,CN=Services,{config}": "exists",
+  "CN=Partitions,{config}": "exists",
+  "CN=Password Settings Container,CN=System,{domain}": "exists",
+  "CN=Policies,CN=System,{domain}": "exists",
+  "CN=System,{domain}": "exists",
+  "OU=Domain Controllers,{domain}": "exists",
+  "{domain}": "exists",
+  "{schema}": "exists"
+ },
+ "result_keys": [
+  "dn",
+  "objectSid"
+ ],
+ "samba_version": "4.22.11-Debian-4.22.11+dfsg-0+deb13u1",
+ "schema_basedn_str": "CN=Schema,CN=Configuration,DC=lab,DC=newton,DC=test",
+ "value_type": "bytes"
+}

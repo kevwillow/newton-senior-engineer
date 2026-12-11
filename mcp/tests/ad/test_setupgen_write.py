@@ -61,6 +61,8 @@ DC_POLICY_GUID = "6AC1786C-016F-11D2-945F-00C04fB984F9"
 #: The GUID of the right of a password reset.  It is not a schema
 #: object either: it is an extended right, and the script types it as
 #: the value the directory is checked against.
+# Rights-GUID of r-user-force-change-password (Reset Password), Microsoft AD
+# schema reference, read 2026-12-11.
 RESET_PASSWORD_GUID = "00299570-246d-11d0-a768-00aa006e0529"
 
 
