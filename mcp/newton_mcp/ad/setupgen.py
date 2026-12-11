@@ -983,7 +983,8 @@ WRITE_WORDS = ("write", "approval-key")
 WRITE_ORDER_ERROR = (
     "error: 'write' and 'approval-key' must come first, before every option: "
     "newton-ad-setup write windows|samba --domain DNS --pubkey FILE --device "
-    "NAME --host HOST --ou DN, or newton-ad-setup approval-key NAME"
+    "NAME --host HOST --ou DN --approval-salt HEX, or newton-ad-setup "
+    "approval-key NAME"
 )
 
 

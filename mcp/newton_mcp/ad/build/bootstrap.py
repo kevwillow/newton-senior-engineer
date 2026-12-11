@@ -107,6 +107,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from ...approve import APPROVAL_SALT_BYTES
 from ..setupgen import _b64_literal as _b64_literal
 from .plan import CHECKPOINT_METHODS, NETBIOS_RE
 
@@ -378,6 +379,8 @@ $RestartTask = '@@RESTART_TASK@@'
 $Device = @@DEVICE@@
 $HostName = @@HOSTNAME@@
 $Domain = @@DOMAIN@@
+# the salt the Newton host recorded for this server's approval key
+$ApprovalSalt = '@@APPROVAL_SALT@@'
 
 function Protect-NewtonPath {
     # The access control list of one path of the build: Administrators
@@ -401,12 +404,25 @@ function Protect-NewtonPath {
     Set-Acl -LiteralPath $Path -AclObject $acl
 }
 
-function Get-ApprovalKeyHex([string]$Passphrase, [string]$DeviceName) {
+function Get-ApprovalKeyHex([string]$Passphrase, [string]$DeviceName, [string]$SaltHex) {
     # The approval key K: PBKDF2-HMAC-SHA256, the UTF-8 bytes of the
-    # passphrase, the salt "newton-approve-v1:" and the device, 600000
-    # iterations, 32 bytes.  It is the same key the Newton host derives
-    # with derive_k.
-    $salt = [System.Text.Encoding]::UTF8.GetBytes('newton-approve-v1:' + $DeviceName)
+    # passphrase, 600000 iterations, 32 bytes.  The salt is
+    # "newton-approve-v2:" and the 16 bytes of $SaltHex (the salt the
+    # Newton host recorded for the domain), or, when $SaltHex is empty,
+    # "newton-approve-v1:" and the device (a domain set up before v2).
+    # It is the same key the Newton host derives with derive_k.
+    if ($SaltHex -eq '') {
+        $salt = [System.Text.Encoding]::UTF8.GetBytes('newton-approve-v1:' + $DeviceName)
+    } elseif ($SaltHex -cmatch '\A[0-9a-f]{32}\z') {
+        $prefix = [System.Text.Encoding]::UTF8.GetBytes('newton-approve-v2:')
+        $salt = New-Object 'System.Byte[]' ($prefix.Length + 16)
+        [Array]::Copy($prefix, $salt, $prefix.Length)
+        for ($index = 0; $index -lt 16; $index++) {
+            $salt[$prefix.Length + $index] = [System.Convert]::ToByte($SaltHex.Substring($index * 2, 2), 16)
+        }
+    } else {
+        throw 'the approval salt is not 32 lowercase hexadecimal'
+    }
     $password = [System.Text.Encoding]::UTF8.GetBytes($Passphrase)
     try {
         $derive = [System.Security.Cryptography.Rfc2898DeriveBytes]::new($password, $salt, 600000, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
@@ -612,7 +628,7 @@ if (-not $passphrase) {
 if ($passphrase -ne $passphraseAgain) {
     throw 'the two approval passphrases do not match'
 }
-$keyHex = Get-ApprovalKeyHex $passphrase $Device
+$keyHex = Get-ApprovalKeyHex $passphrase $Device $ApprovalSalt
 $fingerprint = Get-ApprovalFingerprintHex $keyHex
 $passphrase = $null
 $passphraseAgain = $null
@@ -828,7 +844,9 @@ Write-Host "Before the build starts, set the server's DNS client to a resolver t
 """
 
 
-def render_bootstrap(plan: Mapping[str, Any], server: Any) -> str:
+def render_bootstrap(
+    plan: Mapping[str, Any], server: Any, *, approval_salt: bytes | None
+) -> str:
     """The script that sets one build server up.
 
     The plan is the plan the owner approved and the server is one of
@@ -846,10 +864,22 @@ def render_bootstrap(plan: Mapping[str, Any], server: Any) -> str:
     of single-quoted PowerShell strings, and a value that came from
     anywhere else stays inside its string.
 
+    ``approval_salt`` is the 16-byte salt the Newton host holds for the
+    server (``approve.build_salt``): the server derives K with it, so
+    the K of two builds with the same device names differ.  None is a
+    server of a domain recorded as v1 (the bootstrap derives v1).  It
+    is not a secret.
+
     Raises ``BootstrapRefused`` with the code ``schema`` when the plan
-    does not hold what the bootstrap needs, and with the code
-    ``no_helper`` when the build helper is not in the build.
+    does not hold what the bootstrap needs or the salt is not 16 bytes,
+    and with the code ``no_helper`` when the build helper is not in the
+    build.
     """
+    if approval_salt is not None and (
+        not isinstance(approval_salt, bytes)
+        or len(approval_salt) != APPROVAL_SALT_BYTES
+    ):
+        raise _refuse("schema", "the approval salt is not 16 bytes")
     if not isinstance(plan, Mapping):
         raise _refuse("schema", "the plan is not an object")
 
@@ -881,6 +911,7 @@ def render_bootstrap(plan: Mapping[str, Any], server: Any) -> str:
         "@@BLOCK_MARKER@@": BLOCK_MARKER,
         "@@RESTART_TASK@@": RESTART_TASK,
         "@@DEVICE@@": _literal(device, "the device name"),
+        "@@APPROVAL_SALT@@": "" if approval_salt is None else approval_salt.hex(),
         "@@HOSTNAME@@": _literal(hostname, "the hostname"),
         "@@DOMAIN@@": _literal(dns_name, "the DNS name"),
         "@@NETBIOS@@": _escape(netbios.lower(), "the NetBIOS name"),

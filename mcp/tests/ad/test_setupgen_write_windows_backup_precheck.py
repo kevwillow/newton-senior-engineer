@@ -559,7 +559,7 @@ def test_a_non_pdc_that_names_another_device_is_not_warned(
     device that stands for the domain: that is the way it is set up,
     and there is nothing to warn about.
     """
-    script = write.windows_write_script(
+    script = write.windows_write_script(approval_salt=None, 
         domain=DOMAIN,
         pubkey=write.validate_public_key(PUBLIC_KEY),
         device=DEVICE,

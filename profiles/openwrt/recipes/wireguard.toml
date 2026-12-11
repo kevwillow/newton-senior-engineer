@@ -3,6 +3,7 @@ title = "WireGuard tunnel"
 summary = "One peer reaches your network through a WireGuard tunnel on the internet side."
 platform = "openwrt"
 version = 1
+requires_unset = ["network.{peer}"]
 risk = "HIGH: opens a UDP port on the internet side for WireGuard, and the peer reaches your LAN."
 packages = ["wireguard-tools", "kmod-wireguard"]
 requires_set = ["network.wg0.private_key"]

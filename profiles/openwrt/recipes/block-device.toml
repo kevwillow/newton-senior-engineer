@@ -3,6 +3,7 @@ title = "Block a device from the internet"
 summary = "One device, named by its MAC address, can no longer reach the internet."
 platform = "openwrt"
 version = 1
+requires_unset = ["firewall.{name}"]
 risk = "LOW: the device keeps LAN and router, loses the internet; use the MAC the router sees now (phones randomise MACs); MACs can change; open connections may keep going; do not block Newton's own machine."
 
 [params.name]

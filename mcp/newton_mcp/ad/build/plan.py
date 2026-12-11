@@ -1208,10 +1208,10 @@ def derive_secret(k_hex: str, plan_digest: str, info: str) -> str:
 
 def server_key(passphrase: bytes, device: str) -> str:
     """The key K of one server: the approve module's key, never a second
-    one."""
-    from ...approve import derive_k
+    one, with the salt of the server's fingerprint file (v1 without one)."""
+    from ...approve import derive_k, device_salt
 
-    return derive_k(passphrase, device)
+    return derive_k(passphrase, device, device_salt(device))
 
 
 def plan_token(k_hex: str, plan_digest: str, nbf: int, exp: int) -> str:

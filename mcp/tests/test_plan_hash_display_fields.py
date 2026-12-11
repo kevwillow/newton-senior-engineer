@@ -27,6 +27,7 @@ import newton_mcp.approve as approve
 import newton_mcp.server as server
 from exhelp import explained, record_fields
 from newton_mcp.plan import PLAN_HASH_FIELDS, canonical_plan_json, compute_plan_hash
+import release_answers
 
 
 SID = "0123456789abcdef0123456789abcdef"
@@ -94,6 +95,9 @@ def _drive_planner(monkeypatch):
         return subprocess.CompletedProcess(args, 0, PLAN_OUTPUT, "")
 
     def fake_read(self, device, command):
+        if command == "ubus call system board":
+            # the release read: the measured answer of a 25.12.5 router
+            return release_answers.read_result(release_answers.BOARD_TEXT)
         return {"exit_code": 1, "stdout": "", "stderr": "", "truncated": False}
 
     monkeypatch.setattr(server.NewtonService, "run_script", fake_script)

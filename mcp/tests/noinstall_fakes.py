@@ -18,6 +18,36 @@ from typing import Any, Callable
 
 from newton_mcp.adapters import openwrt_rpcd as rpcd
 
+import noinstall_answers
+
+
+#: The measured answer of the release read: the lab router's own
+#: ``system board`` (25.12.5).  A fake router answers it unless the
+#: test says otherwise, so the release gate sees the release the lab
+#: measured.
+BOARD = noinstall_answers.data("system.board")
+
+
+#: The marker of an answer the table does not hold.
+_MISSING = object()
+
+
+def _answer_of(
+    answers: dict[tuple[str, str], Any], obj: str, fn: str
+) -> Any:
+    """The answer of one call: the table, then the catch-all, then the
+    measured release answer.
+
+    An answer the table holds is an answer, even when it is None: the
+    table says what the router answered.
+    """
+    value = answers.get((obj, fn), _MISSING)
+    if value is _MISSING:
+        value = answers.get(("*", "*"), _MISSING)
+    if value is _MISSING:
+        value = {("system", "board"): BOARD}.get((obj, fn), {})
+    return value
+
 
 class FakeRouter:
     """A fake rpcd client."""
@@ -29,7 +59,7 @@ class FakeRouter:
         self._counter = 0
 
     def answer(self, obj: str, fn: str, args: dict[str, Any]) -> Any:
-        value = self.answers.get((obj, fn), self.answers.get(("*", "*"), {}))
+        value = _answer_of(self.answers, obj, fn)
         if callable(value):
             value = value(obj, fn, args)
         if isinstance(value, bool):
@@ -141,7 +171,7 @@ class FakeSession:
     ) -> Any:
         call_args = dict(args or {})
         self.calls.append((obj, fn, call_args))
-        value = self.answers.get((obj, fn), self.answers.get(("*", "*"), {}))
+        value = _answer_of(self.answers, obj, fn)
         if callable(value):
             value = value(obj, fn, call_args)
         if isinstance(value, bool):
@@ -282,7 +312,7 @@ class ApplyRouter:
                 "the router cannot be read", sent=False
             )
         if obj == "system" and fn == "board":
-            return {"board_name": "lab-r1"}
+            return BOARD
         if obj == "file" and fn == "list":
             return {"entries": self._window_entries()}
         if obj == "file" and fn == "exec":

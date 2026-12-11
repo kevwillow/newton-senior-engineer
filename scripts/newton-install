@@ -1337,20 +1337,34 @@ EOF
 	# user's state directory, the one newton-approve reads.  It takes
 	# approval-key and one device name, nothing else; the audit and write
 	# scripts are printed by the owner's own /opt/newton/scripts/newton-ad-setup.
+	# add-entry is the owner's helper that merges the entries a DC script
+	# printed into the inventory: it reads them on stdin and asks on the
+	# terminal before it writes.
 	cat >"$ad_setup_launcher_tmp" <<'EOF'
 #!/bin/sh
 set -eu
 
-if [ "$#" -ne 2 ] || [ "$1" != approval-key ] || [ "${#2}" -gt 32 ]; then
-	echo "newton-ad-setup: approval-key and one device name are required" >&2
-	exit 2
+# approval-key NAME, or approval-key NAME --v1 (a v1 key for a domain
+# whose DCs hold one); or add-entry, alone
+v1=
+if [ "$#" -eq 3 ] && [ "$3" = --v1 ]; then
+	v1=--v1
+	set -- "$1" "$2"
 fi
-case $2 in
-	''|[!a-z]*|*[!a-z0-9-]*)
-		echo "newton-ad-setup: approval-key and one device name are required" >&2
-		exit 2
-		;;
-esac
+if [ "$#" -eq 1 ] && [ "$1" = add-entry ]; then
+	set -- add-entry
+elif [ "$#" -ne 2 ] || [ "$1" != approval-key ] || [ "${#2}" -gt 32 ]; then
+	echo "newton-ad-setup: approval-key and one device name are required (and --v1 after it, optionally), or add-entry alone" >&2
+	exit 2
+else
+	case $2 in
+		''|[!a-z]*|*[!a-z0-9-]*)
+			echo "newton-ad-setup: approval-key and one device name are required" >&2
+			exit 2
+			;;
+	esac
+	set -- approval-key "$2" ${v1:+"$v1"}
+fi
 expected_uid=$(/usr/bin/id -u newton) || exit 1
 if [ "$(/usr/bin/id -u)" != "$expected_uid" ]; then
 	echo "newton-ad-setup: must run as user newton" >&2
@@ -1376,7 +1390,7 @@ exec /usr/bin/env -i \
 	HOME=/var/lib/newton \
 	PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
 	SUDO_USER="$sudo_user" \
-	/opt/newton/venv/bin/python -I -m newton_mcp.ad.setupgen_write approval-key "$2"
+	/opt/newton/venv/bin/python -I -m newton_mcp.ad.setupgen_write "$@"
 EOF
 	install -o root -g root -m 0755 "$ad_setup_launcher_tmp" "$AD_SETUP_LAUNCHER"
 
@@ -1836,7 +1850,7 @@ Would install launcher: $APPROVE_LAUNCHER (root:root 0755; clean environment; ne
 Would install launcher: $SETUP_LAUNCHER (root:root 0755; clean environment; newton user only; arguments passed through to newton-router-setup)
 Would install launcher: $VANTAGE_SETUP_LAUNCHER (root:root 0755; clean environment; newton user only; arguments passed through to newton-vantage-setup)
 Would install launcher: $ENROL_LAUNCHER (root:root 0755; clean environment; newton user only; arguments passed through to newton-enrol)
-Would install launcher: $AD_SETUP_LAUNCHER (root:root 0755; clean environment; newton user only; approval-key and one device name)
+Would install launcher: $AD_SETUP_LAUNCHER (root:root 0755; clean environment; newton user only; approval-key, one device name and an optional --v1, or add-entry alone)
 Would install launcher: $RULES_LAUNCHER (root:root 0755; clean environment; newton user only; arguments passed through to newton-rules)
 Would install: $DOCTOR_LAUNCHER (root:root 0755; test seams disabled)
 Would validate and install sudoers rules: $SUDOERS (root:root 0440)

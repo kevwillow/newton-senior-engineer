@@ -98,8 +98,12 @@ def test_lab_snapshot_installs_keys_profiles_and_snapshots_without_leaks(
         matching = [line for line in keys if identity in line]
         assert len(matching) == 1
         assert "change" in matching[0]
+    # a new passphrase gets a random v2 salt, kept in the fingerprint file
+    version, salt_hex, _fp = env.fp_path("r1").read_text().split()
+    assert version == "v2"
     expected_key = hashlib.pbkdf2_hmac(
-        "sha256", b"labpass", b"newton-approve-v1:r1", 600000, 32
+        "sha256", b"labpass", b"newton-approve-v2:" + bytes.fromhex(salt_hex),
+        600000, 32
     ).hex() + "\n"
     assert env.router.read("etc/newton/approve.key") == expected_key
     assert env.router.read("etc/newton/profile") == "lab\n"

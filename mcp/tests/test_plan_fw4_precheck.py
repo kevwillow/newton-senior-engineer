@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from exhelp import explained, tier_explained
+import release_answers
 
 import newton_mcp.server as server
 
@@ -39,6 +40,9 @@ def _plan_cp():
 
 def _read_returning(exit_code, stdout="", stderr=""):
     def read(self, d, c):
+        if c == "ubus call system board":
+            # the release read: the measured answer of a 25.12.5 router
+            return release_answers.read_result(release_answers.BOARD_TEXT)
         return {
             "exit_code": exit_code,
             "stdout": {"kind": "untrusted-device-data", "source": f"{d}:{c}", "text": stdout},
@@ -192,7 +196,7 @@ def test_plan_fw4_precheck_runs_before_stage(
     order: list[str] = []
 
     def fake_read(self, d, c):
-        order.append("read:fw4")
+        order.append(f"read:{c}")
         return _read_returning(1, stdout="", stderr=_FW4_LINE)(self, d, c)
 
     def fake_run(*a, **k):
@@ -206,7 +210,9 @@ def test_plan_fw4_precheck_runs_before_stage(
 
     assert "error" in result, result
     assert order, "expected at least the fw4 read to be invoked"
-    assert order[0] == "read:fw4"
+    # the release read comes first, then the fw4 precheck
+    assert order[0] == "read:ubus call system board", order
+    assert order[1] == "read:fw4 check", order
     assert "run_script" not in order, order
 
 
@@ -299,7 +305,7 @@ def test_plan_tier_refuses_when_fw4_check_returns_exit_code_1(
     order: list[str] = []
 
     def fake_read(self, d, c):
-        order.append("read:fw4")
+        order.append(f"read:{c}")
         return _read_returning(1, stdout="", stderr=_FW4_LINE)(self, d, c)
 
     def fake_run(*a, **k):
@@ -316,9 +322,10 @@ def test_plan_tier_refuses_when_fw4_check_returns_exit_code_1(
         )
     assert "fix the firewall first" in str(exc.value), str(exc.value)
     assert _FW4_LINE in str(exc.value), str(exc.value)
-    # the fw4 read was reached
+    # the fw4 read was reached, after the release read
     assert order, "expected at least the fw4 read to be invoked"
-    assert order[0] == "read:fw4"
+    assert order[0] == "read:ubus call system board", order
+    assert order[1] == "read:fw4 check", order
     # no plan / stage / restage call ever fired
     assert "run_script" not in order, order
 
@@ -333,7 +340,7 @@ def test_plan_tier_proceeds_when_fw4_check_returns_exit_code_0(
     order: list[str] = []
 
     def fake_read(self, d, c):
-        order.append("read:fw4")
+        order.append(f"read:{c}")
         return _read_returning(0, stdout="ruleset is valid", stderr="")(self, d, c)
 
     def fake_run(*a, **k):
@@ -347,9 +354,11 @@ def test_plan_tier_proceeds_when_fw4_check_returns_exit_code_0(
         "quasar", "hardened", batch_index=0,
         values={"fw_wan_zone": "wan", "fw_allow_ping": "Allow-Ping"}, **tier_explained("hardened", 0, {"fw_wan_zone": "wan", "fw_allow_ping": "Allow-Ping"}),
     )
-    # the precheck ran and the stage ran, in that order
+    # the precheck ran and the stage ran, in that order (the release
+    # read comes before the precheck)
     assert order, "expected at least one call"
-    assert order[0] == "read:fw4", order
+    assert order[0] == "read:ubus call system board", order
+    assert order[1] == "read:fw4 check", order
     assert "run_script" in order, order
     # plan_tier's return shape: tier metadata + the plan's session_id
     assert result["tier"] == "hardened"

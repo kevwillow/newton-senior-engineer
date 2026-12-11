@@ -62,8 +62,17 @@ CONFIGURED_LABEL = "configured; observed not collected"
 # floor of the CIS benchmark the maps_to of AD-A-33 names.
 MIN_PASSWORD_LENGTH_FLOOR = 14
 
-# The lockout threshold the domain policy is measured against.
-LOCKOUT_THRESHOLD_FLOOR = 5
+# The lockout thresholds that pass: 1 to 10 wrong passwords.  0 never
+# locks; more than 10 allows too many tries.  10 is the Windows security
+# baseline value, the one the AD build sets (build/baseline-2026.11.toml,
+# lockout-threshold).  Fewer tries is stricter, never a weakness (before
+# 2026-12-10 the check flagged 1 to 4 and passed any number above 5).
+LOCKOUT_THRESHOLD_MAX = 10
+
+
+def _lockout_weak(threshold: int | None) -> bool:
+    """Whether a lockout threshold is a finding: unread, 0, or above 10."""
+    return threshold is None or threshold <= 0 or threshold > LOCKOUT_THRESHOLD_MAX
 
 # The value of LDAPServerIntegrity that requires the signing of every
 # LDAP bind (MS KB4520412).  A value below it is weaker.
@@ -75,16 +84,26 @@ CHANNEL_BINDING_ENFORCED = 1
 # The value of LmCompatibilityLevel that sends NTLMv2 answers only.
 LM_COMPATIBILITY_NTLMV2_ONLY = 5
 
+# Microsoft "RestrictAnonymous": 0 = no extra restriction, 1 = anonymous
+# users cannot enumerate accounts and shares, 2 = no anonymous access
+# without explicit permission.
+RESTRICT_ANONYMOUS_NO_ENUMERATION = 1
+
 # The functional level of Windows Server 2016.  A domain or a forest
 # below it does not carry the features of the later releases.
 FUNCTIONAL_LEVEL_2016 = 7
 
 # The Kerberos policy limits of AD-A-34: the maximum ticket age in
-# hours, the maximum renewal age in days and the maximum clock skew in
-# minutes.
+# hours, the maximum renewal age in days, the maximum clock skew in
+# minutes and (below) the maximum service ticket age in minutes.
 MAX_TICKET_AGE_HOURS = 10
 MAX_RENEW_AGE_DAYS = 7
 MAX_CLOCK_SKEW_MINUTES = 5
+# maxPwdAge of a password that never expires, besides 0
+PWD_AGE_NEVER = -(2**63)
+# Microsoft's page for the maximum lifetime of a service ticket: 10 through
+# 99,999 minutes, 0 never expires, 600 by default (read 2026-12-10).
+MAX_SERVICE_AGE_MINUTES = 600
 
 # A gPLink entry: "[LDAP://cn={GUID},CN=Policies,CN=System,DC=...;0]".
 # The GUID is the object of the GPO the link points at, and the number
@@ -231,14 +250,21 @@ def _text(row: Row, name: str) -> str | None:
 
 
 def _number(row: Row, name: str) -> int | None:
-    """The first value of an attribute as a number, when it is one."""
+    """The first value of an attribute as a number, when it is one.
+
+    Only plain ASCII digits with an optional minus sign (password ages
+    are negative intervals): int() alone also reads "٥" as 5, "1_0" as
+    10 and "+5" or " 5" as 5, none of which the directory writes.  At
+    most 20 digits: a directory number is 64 bits (19 digits), and int()
+    raises on a string of more than 4300.
+    """
     text = _text(row, name)
-    if text is None:
+    if text is None or _INTEGER_RE.fullmatch(text) is None:
         return None
-    try:
-        return int(text)
-    except ValueError:
-        return None
+    return int(text)
+
+
+_INTEGER_RE = re.compile(r"-?[0-9]{1,20}")
 
 
 def _sid_of(row: Row) -> str | None:
@@ -408,7 +434,10 @@ def _evaluate_33(document: Document, spec: Spec) -> CheckResult:
             Finding(
                 check_id=spec.id,
                 severity=spec.severity,
-                title="The domain policy accepts passwords shorter than 14 characters",
+                title=(
+                    "The domain policy accepts passwords shorter than 14 "
+                    "characters, which are easier to guess or crack"
+                ),
                 objects=(
                     Affected(
                         sid=_sid_of(head),
@@ -423,12 +452,16 @@ def _evaluate_33(document: Document, spec: Spec) -> CheckResult:
                 fix=spec.fix,
             )
         )
-    if threshold is None or threshold < LOCKOUT_THRESHOLD_FLOOR:
+    if _lockout_weak(threshold):
         findings.append(
             Finding(
                 check_id=spec.id,
                 severity=spec.severity,
-                title="The domain policy does not lock accounts out",
+                title=(
+                    "The domain policy never locks accounts out, allows more "
+                    "than 10 wrong passwords before it does, or its lockout "
+                    "threshold could not be read"
+                ),
                 objects=(
                     Affected(
                         sid=_sid_of(head),
@@ -446,11 +479,19 @@ def _evaluate_33(document: Document, spec: Spec) -> CheckResult:
     history = _number(head, "pwdHistoryLength")
     max_age = _number(head, "maxPwdAge")
     min_age = _number(head, "minPwdAge")
+    # 0 and the lowest 64-bit value both mean "never expires" in the
+    # directory (it is not a finding: current guidance sets no expiry)
+    never = max_age in (0, PWD_AGE_NEVER)
+    expiry = (
+        "the password never expires"
+        if never
+        else "the password expires after "
+        f"{timespan_seconds(max_age) / 86400:.0f} days"
+    ) if max_age is not None else ""
     note = (
         "the domain password policy: minimum password length "
         f"{minimum}, history {history}, lockout threshold {threshold}, "
-        "the password expires after "
-        f"{timespan_seconds(max_age) / 86400:.0f} days and may be changed after "
+        f"{expiry} and may be changed after "
         f"{timespan_seconds(min_age) / 86400:.0f} days"
         if max_age is not None and min_age is not None
         else (
@@ -484,13 +525,22 @@ KERBEROS_SETTINGS = (
 )
 
 # The Kerberos settings AD-A-34 judges, and the limit of each one: the
-# ticket age in hours, the renewal age in days and the clock skew in
-# minutes.
+# ticket age in hours, the service ticket age in minutes, the renewal age
+# in days and the clock skew in minutes.
 KERBEROS_LIMITS: tuple[tuple[str, int, str], ...] = (
     ("MaxTicketAge", MAX_TICKET_AGE_HOURS, "hours"),
+    ("MaxServiceAge", MAX_SERVICE_AGE_MINUTES, "minutes"),
     ("MaxRenewAge", MAX_RENEW_AGE_DAYS, "days"),
     ("MaxClockSkew", MAX_CLOCK_SKEW_MINUTES, "minutes"),
 )
+
+# The settings where 0 means "never expires", not "the shortest"
+# (Microsoft's security policy settings pages for the maximum lifetime of a
+# user ticket and of its renewal: "If the value is set to 0,
+# ticket-granting tickets never expire"; of a service ticket: "0 (in which
+# case service tickets don't expire)", read 2026-12-10).  A clock skew of 0
+# is the strictest value.
+KERBEROS_ZERO_NEVER_EXPIRES = frozenset({"MaxTicketAge", "MaxServiceAge", "MaxRenewAge"})
 
 
 def _evaluate_34(document: Document, spec: Spec) -> CheckResult:
@@ -550,7 +600,7 @@ def _evaluate_34(document: Document, spec: Spec) -> CheckResult:
     findings: list[Finding] = []
     for name, limit, unit in KERBEROS_LIMITS:
         text = values[name].strip()
-        if not text.isdigit():
+        if not (text.isascii() and text.isdigit()):
             return _result(
                 spec,
                 Status.UNKNOWN,
@@ -561,6 +611,26 @@ def _evaluate_34(document: Document, spec: Spec) -> CheckResult:
                 ),
             )
         value = int(text)
+        if value == 0 and name in KERBEROS_ZERO_NEVER_EXPIRES:
+            findings.append(
+                Finding(
+                    check_id=spec.id,
+                    severity=spec.severity,
+                    title="The Kerberos policy lets tickets never expire",
+                    objects=(
+                        Affected(
+                            evidence=(
+                                f"the setting {name} of the Kerberos policy "
+                                f"is 0, which means tickets never expire; "
+                                f"set a limit of at most {limit} {unit}"
+                            ),
+                        ),
+                    ),
+                    maps_to=spec.maps_to,
+                    fix=spec.fix,
+                )
+            )
+            continue
         if value <= limit:
             continue
         findings.append(
@@ -661,7 +731,7 @@ def _evaluate_35(document: Document, spec: Spec) -> CheckResult:
                 "the minimum password length is "
                 f"{minimum if minimum is not None else 'unknown'}"
             )
-        if threshold is None or threshold < LOCKOUT_THRESHOLD_FLOOR:
+        if _lockout_weak(threshold):
             weak.append(
                 "the lockout threshold is "
                 f"{threshold if threshold is not None else 'unknown'}"
@@ -673,7 +743,11 @@ def _evaluate_35(document: Document, spec: Spec) -> CheckResult:
             Finding(
                 check_id=spec.id,
                 severity=spec.severity,
-                title="A fine-grained password policy is weaker than the domain policy",
+                title=(
+                    "A fine-grained password policy is outside what Newton "
+                    "checks for (passwords of 14 characters, a lockout after "
+                    "1 to 10 wrong passwords); the evidence says which"
+                ),
                 objects=(
                     Affected(
                         dn=row.dn,
@@ -742,7 +816,8 @@ NTLM_SETTINGS: tuple[NtlmSetting, ...] = (
     ),
     NtlmSetting(
         name="RestrictAnonymous",
-        why="the anonymous access is restricted",
+        floor=RESTRICT_ANONYMOUS_NO_ENUMERATION,
+        why="anonymous users can list the accounts and shares of the domain",
     ),
     NtlmSetting(
         name="RestrictSendingNTLMTraffic",
@@ -859,7 +934,7 @@ def _is_weak(setting: NtlmSetting, value: str) -> bool | None:
     if setting.presence:
         return bool(value.strip())
     text = value.strip()
-    if not text.isdigit():
+    if not (text.isascii() and text.isdigit()):
         return None
     number = int(text)
     if setting.exact is not None:
@@ -926,7 +1001,7 @@ def _minimum_setting_result(
     weak: list[str] = []
     for value in values:
         text = value.strip()
-        if not text.isdigit():
+        if not (text.isascii() and text.isdigit()):
             return _result(
                 spec,
                 Status.UNKNOWN,
@@ -1089,8 +1164,11 @@ _SPEC_38 = Spec(
         windows=FixStep(
             summary=(
                 "Turn the NTLM restrictions on: no LM hash, NTLMv2 answers "
-                "only, no NTLM to or from outside the domain, and no "
-                "vulnerable channels. The values are registry values of the "
+                "only, no NTLM to or from outside the domain, no "
+                "vulnerable channels, and the anonymous restriction "
+                "RestrictAnonymous 1 under "
+                "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa. The values "
+                "are registry values of the "
                 "collector host, so set them under "
                 "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa and "
                 "HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters, "
@@ -1099,8 +1177,10 @@ _SPEC_38 = Spec(
             commands=(),
             changes=(
                 "the NTLM restrictions of the collector host: the LM hash "
-                "storage, the LM compatibility level and the sending and "
-                "receiving restrictions"
+                "storage, the LM compatibility level, the sending and "
+                "receiving restrictions and the anonymous restriction "
+                "RestrictAnonymous 1 under "
+                "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa"
             ),
             revert=(
                 "put the values the keys had before the change back, or "
@@ -1111,16 +1191,20 @@ _SPEC_38 = Spec(
             summary=(
                 "Restrict NTLM on the Samba server: set the parameter "
                 "'ntlm auth' to 'ntlmv2-only' in smb.conf, then restart the "
-                "Samba service."
+                "Samba service. On Samba, Newton reads RestrictAnonymous "
+                "only from the GPOs linked to the domain controllers: where "
+                "one of them sets it to 0, set it to 1 in that GPO."
             ),
             commands=(),
             changes=(
                 "the value of the NTLM authentication requirement of the Samba "
-                "server"
+                "server, and the RestrictAnonymous value of a GPO linked to "
+                "the domain controllers"
             ),
             revert=(
                 "put the value the parameter had before the change back into "
-                "smb.conf and restart the Samba service"
+                "smb.conf and restart the Samba service, and put the GPO's "
+                "RestrictAnonymous value back"
             ),
         ),
     ),

@@ -179,6 +179,27 @@ def plan_build(inputs: Any, mode: str = "scripts") -> dict[str, Any]:
         if found is None:
             raise BuildToolError("the plan it resumes is not on record")
         run = found
+    # The salt each server derives K with, known before anything is stored:
+    # the device's fingerprint file first (newton-approve derives with it),
+    # else the salt record, made only for a first plan; a resume with no
+    # record is a build begun before v2, whose servers hold a v1 K.
+    try:
+        devices = [server["device"] for server in built["servers"]]
+        # every server is checked first, so a refused plan makes no record
+        for device in devices:
+            _approve.build_salt(device, create=False)
+        salts = {
+            device: _approve.build_salt(device, create="resume_from" not in built)
+            for device in devices
+        }
+    except ValueError:
+        raise BuildToolError(
+            "the approval fingerprint file or the approval salt record of a "
+            "server is damaged; nothing replaces it, since the server may hold "
+            "the key of that salt"
+        ) from None
+    except OSError:
+        raise BuildToolError("the approval salt record could not be written under the state directory") from None
     try:
         _approve._atomic_write(_approve.build_plan_path(plan_id), built)
         _approve._atomic_write(
@@ -187,7 +208,9 @@ def plan_build(inputs: Any, mode: str = "scripts") -> dict[str, Any]:
         )
         bootstraps: dict[str, str] = {}
         for server in built["servers"]:
-            text = _bootstrap.render_bootstrap(built, server)
+            text = _bootstrap.render_bootstrap(
+                built, server, approval_salt=salts[server["device"]]
+            )
             path = _approve.build_plan_dir() / f"{plan_id}.bootstrap-{server['device']}.ps1"
             _write_private(path, text)
             bootstraps[server["device"]] = str(path)

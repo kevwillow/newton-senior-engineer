@@ -45,6 +45,7 @@ import newton_mcp.server as server
 from newton_mcp import recipes as recipes_mod
 from newton_mcp.plan import canonical_plan_json, compute_plan_hash
 from newton_mcp.recipes import RecipeError
+import release_answers
 
 
 #: The manifest of the repo: the recipes it ships sit next to it.
@@ -208,7 +209,13 @@ def _fake_script(calls: list[tuple[str, ...]], outputs: dict[str, str]) -> Any:
 
 
 def _fake_read(self: Any, device_name: str, command: str) -> dict[str, Any]:
-    """A read lane that answers nothing: the fixture recipes read nothing."""
+    """A read lane that answers nothing: the fixture recipes read nothing.
+
+    The release read is the one exception: it answers with the measured
+    bytes of a 25.12.5 router, so the release gate lets the plan through.
+    """
+    if command == "ubus call system board":
+        return release_answers.read_result(release_answers.BOARD_TEXT)
     return {
         "exit_code": 1,
         "stdout": {
@@ -454,14 +461,14 @@ def test_every_shipped_recipe_still_loads_without_a_hold(
     assert holds == {"ssh-key-only"}
 
 
-def test_a_no_install_device_never_reads_a_path_that_must_not_exist(
+def test_a_no_install_device_refuses_a_read_that_is_not_rpcds_not_found(
     configured: Path, recipes_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """On a router Newton cannot install on, a path the recipe needs to be
-    absent is not read: that lane answers a refused read with the same exit
-    code as a missing path, so a read there could pass a path that is
-    present.  The plan goes on to the no-install flow and the result lists
-    the path as not checked."""
+    """On a router Newton cannot install on, a path the recipe needs absent
+    is read (``uci show``, as that mode reads a section).  That lane answers
+    a refused read with the same exit code and empty stdout as a missing
+    path, so only its "not found" text counts as absent: a read without it
+    refuses the plan, and nothing reaches the no-install flow."""
     from newton_mcp import noinstall_flow
 
     (recipes_dir / "unset-reservation.toml").write_text(
@@ -473,6 +480,9 @@ def test_a_no_install_device_never_reads_a_path_that_must_not_exist(
 
     def record_read(self: Any, device_name: str, command: str) -> dict[str, Any]:
         reads.append(command)
+        if command == "ubus call system board":
+            # the release read: the measured answer of a 25.12.5 router
+            return release_answers.read_result(release_answers.BOARD_TEXT)
         return {"exit_code": 1, "stdout": ""}
 
     def fake_noinstall_plan(svc: Any, device_name: str, uci_batch: str, *a: Any, **k: Any) -> dict[str, Any]:
@@ -482,10 +492,13 @@ def test_a_no_install_device_never_reads_a_path_that_must_not_exist(
     monkeypatch.setattr(server.NewtonService, "read", record_read)
     monkeypatch.setattr(noinstall_flow, "plan", fake_noinstall_plan)
 
-    result = server.NewtonService().plan_recipe(
-        "lab-r1", "unset-reservation", values=VALUES, **explained(BATCH)
-    )
+    with pytest.raises(server.NewtonError) as exc:
+        server.NewtonService().plan_recipe(
+            "lab-r1", "unset-reservation", values=VALUES, **explained(BATCH)
+        )
 
-    assert reads == []
-    assert planned == [BATCH]
-    assert result["preconditions_unchecked"] == ["dhcp.@host[1]"]
+    assert str(exc.value) == (
+        "recipe unset-reservation: Newton could not check dhcp.@host[1]; nothing planned"
+    )
+    assert reads == ["ubus call system board", "uci show dhcp.@host[1]"]
+    assert planned == []

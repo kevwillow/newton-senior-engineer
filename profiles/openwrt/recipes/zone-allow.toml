@@ -3,6 +3,7 @@ title = "Let one device reach one port in another network"
 summary = "Lets devices in one network reach one address and one port in another network, and nothing else."
 platform = "openwrt"
 version = 1
+requires_unset = ["firewall.{name}"]
 risk = "LOW: devices in one zone reach exactly one address and port in another zone; every other block stays; wan is not offered (that is a port forward); choosing the same zone twice makes a pointless rule."
 
 [params.name]

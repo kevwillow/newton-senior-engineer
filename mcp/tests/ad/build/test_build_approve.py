@@ -700,6 +700,39 @@ def test_a_plan_approval_asks_the_passphrase_twice_without_a_fingerprint(
     assert "DSRM password" not in capsys.readouterr().out
 
 
+def test_a_first_plan_approval_refuses_a_passphrase_shorter_than_12(
+    stored_plan: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A passphrase being set (no fingerprint on record) is 12 characters
+    or more: eleven, typed twice the same, writes nothing."""
+    assert _approve_build(monkeypatch, passphrase="elevenchars") == 1
+
+    assert not _approval_path().exists()
+    assert not (approve.state_dir() / "approval-fp").exists() or not any(
+        (approve.state_dir() / "approval-fp").iterdir()
+    )
+    err = capsys.readouterr().err
+    assert "the approval passphrase is shorter than 12 characters" in err
+
+
+def test_a_plan_approval_with_an_older_short_passphrase_still_works(
+    stored_plan: Path,
+    built_plan: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An owner whose setup recorded a short passphrase before the rule
+    keeps approving with it: only a passphrase being set is checked."""
+    short = "short-pp"
+    for server in built_plan["servers"]:
+        _write_setup_fingerprint(server["device"], short)
+
+    assert _approve_build(monkeypatch, passphrase=short) == 0
+
+    assert _approval_path().exists()
+
+
 def test_the_plan_approval_refuses_a_passphrase_against_a_stored_fingerprint(
     stored_plan: Path,
     monkeypatch: pytest.MonkeyPatch,

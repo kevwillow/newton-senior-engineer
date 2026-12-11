@@ -148,11 +148,17 @@ def test_the_host_key_is_pinned_where_the_entries_point() -> None:
 
 
 def test_the_approval_key_command_fits_the_launcher() -> None:
-    """The launcher takes approval-key and one device name, nothing else."""
+    """The launcher takes approval-key and one device name, or add-entry
+    alone with the printout on stdin, nothing else."""
     runs = [argv for argv in _commands() if "/usr/local/bin/newton-ad-setup" in argv]
     assert runs, "section 10 does not record the approval key"
+    assert any(argv[4:5] == ["approval-key"] for argv in runs), runs
+    assert any(argv[4:5] == ["add-entry"] for argv in runs), runs
     for argv in runs:
         assert argv[:4] == ["sudo", "-u", "newton", "/usr/local/bin/newton-ad-setup"], argv
+        if argv[4] == "add-entry":
+            assert len(argv) == 7 and argv[5] == "<", argv
+            continue
         assert len(argv) == 6 and argv[4] == "approval-key", argv
         assert re.fullmatch(r"[a-z][a-z0-9-]{0,31}", argv[5]), argv
 
@@ -202,6 +208,9 @@ def test_the_documented_commands_run_and_the_filled_entries_load(
     for argv in _setup_commands():
         words = argv[1 : argv.index(">")] if ">" in argv else argv[1:]
         words = [platform if word == "samba" else word for word in words]
+        # INSTALL 10b: the owner puts the salt approval-key printed in
+        # place of SALT
+        words = ["0123456789abcdef" * 2 if word == "SALT" else word for word in words]
         result = subprocess.run(
             [str(SETUP_SCRIPT), *words], cwd=owner, capture_output=True, text=True
         )

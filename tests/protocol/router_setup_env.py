@@ -10,9 +10,11 @@ import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 import weakref
 from pathlib import Path
 
@@ -88,6 +90,28 @@ class Result:
                 if line.startswith(prefix)]
 
 
+def _sweep_stale_links(root=Path("/tmp"), max_age=24 * 3600):
+    """Remove our nrs-* link dirs under root that a dead run left: the link
+    dangles, or the dir is older than max_age.  A SIGKILLed xdist worker never
+    runs the weakref finalizer, and its link keeps resolving until pytest
+    reaps its tmp dir, so age is the signal that survives the kill; no run
+    lasts a day (the gate stops each stage at 80 minutes)."""
+    # kiss: the dir's mtime is the env's age, not its idle time, so a live env
+    # older than max_age would lose its link; fine while every SetupEnv lives
+    # inside one test.  A session-scoped env needs a heartbeat (touch on run()).
+    now = time.time()
+    for d in root.glob("nrs-*"):
+        link = d / "t"
+        try:
+            st = d.lstat()
+            if st.st_uid != os.getuid() or not stat.S_ISDIR(st.st_mode):
+                continue
+            if (link.is_symlink() and not link.exists()) or now - st.st_mtime > max_age:
+                shutil.rmtree(d, True)
+        except OSError:
+            pass
+
+
 class SetupEnv:
     """A whole test environment: fake router, source tree, inventory,
     keys dir, home, typed-input file and every seam"""
@@ -120,6 +144,7 @@ class SetupEnv:
         # The tool's TMPDIR is a short link to self.tmpdir: the files stay in the
         # tmp tree leaks() scans, while the tool's agent socket path stays far below
         # the 108-byte limit of a unix socket, under xdist's popen-gwN/ level too.
+        _sweep_stale_links()
         link_dir = Path(tempfile.mkdtemp(prefix="nrs-", dir="/tmp"))
         self.tmpdir_link = link_dir / "t"
         os.symlink(self.tmpdir, self.tmpdir_link)

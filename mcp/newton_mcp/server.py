@@ -2093,6 +2093,18 @@ class NewtonService:
                         "installed" if installed else "not-installed"
                     )
 
+            ssh_read = item["reads"][-1] if audit_item["id"] == "ssh" else None
+            if (
+                ssh_read is not None
+                and ssh_read["state"] == "ok"
+                and "same_as" not in ssh_read
+            ):
+                # the item's one read, as it was given (not cut by the
+                # budget, not a same_as stub); None (no verdict) gives no
+                # warning
+                if _guided.root_password_over_ssh(ssh_read["output"]["text"]) is True:
+                    item["warning"] = _guided.ROOT_PASSWORD_SSH_WARNING
+
             items.append(item)
 
         if not not_checked:
@@ -2581,6 +2593,23 @@ class NewtonService:
             "config_files": parsed["config_files"],
         }
 
+    def _require_supported_release(self, device_name: str) -> None:
+        """Read the router's release and refuse one Newton cannot plan for.
+
+        The release is read again for every plan and never cached: a
+        router that was upgraded or downgraded between two plans is
+        judged by the release it runs at that moment.  A read that fails
+        (the router is unreachable, it refuses the read) is a release
+        Newton could not read: nothing is planned on it.
+        """
+        from . import openwrt_release as _openwrt_release
+
+        try:
+            result = self.read(device_name, _openwrt_release.RELEASE_COMMAND)
+        except NewtonError:
+            raise NewtonError(_openwrt_release.unreadable(device_name)) from None
+        _openwrt_release.require_supported(device_name, result)
+
     def plan(
         self,
         device_name: str,
@@ -2601,8 +2630,12 @@ class NewtonService:
         # installed flow stages the change on the router, and a
         # no-install router has no program of Newton on it.
         device = self.device_for(_tool, device_name)
-        if device.access == "no-install":
+        no_install = device.access == "no-install"
+        if no_install:
             _refuse_rules_in_this_mode(device_name)
+            # The no-install flow reads the release itself, after the
+            # owner's yes and the explanation and before its first
+            # device contact (ADR-018).
             from . import noinstall_flow
 
             return noinstall_flow.plan(
@@ -2713,6 +2746,15 @@ class NewtonService:
         # own verdict (exit_code == 1) refuses; any other result
         # (clean, ssh timeout, ssh failure, no fw4 binary, read lane
         # refusal) lets the existing apply-time gate catch it.
+        #
+        # Before it, the release gate: every plan on an OpenWrt router,
+        # whatever tool asked for it, reads the router's release after the
+        # owner's yes, the explanation and every local refusal (ADR-018),
+        # and before anything is staged.  Reads that come earlier: a
+        # placeholder's value (_resolve_placeholders, above), and the
+        # recipe, undo and AD forward tools, which read the release
+        # themselves before their own reads (so they read it twice).
+        self._require_supported_release(device_name)
         self._refuse_failing_fw4(device_name)
 
         # ADR-010: every apply runs the live checks of the manifest controls
@@ -3059,6 +3101,11 @@ class NewtonService:
         # the owner's yes comes before any device contact, also the backup below.
         if owner_confirmed_in_chat is not True:
             raise NewtonError(OWNER_CONFIRMATION_HELP)
+        # The release gate runs before the backup: a router on a release
+        # Newton has no lab proof for is not touched at all.  plan() reads
+        # it again below; one more read is cheaper than a flag.
+        if device.platform == "openwrt":
+            self._require_supported_release(device_name)
         try:
             cp = self.run_script(device, "backup", device.destination)
         except subprocess.TimeoutExpired:
@@ -3316,12 +3363,13 @@ class NewtonService:
         UCI paths the recipe needs to hold a value (a path that is not
         set refuses the plan with the owner's own command) and the UCI
         paths that must not be there (a path that exists refuses the
-        plan).  On a router Newton cannot install on only the UCI paths
-        that must hold a value are checked, over the router's own web
-        API, with the same words; the packages and the paths that must
-        not be there are not (that lane reports a refused read the same
-        way as a missing path), and the result says which preconditions
-        were not checked.
+        plan).  On a router Newton cannot install on both kinds of UCI
+        path are checked over the router's own web API, with the same
+        words; a path that must not be there counts as absent only on
+        that lane's own "not found" answer (it reports a refused read
+        with the same exit code), and one in a config that lane cannot
+        read is not read.  The packages are not read there, and the
+        result says which preconditions were not checked.
         """
         device = self.device_for("newton_plan_recipe", device_name)
         try:
@@ -3353,11 +3401,22 @@ class NewtonService:
                     f"recipe {recipe_id}: this recipe refuses the no-install "
                     f"mode: {loaded['noinstall_reason']}; nothing planned"
                 )
+            # The release comes first: a router Newton has no lab proof
+            # for is refused before its paths are read (plan() reads it
+            # again; one more read is cheaper than a flag).
+            self._require_supported_release(device_name)
             # The paths are read over the router's own web API, as they
             # are on an installed router; the packages cannot be read
             # there, so they stay unchecked and the result says so.
             self._check_recipe_paths(device_name, recipe_id, resolved)
+            unset_unchecked = self._check_recipe_unset(
+                device_name, recipe_id, resolved, no_install=True
+            )
         else:
+            # the release before the package check: an older release
+            # would otherwise be told to run apk, which it may not have
+            if device.platform == "openwrt":
+                self._require_supported_release(device_name)
             self._check_recipe_preconditions(
                 device_name, recipe_id, loaded, resolved
             )
@@ -3391,12 +3450,19 @@ class NewtonService:
                 "This recipe must be applied with hold=true: test the change "
                 "(for example log in again) before you confirm it."
             )
+        if resolved["short_wifi_key"]:
+            # warn, never refuse (ruling 2026-12-09); the key is not named
+            result["password_note"] = (
+                "This Wi-Fi password is shorter than 12 characters; "
+                "a longer one is much harder to guess."
+            )
         if no_install:
-            # the packages and the must-not-exist paths were not read: the
-            # owner sees what was not checked
+            # the packages, and the must-not-exist paths in a config this
+            # mode cannot read, were not read: the owner sees what was not
+            # checked
             result["preconditions_unchecked"] = [
                 *loaded["packages"],
-                *resolved["requires_unset"],
+                *unset_unchecked,
             ]
             # The rule the recipe suggests cannot be run here: newton-rules
             # refuses a no-install device, so no rule command is handed out
@@ -3438,25 +3504,56 @@ class NewtonService:
                 f"{' '.join(missing)}; nothing planned"
             )
         self._check_recipe_paths(device_name, recipe_id, resolved)
+        self._check_recipe_unset(device_name, recipe_id, resolved)
+
+    def _check_recipe_unset(
+        self,
+        device_name: str,
+        recipe_id: str,
+        resolved: dict[str, Any],
+        *,
+        no_install: bool = False,
+    ) -> list[str]:
+        """The UCI paths a recipe needs absent, in both modes.
+
+        A path that is there refuses the plan; so does a read Newton cannot
+        read as "absent".  On a no-install router the section is read with
+        ``uci show`` (that mode refuses ``uci get`` of a whole section), and
+        only rpcd's "not found" counts as absent: a denied or refused read
+        prints nothing on stdout too.  A path in a config that mode cannot
+        read is not read; it is returned, so the result lists it as
+        unchecked.  What a read answered is never shown.
+        """
+        unchecked: list[str] = []
         for path in resolved["requires_unset"]:
-            read = self.read(device_name, f"uci get {path}")
-            exit_code = read.get("exit_code") if isinstance(read, dict) else None
+            if no_install:
+                from . import noinstall_read as _noinstall_read
+
+                if path.split(".", 1)[0] not in _noinstall_read.READABLE_CONFIGS:
+                    unchecked.append(path)
+                    continue
+                read = self.read(device_name, f"uci show {path}")
+            else:
+                read = self.read(device_name, f"uci get {path}")
+            if not isinstance(read, dict):
+                read = {}
+            exit_code = read.get("exit_code")
             if exit_code == 0:
-                # the path is there: what the read answered is never shown
                 raise NewtonError(
                     f"recipe {recipe_id}: {path} exists on the router, and this "
                     "recipe needs it absent; nothing planned"
                 )
-            if exit_code != 1 or _read_text(
-                read.get("stdout") if isinstance(read, dict) else None
-            ):
-                # anything but "exit 1 and nothing on stdout" is an answer
-                # Newton cannot read as absent: the plan is refused, and
-                # what the read answered is never shown
+            absent = exit_code == 1 and not _read_text(read.get("stdout"))
+            if no_install:
+                absent = absent and (
+                    _read_text(read.get("stderr")).strip() == "uci: Entry not found"
+                )
+            if not absent:
                 raise NewtonError(
                     f"recipe {recipe_id}: Newton could not check {path}; "
                     "nothing planned"
                 )
+        return unchecked
 
     def _check_recipe_paths(
         self,
@@ -3509,7 +3606,7 @@ class NewtonService:
         the router is read.  A router that already holds every line is a
         no-op: nothing is staged.
         """
-        self.device_for("newton_plan_ad_forward", device_name)
+        device = self.device_for("newton_plan_ad_forward", device_name)
         try:
             name = _ad_forward.validate_domain(domain)
             addresses = _ad_forward.validate_dcs(dc_addresses)
@@ -3517,6 +3614,10 @@ class NewtonService:
             raise NewtonError(str(exc)) from exc
         if owner_confirmed_in_chat is not True:
             raise NewtonError(OWNER_CONFIRMATION_HELP)
+        # the release first: a router Newton has no lab proof for is not
+        # told "already in place" either (plan() reads it again)
+        if device.platform == "openwrt":
+            self._require_supported_release(device_name)
         try:
             text = _scans.router_text(
                 self.read(device_name, "uci show dhcp"), "dhcp configuration"
@@ -5961,8 +6062,10 @@ def newton_plan_ad_forward(
 
 
 _GUIDED_AUDIT_DESCRIPTION = _envelope_docstring(
-    "Run the fixed six-item guided read-only audit for one device: listeners, "
-    "services, port forwards, UPnP, Wi-Fi settings, and DHCP devices. Every "
+    "Run the fixed seven-item guided read-only audit for one device: listeners, "
+    "services, port forwards, UPnP, Wi-Fi settings, DHCP devices and SSH login. "
+    "SSH `warning` (root password login on): tell the owner; none proves nothing. "
+    "Every "
     "router access delegates to the same validated newton_read path; one "
     "failed read is recorded and does not stop the remaining reads. The "
     "result distinguishes successful non-empty, successful empty, and failed "

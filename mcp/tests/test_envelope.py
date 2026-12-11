@@ -28,6 +28,7 @@ import newton_mcp.envelope as envelope_mod
 import newton_mcp.redact as redact_mod
 import newton_mcp.server as server
 from newton_mcp.plan import compute_plan_hash
+import release_answers
 
 
 SID = "fd595e20f2cd6c2b928fe3156f82d5db"
@@ -383,7 +384,7 @@ def test_plan_wraps_diff_and_backup_path_envelopes(configured_lab, monkeypatch):
     monkeypatch.setattr(
         server.NewtonService,
         "read",
-        lambda *a, **k: {"exit_code": 1, "stdout": "", "stderr": ""},
+        release_answers.fake_read(),
     )
     planned = server.newton_plan_change("quasar", "set dhcp.host1=host", **explained("set dhcp.host1=host"))
     # session_id and approval fields stay bare (validated identifiers / server-side decisions).
@@ -817,7 +818,7 @@ def test_plan_diff_envelope_sanitises_device_text(configured_lab, monkeypatch):
     monkeypatch.setattr(
         server.NewtonService,
         "read",
-        lambda *a, **k: {"exit_code": 1, "stdout": "", "stderr": ""},
+        release_answers.fake_read(),
     )
     planned = server.newton_plan_change(
         "quasar", "set dhcp.host1=host", **explained("set dhcp.host1=host")

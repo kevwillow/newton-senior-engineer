@@ -434,7 +434,10 @@ installed router:
 ```sh
 sudo -u newton /usr/local/bin/newton-router-setup router1 approval-key
 ```
-It asks for the passphrase twice and never shows it again. Then it offers an authenticator app: answer y or n. The
+It asks for the passphrase twice and never shows it again. A new passphrase must be at least 12 characters (a long
+one is what keeps the stored approval key from being guessed). A passphrase set before this rule keeps working: Newton
+never stores it, so it cannot tell how long it is. If yours is shorter than 12, change it by running the same command
+again with a new one. Then it offers an authenticator app: answer y or n. The
 passphrase stays the proof either way.
 
 To set the authenticator up later:
@@ -528,18 +531,35 @@ the domain controllers and the PDC emulator and prints the exact commands of 10b
 runs nothing and holds no credential):
 
 ```sh
-/opt/newton/scripts/newton-ad-discover --domain ad.example.com --platform samba --pubkey dc1-audit.pub --write --ops-pubkey dc1-ops.pub --ou 'OU=Staff,DC=ad,DC=example,DC=com'
+/opt/newton/scripts/newton-ad-discover --domain ad.example.com --platform samba --pubkey dc1-audit.pub --write --ops-pubkey dc1-ops.pub --ou 'OU=Staff,DC=ad,DC=example,DC=com' --add
 ```
+With `--add` it also adds each DC's audit and write entries to the inventory (everything but the GUIDs, which only
+the DC can read; the key paths of 10a). It shows the entries and asks before it writes, and keeps a backup of the
+inventory. Leave `--add` out to only print.
 DNS answers are untrusted: check the list against your own DCs before you run a printed command. It skips names that are
 not plain host names inside the domain and says why; with `--write` it prints the PDC emulator first. If DNS has no
 records it says so and exits non-zero. Use the manual commands below when you prefer them, or when discovery cannot
 name the PDC emulator.
 
-**10b (manual).** Print the two setup scripts, as yourself, from the same directory. For a Samba DC:
+**10b (manual).** For changes only, once per domain, before any write script: record the approval key of the entry
+that stands for the domain (the PDC emulator's write entry). Choose the approval passphrase now and type it twice; it
+must be at least 12 characters:
+
+```sh
+sudo -u newton /usr/local/bin/newton-ad-setup approval-key dc1-ops
+```
+It prints the key's fingerprint and the salt every write script of the domain is made with (`--approval-salt`
+followed by 32 hex characters). A domain whose key an older Newton recorded prints `--approval-salt v1`
+instead: use that. If this host lost the fingerprint of such a domain, add `--v1` to record it again as v1. A new
+passphrase keeps the domain's salt. On a new domain the entry is not in the inventory yet: that is fine, it says so,
+and you add the entry in 10e.
+
+Then print the two setup scripts, as yourself, from the same directory. For a Samba DC, with the salt it printed in
+place of `SALT`:
 
 ```sh
 /opt/newton/scripts/newton-ad-setup samba --domain ad.example.com --pubkey dc1-audit.pub --device dc1 --host 192.0.2.21 > dc1-audit-setup.sh
-/opt/newton/scripts/newton-ad-setup write samba --domain ad.example.com --pubkey dc1-ops.pub --device dc1-ops --host 192.0.2.21 --ou 'OU=Staff,DC=ad,DC=example,DC=com' > dc1-ops-setup.sh
+/opt/newton/scripts/newton-ad-setup write samba --domain ad.example.com --pubkey dc1-ops.pub --device dc1-ops --host 192.0.2.21 --ou 'OU=Staff,DC=ad,DC=example,DC=com' --approval-salt SALT > dc1-ops-setup.sh
 ```
 For a Windows DC, put `windows` in place of `samba` and save the scripts as `.ps1` files. Give `--ou` once per
 location you want Newton to change. On every DC but the PDC emulator, add `--domain-device` and the write entry name of
@@ -560,7 +580,15 @@ Compare the fingerprint with the one the DC itself shows: `ssh-keygen -lf /etc/s
 Samba DC, `ssh-keygen -lf C:\ProgramData\ssh\ssh_host_ed25519_key.pub` on a Windows DC. If they differ, stop and
 remove the file. The address you scan must be the `host` of the entry.
 
-**10e.** Add the entries. Paste each printed entry into a file in your current directory, `dc1.toml` and
+**10e.** Add the entries. Save what each script printed to a file in your current directory (for example
+`dc1-ops.out`), then hand it to the helper, which reads the `[devices.<name>]` table in it, adds what the inventory
+does not hold yet (the GUIDs; the whole entry only when it already knows the key paths, as after `--add`), shows the
+change, asks, and keeps a backup. It never changes a value the inventory already holds:
+
+```sh
+sudo -u newton /usr/local/bin/newton-ad-setup add-entry < dc1-ops.out
+```
+Without the helper: paste each printed entry into a file in your current directory, `dc1.toml` and
 `dc1-ops.toml`: copy from its `[devices.<name>]` line to the last `key = "value"` line, and stop at the blank line;
 the sentences printed after it are notes, not TOML. Then replace its two placeholder lines (`key_file` and `known_hosts`) with the real paths. In the audit
 entry:
@@ -590,13 +618,13 @@ whole inventory unreadable, and every device stops working). The `echo` before a
 a line of its own even when the file, or the inventory, ends without a newline; two tables on one line would make the
 inventory unreadable too.
 
-**10f.** For changes only, once per domain: record the approval key of the entry that stands for the domain (the PDC
-emulator's write entry). Type the passphrase you typed on every DC of the domain, twice:
+**10f.** For changes only: each write script you ran asked for the approval passphrase of 10b and ended by printing
+the fingerprint of its key. Every one must equal the fingerprint `approval-key` printed in 10b. To see it again, run
+the same command and type the same passphrase, which changes nothing.
 
 ```sh
 sudo -u newton /usr/local/bin/newton-ad-setup approval-key dc1-ops
 ```
-The fingerprint it prints must equal the one each DC printed.
 
 **10g.** Check what you added. This reads the inventory, the keys, the pinned host keys and the recorded fingerprint on
 this machine only and contacts no DC. It lists every entry that is inconsistent (a DC with an audit entry but no write

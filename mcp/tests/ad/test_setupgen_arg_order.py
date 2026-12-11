@@ -26,6 +26,7 @@ def test_the_write_word_after_an_option_names_the_right_order(
     assert "invalid choice" not in err
     assert "newton-ad-setup write windows|samba" in err
     assert "newton-ad-setup approval-key NAME" in err
+    assert "--approval-salt HEX" in err
 
 
 def test_a_device_named_write_after_the_platform_is_not_taken_for_the_word(

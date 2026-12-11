@@ -223,7 +223,9 @@ the built-in steps (ping, DNS, DHCP test, health) run, as `check = "true"` did.
 **(d) Approval mode (amends ADR-008).** The router classifies every staged change itself (design 5.2). When
 approval is required, the router checks an HMAC token: token =
 HMAC-SHA256(K, `newton-approval-v1\n<digest>\n`), 64 lowercase hex, where K = PBKDF2-HMAC-SHA256(the maintainer's
-approval passphrase in UTF-8, salt = UTF-8 `newton-approve-v1:` + device-id, 600000 iterations, 32 bytes)
+approval passphrase in UTF-8, salt = UTF-8 `newton-approve-v1:` + device-id, 600000 iterations, 32 bytes;
+amended 2026-12-10, key format v2: a passphrase set from then on uses the salt `newton-approve-v2:` + 16 random
+bytes, kept in the host's fingerprint file as `v2 <salt> <fp>`; a v1 key keeps working until its passphrase changes)
 and digest = sha256 hex of `newton-plan-v1\n<device-id>\n<SID>\n<base>\n<diff>\n<probes-sha>\n<T>\n`
 (computed by the router at `seal` and again at `apply`). The token is single-use, bound to the router's own
 digest of device, session, base, diff, probes and T, and never reaches the controller's log. The host keeps

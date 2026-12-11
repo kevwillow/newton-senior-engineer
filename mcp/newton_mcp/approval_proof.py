@@ -425,14 +425,16 @@ def verify_passphrase(device: str, passphrase: str) -> tuple[str, str | None]:
     Returns ``("ok", k)``, ``("wrong", None)`` for a passphrase that
     does not match, ``("no-fingerprint", None)`` when the device has no
     fingerprint on record, ``("damaged-fingerprint", None)`` when the
-    fingerprint file is there but unreadable or not a v1 line (never a
+    fingerprint file is there but unreadable or not a v1/v2 line (never a
     wrong answer), and ``("bad-input", None)`` for an empty passphrase.
     """
     _check_device(device)
     if not isinstance(passphrase, str) or passphrase == "":
         return (PASS_BAD_INPUT, None)
     try:
-        k_hex = approve.derive_k(passphrase.encode("utf-8"), device)
+        k_hex = approve.derive_k(
+            passphrase.encode("utf-8"), device, approve.device_salt(device)
+        )
     except ValueError:
         return (PASS_BAD_INPUT, None)
     status = approve.check_approval_fingerprint(

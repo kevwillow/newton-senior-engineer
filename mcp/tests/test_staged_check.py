@@ -21,6 +21,7 @@ import newton_mcp.approve as approve
 import newton_mcp.server as server
 from newton_mcp import plan
 from newton_mcp.plan import compute_plan_hash
+import release_answers
 
 
 SID = "fd595e20f2cd6c2b928fe3156f82d5db"
@@ -147,7 +148,7 @@ def test_sc03_plan_stores_and_returns_the_result(configured_lab, monkeypatch):
         server.NewtonService, "run_script",
         lambda *a, **k: subprocess.CompletedProcess([], 0, _output("STAGEDCHECK fw4 skipped-untouched"), ""),
     )
-    monkeypatch.setattr(server.NewtonService, "read", lambda self, d, c: {"exit_code": 0})
+    monkeypatch.setattr(server.NewtonService, "read", release_answers.fake_read())
     batch = "set dhcp.skilltest=host"
     planned = server.newton_plan_change("quasar", batch, **explained(batch))
     assert planned["staged_check"]["fw4"] == "skipped-untouched"
@@ -225,7 +226,9 @@ def test_sc05d_approve_masks_odd_values(tmp_path, monkeypatch, capsys):
 def test_sc14_running_fw4_failure_still_refuses_plan(configured_lab, monkeypatch):
     monkeypatch.setattr(
         server.NewtonService, "read",
-        lambda self, d, c: {"exit_code": 1, "stdout": "Error: Could not resolve protocol name", "stderr": ""},
+        release_answers.with_release(
+            lambda self, d, c: {"exit_code": 1, "stdout": "Error: Could not resolve protocol name", "stderr": ""}
+        ),
     )
     monkeypatch.setattr(server.NewtonService, "run_script", lambda *a, **k: pytest.fail("must not stage"))
     batch = "set dhcp.skilltest=host"

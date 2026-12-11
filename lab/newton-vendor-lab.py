@@ -1255,7 +1255,8 @@ def write_approval(ctx: VendorContext, session_id: str) -> tuple[bool, str]:
     except OSError as exc:
         return False, f"the lab approval passphrase cannot be read: {exc}"
     try:
-        k_hex = approve.derive_k(passphrase, ctx.device_name)
+        k_hex = approve.derive_k(
+            passphrase, ctx.device_name, approve.device_salt(ctx.device_name))
     except ValueError as exc:
         return False, str(exc)
     try:

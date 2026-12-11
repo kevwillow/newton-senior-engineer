@@ -44,10 +44,10 @@ AUDIT = FIXTURES / "win-dc-audit-r3.json"
 #: 1.3 chain itself, so a change of the 1.3 catalogue is seen here).
 FIXTURE_FINDINGS = [
     "AD-A-01", "AD-A-03", "AD-A-05", "AD-A-06", "AD-A-07", "AD-A-08", "AD-A-09", "AD-A-11",
-    "AD-A-12", "AD-A-14", "AD-A-16", "AD-A-17", "AD-A-18", "AD-A-21", "AD-A-33", "AD-A-44",
-    "AD-A-45", "AD-A-46", "AD-A-55",
+    "AD-A-12", "AD-A-14", "AD-A-16", "AD-A-17", "AD-A-18", "AD-A-21", "AD-A-33", "AD-A-38",
+    "AD-A-44", "AD-A-45", "AD-A-46", "AD-A-55",
 ]
-FIXTURE_UNKNOWN = ["AD-A-10", "AD-A-20", "AD-A-23", "AD-A-35", "AD-A-36", "AD-A-37", "AD-A-38", "AD-A-57",
+FIXTURE_UNKNOWN = ["AD-A-10", "AD-A-20", "AD-A-23", "AD-A-35", "AD-A-36", "AD-A-37", "AD-A-57",
                     # the fixture predates the DNS queries, so those checks answer UNKNOWN
                     "AD-A-68a", "AD-A-68b", "AD-A-69a", "AD-A-69b"]
 

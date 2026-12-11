@@ -69,6 +69,9 @@ PLAN_INPUTS: dict[str, Any] = {
     "ops": dict(OPS),
 }
 
+#: The salt the build recorded for the server (approve.salt_record).
+BUILD_SALT = bytes(range(16))
+
 
 def _pwsh() -> str:
     if not PWSH.is_file():
@@ -94,13 +97,13 @@ def test_the_bootstrap_installs_k_the_device_and_the_helper_under_the_helpers_in
     assert bootstrap.KEY_FILE == root + "\\" + _helper_constant("KeyFileName")
     assert bootstrap.DEVICE_FILE == root + "\\" + _helper_constant("DeviceFileName")
     assert bootstrap.HELPER_FILE == root + "\\build.ps1"
-    script = bootstrap.render_bootstrap(_the_plan(), "dc1")
+    script = bootstrap.render_bootstrap(_the_plan(), "dc1", approval_salt=BUILD_SALT)
     assert f"-ExecutionPolicy Bypass -File {bootstrap.HELPER_FILE}'" in script
     assert "k.hex" not in script
 
 
 def test_the_install_root_is_protected_before_k_is_written_in_it() -> None:
-    script = bootstrap.render_bootstrap(_the_plan(), "dc1")
+    script = bootstrap.render_bootstrap(_the_plan(), "dc1", approval_salt=BUILD_SALT)
     protected = script.index("Protect-NewtonPath -Path $InstallRoot -Inheritance 'ContainerInherit, ObjectInherit'")
     written = script.index("[System.IO.File]::WriteAllText($KeyFile, $keyHex")
     assert protected < written
@@ -153,7 +156,7 @@ def _run_bootstrap_step(script: str, tmp_path: Path) -> tuple[dict[str, Path], s
 
 def test_the_helper_answers_with_the_k_and_the_device_the_bootstrap_wrote(tmp_path: Path) -> None:
     the_plan = _the_plan()
-    script = bootstrap.render_bootstrap(the_plan, "dc1")
+    script = bootstrap.render_bootstrap(the_plan, "dc1", approval_salt=BUILD_SALT)
     roots = _run_bootstrap_key_step(script, tmp_path)
     install = roots[_helper_constant("DefaultInstallRoot")]
     # The helper the forced command runs is the one that reads that root.
@@ -162,7 +165,7 @@ def test_the_helper_answers_with_the_k_and_the_device_the_bootstrap_wrote(tmp_pa
     # installed; the test never puts one there itself.
     assert helper.is_file(), "the bootstrap did not install build.ps1 under the helper's install root"
     assert helper.read_bytes() == HELPER.read_bytes()
-    k_hex = approve.derive_k(PASSPHRASE.encode("utf-8"), "build1")
+    k_hex = approve.derive_k(PASSPHRASE.encode("utf-8"), "build1", BUILD_SALT)
     digest = plan.digest(the_plan)
     request = {
         "run": "e5" * 16,
@@ -194,7 +197,7 @@ def test_the_helper_answers_with_the_k_and_the_device_the_bootstrap_wrote(tmp_pa
 
 def test_the_bootstrap_installs_the_write_helper_where_the_helper_reads_it() -> None:
     assert bootstrap.WRITE_HELPER_FILE == _helper_constant("DefaultInstallRoot") + "\\" + _helper_constant("WriteHelperFileName")
-    script = bootstrap.render_bootstrap(_the_plan(), "dc1")
+    script = bootstrap.render_bootstrap(_the_plan(), "dc1", approval_salt=BUILD_SALT)
     assert "Protect-NewtonPath -Path $WriteHelperFile -Inheritance 'None'" in script
     assert f"$WriteHelperFile = '{bootstrap.WRITE_HELPER_FILE}'" in script
 
@@ -206,7 +209,7 @@ def test_dc1s_bootstrap_writes_the_plans_write_helper_under_pwsh(tmp_path: Path)
     from newton_mcp.ad import setupgen_write
 
     the_plan = _the_plan()
-    roots, stdout = _run_bootstrap_step(bootstrap.render_bootstrap(the_plan, "dc1"), tmp_path)
+    roots, stdout = _run_bootstrap_step(bootstrap.render_bootstrap(the_plan, "dc1", approval_salt=BUILD_SALT), tmp_path)
     installed = roots[_helper_constant("DefaultInstallRoot")] / _helper_constant("WriteHelperFileName")
     assert installed.read_bytes() == setupgen_write.WRITE_HELPER_PATH.read_bytes()
     assert hashlib.sha256(installed.read_bytes()).hexdigest() == the_plan["ops"]["write_helper_sha256"]
@@ -216,5 +219,5 @@ def test_dc1s_bootstrap_writes_the_plans_write_helper_under_pwsh(tmp_path: Path)
 def test_dc2s_bootstrap_installs_no_write_helper() -> None:
     inputs = copy.deepcopy(PLAN_INPUTS)
     inputs["servers"].append(dict(inputs["servers"][0], device="build2", role="dc2", hostname="DC2", ip="192.0.2.12"))
-    script = bootstrap.render_bootstrap(plan.plan_build(inputs), "dc2")
+    script = bootstrap.render_bootstrap(plan.plan_build(inputs), "dc2", approval_salt=BUILD_SALT)
     assert "s8-write.ps1" not in script and "WriteHelper" not in script

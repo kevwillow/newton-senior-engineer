@@ -20,6 +20,7 @@ import newton_mcp.server as server
 from exhelp import explained, make_explanation
 from newton_mcp import approval_gate
 from newton_mcp.plan import PLAN_HASH_FIELDS, compute_plan_hash
+import release_answers
 
 SID = "0123456789abcdef0123456789abcdef"
 BASE = "b" * 64
@@ -405,12 +406,14 @@ def _placeholder_env(monkeypatch):
     fp = redact.fingerprint("wireless.default_radio0.key", "fake-current-secret")
     monkeypatch.setattr(
         server.NewtonService, "read",
-        lambda self, device, command: {
-            "exit_code": 0,
-            "stdout": envelope.envelope(f"{device}:{command}", f"<redacted:{fp}>\n"),
-            "stderr": envelope.envelope(f"{device}:{command}", ""),
-            "truncated": False,
-        },
+        release_answers.with_release(
+            lambda self, device, command: {
+                "exit_code": 0,
+                "stdout": envelope.envelope(f"{device}:{command}", f"<redacted:{fp}>\n"),
+                "stderr": envelope.envelope(f"{device}:{command}", ""),
+                "truncated": False,
+            }
+        ),
     )
     return PH_BATCH.format(fp=fp)
 
@@ -490,7 +493,7 @@ def test_plan_tier_requires_the_same_fields_and_names_the_expected_count(env, mo
     from newton_mcp import explanation as ex, tiers
 
     tmp, calls = env
-    monkeypatch.setattr(server.NewtonService, "read", lambda self, d, c: {"exit_code": 1, "stdout": "", "stderr": "", "truncated": False})
+    monkeypatch.setattr(server.NewtonService, "read", release_answers.fake_read())
     values = {"fw_wan_zone": "wan", "fw_allow_ping": "Allow-Ping"}
     info = tiers.split_tier("hardened")
     names = sorted({n for b in info["batches"] for n in tiers.tier_placeholders(b["text"])})

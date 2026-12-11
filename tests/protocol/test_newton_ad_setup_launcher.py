@@ -271,9 +271,16 @@ def test_ad_setup_launcher_refuses_bad_sudo_user(tmp_path, bad):
         pytest.param(("approval-key", "1dc"), id="digit-first"),
         pytest.param(("approval-key", "a" * 33), id="too-long"),
         pytest.param(("approval-key", "dc1", "dc2"), id="two-devices"),
+        pytest.param(("approval-key", "--v1", "dc1"), id="v1-first"),
+        pytest.param(("approval-key", "dc1", "--v2"), id="other-flag"),
+        pytest.param(("approval-key", "dc1", "--v1", "--v1"), id="v1-twice"),
         pytest.param(("approval-key", "-h"), id="flag"),
         pytest.param(("approval-key", "dc 1"), id="space"),
         pytest.param(("approval-key", "$(touch pwned)"), id="hostile"),
+        pytest.param(("add-entry", "x"), id="add-entry-argument"),
+        pytest.param(("add-entry", "dc1"), id="add-entry-device"),
+        pytest.param(("add-entry", "--v1"), id="add-entry-flag"),
+        pytest.param(("add-entry", ""), id="add-entry-empty"),
         pytest.param(
             ("write", "windows", "--domain", "x.test", "--pubkey",
              "/var/lib/newton/keys/k", "--device", "dc1", "--host", "h",
@@ -292,6 +299,67 @@ def test_ad_setup_launcher_takes_approval_key_and_one_device_only(tmp_path, args
     assert "newton-ad-setup:" in result.stderr
     assert result.stdout == ""
     assert not (tmp_path / "pwned").exists()
+
+
+def test_ad_setup_launcher_passes_v1(tmp_path):
+    """approval-key NAME --v1 records a v1 key for a domain whose DCs hold
+    one (the maintainer 2026-12-10): the installed launcher lets that one
+    word through, after the name."""
+    launcher = make_launcher(tmp_path, AD_SLOT, "newton-ad-setup")
+
+    result = run(launcher, "approval-key", "dc1", "--v1", env=owner_env())
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-3:] == ["approval-key", "dc1", "--v1"]
+
+
+def test_ad_setup_launcher_runs_add_entry_alone(tmp_path):
+    """add-entry reads the printed entries on stdin and asks on the
+    terminal before it writes: the installed launcher takes the word alone
+    and passes nothing else."""
+    launcher = make_launcher(tmp_path, AD_SLOT, "newton-ad-setup")
+
+    result = run(launcher, "add-entry", env=owner_env())
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "-i",
+        "NEWTON_HOME=/opt/newton",
+        "NEWTON_STATE_DIR=/var/lib/newton/state",
+        "NEWTON_INVENTORY=/var/lib/newton/devices.toml",
+        "HOME=/var/lib/newton",
+        CLEAN_PATH,
+        "SUDO_USER=labuser",
+        "/opt/newton/venv/bin/python",
+        "-I",
+        "-m",
+        "newton_mcp.ad.setupgen_write",
+        "add-entry",
+    ]
+
+
+def test_ad_setup_launcher_add_entry_still_needs_newton_and_sudo_user(tmp_path):
+    launcher = make_launcher(tmp_path, AD_SLOT, "newton-ad-setup")
+
+    wrong_uid = owner_env()
+    wrong_uid["FAKE_UID"] = "9999"
+    result = run(launcher, "add-entry", env=wrong_uid)
+    assert result.returncode == 1
+    assert "newton-ad-setup: must run as user newton" in result.stderr
+
+    result = run(launcher, "add-entry", env=owner_env("root"))
+    assert result.returncode == 1
+    assert "valid non-root SUDO_USER" in result.stderr
+
+
+def test_ad_setup_launcher_add_entry_reads_the_inventory_newton_approve_reads(tmp_path):
+    """add-entry merges into the inventory the approve launcher names."""
+    launcher = make_launcher(tmp_path, AD_SLOT, "newton-ad-setup")
+
+    result = run(launcher, "add-entry", env=owner_env())
+
+    assert result.returncode == 0, result.stderr
+    assert "NEWTON_INVENTORY=/var/lib/newton/devices.toml" in result.stdout.splitlines()
 
 
 def test_ad_setup_launcher_device_may_be_32_characters(tmp_path):
@@ -407,11 +475,15 @@ def test_ad_setup_launcher_fingerprint_is_the_one_newton_approve_checks(tmp_path
         [b"correct horse\n", b"correct horse\n"],
     )
 
-    expected = approval_fingerprint(derive_k(b"correct horse", "dc1"))
     assert code == 0, output
-    assert expected in output
     recorded = state / "approval-fp" / "dc1"
-    assert recorded.read_text() == f"v1 {expected}\n"
+    # a new passphrase gets a random v2 salt (the maintainer 2026-12-09)
+    version, salt_hex, fp = recorded.read_text().split()
+    assert version == "v2" and len(salt_hex) == 32
+    expected = approval_fingerprint(
+        derive_k(b"correct horse", "dc1", bytes.fromhex(salt_hex)))
+    assert fp == expected
+    assert expected in output
     assert (recorded.stat().st_mode & 0o777) == 0o600
 
 
@@ -427,7 +499,7 @@ def test_ad_setup_launcher_is_installed_and_listed(tmp_path):
     assert (
         "Would install launcher: /usr/local/bin/newton-ad-setup "
         "(root:root 0755; clean environment; newton user only; "
-        "approval-key and one device name)"
+        "approval-key, one device name and an optional --v1, or add-entry alone)"
     ) in result.stdout
     lines = result.stdout.splitlines()
     assert "agent ALL=(newton) /usr/local/bin/newton-ad-setup" in lines

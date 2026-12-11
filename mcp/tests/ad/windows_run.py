@@ -291,7 +291,7 @@ def helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture
 def windows_script(helpers: Path) -> str:
     """The printed Windows write setup script."""
-    return write.windows_write_script(
+    return write.windows_write_script(approval_salt=None, 
         domain=DOMAIN,
         pubkey=write.validate_public_key(PUBLIC_KEY),
         device=DEVICE,

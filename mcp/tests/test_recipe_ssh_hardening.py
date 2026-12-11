@@ -25,15 +25,22 @@ The rules these tests hold:
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
+
+from exhelp import explained
+
+import newton_mcp.server as server
 
 from newton_mcp import noinstall_checks
 from newton_mcp import probes
 from newton_mcp import recipes as recipes_mod
 from newton_mcp import touched
 from newton_mcp.recipes import RecipeError
+import release_answers
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -123,6 +130,7 @@ def test_the_ssh_hardening_recipe_loads() -> None:
     assert sorted(recipe["params"]) == ["idle", "net", "tries"]
     assert len(recipe["steps"]) == 1
     assert len(recipe["checks"]) == 4
+    assert recipe["requires_unset"] == ["dropbear.@dropbear[1]"]
 
 
 # ---- the golden batches -------------------------------------------------------
@@ -252,3 +260,120 @@ def test_the_no_install_decision_of_ssh_hardening_is_not_auto() -> None:
     auto, reason = noinstall_checks.auto_apply_decision(batch, risk="high")
 
     assert auto is False, reason
+
+
+# ---- the second dropbear section ------------------------------------------------
+#
+# The recipe changes the first dropbear section only, and its checks read
+# port 22 only: a second SSH server on another port would still answer on
+# every interface while every check passes.  So, like ssh-key-only, the
+# recipe needs ``dropbear.@dropbear[1]`` absent.
+
+#: The read the ``requires_unset`` key of the recipe makes at plan time.
+SECOND_DROPBEAR_READ = "uci get dropbear.@dropbear[1]"
+
+#: The refusal of a router that holds a second dropbear section.
+SECOND_DROPBEAR_REFUSAL = (
+    f"recipe {RECIPE_ID}: dropbear.@dropbear[1] exists on the router, and "
+    "this recipe needs it absent; nothing planned"
+)
+
+SID = "fd595e20f2cd6c2b928fe3156f82d5db"
+
+#: What the faked router answers when the change is staged.
+PLAN_OUTPUT = (
+    "BACKUP /tmp/fake.tar.gz (2 config files)\n"
+    f"STAGED session={SID}\n"
+    f"BASEHASH {'8' * 64}\n"
+    f"PROBES 4 {'1' * 64}\n"
+    "PROFILE lab\n"
+    "SECTION dhcp cfg01 dnsmasq dnsmasq\n"
+    "LEASH wan-rule firewall.wan_rule\n"
+    "APPROVAL not-required\n"
+    f"PLANDIGEST {'3' * 64}\n"
+    "----- diff -----\n"
+    "dropbear.@dropbear[0].Interface='lan'\n"
+    "----------------\n"
+)
+
+
+@pytest.fixture
+def configured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An inventory with one installed lab router."""
+    inventory = tmp_path / "devices.toml"
+    inventory.write_text(
+        '[devices.quasar]\nplatform = "openwrt"\nhost = "192.0.2.1"\nuser = "root"\n'
+        'profile = "lab"\nlab = true\n'
+    )
+    inventory.chmod(0o644)
+    monkeypatch.setenv("NEWTON_INVENTORY", str(inventory))
+    monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path / "state"))
+    return tmp_path
+
+
+def _read_answer(exit_code: int, text: str = "") -> dict[str, Any]:
+    """One answer of the read lane."""
+    out = {"kind": "untrusted-device-data", "source": "quasar:read", "text": text}
+    err = {"kind": "untrusted-device-data", "source": "quasar:read", "text": ""}
+    return {"exit_code": exit_code, "stdout": out, "stderr": err, "truncated": False}
+
+
+def _fake_plan_lanes(
+    monkeypatch: pytest.MonkeyPatch, second_dropbear: dict[str, Any]
+) -> tuple[list[tuple[str, ...]], list[str]]:
+    """Fake the change script and the read lane; return the script calls and
+    the reads.  The second-dropbear read answers as given, every other read
+    answers "not there"."""
+    calls: list[tuple[str, ...]] = []
+    reads: list[str] = []
+
+    def fake_run(self: Any, device: Any, *args: str, **kwargs: Any) -> Any:
+        calls.append(args)
+        out = PLAN_OUTPUT if args[0] == "plan" else ""
+        return subprocess.CompletedProcess(list(args), 0, out, "")
+
+    def fake_read(self: Any, device_name: str, command: str) -> dict[str, Any]:
+        reads.append(command)
+        if command == SECOND_DROPBEAR_READ:
+            return second_dropbear
+        return _read_answer(1)
+
+    monkeypatch.setattr(server.NewtonService, "run_script", fake_run)
+    # the release read answers the measured bytes of a 25.12.5 router
+    monkeypatch.setattr(server.NewtonService, "read", release_answers.with_release(fake_read))
+    return calls, reads
+
+
+def test_a_second_dropbear_section_refuses_the_plan_and_stages_nothing(
+    configured: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``uci get dropbear.@dropbear[1]`` answers exit 0: the section is
+    there, so the plan is refused, the change script is never run and no
+    plan record is written."""
+    calls, reads = _fake_plan_lanes(monkeypatch, _read_answer(0, "dropbear"))
+
+    with pytest.raises(server.NewtonError) as exc:
+        server.NewtonService().plan_recipe(
+            "quasar", RECIPE_ID, values=None, **explained(DEFAULT_BATCH)
+        )
+
+    assert str(exc.value) == SECOND_DROPBEAR_REFUSAL
+    assert SECOND_DROPBEAR_READ in reads, reads
+    assert calls == []
+    assert not list((configured / "state" / "plans").glob("*.json"))
+
+
+def test_a_router_without_a_second_dropbear_section_is_planned(
+    configured: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read answers exit 1 with nothing on stdout: the section is not
+    there, so the plan goes on and the change is staged."""
+    calls, reads = _fake_plan_lanes(monkeypatch, _read_answer(1))
+
+    result = server.NewtonService().plan_recipe(
+        "quasar", RECIPE_ID, values=None, **explained(DEFAULT_BATCH)
+    )
+
+    assert result["session_id"] == SID, result
+    assert SECOND_DROPBEAR_READ in reads, reads
+    assert calls and calls[0][0] == "plan", calls

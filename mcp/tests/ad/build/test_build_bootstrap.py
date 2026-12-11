@@ -32,6 +32,9 @@ from ops_fixture import OPS  # type: ignore[import-not-found]
 
 from pwsh_path import PWSH
 
+#: The salt the build recorded for the server (approve.salt_record).
+BUILD_SALT = bytes(range(16))
+
 
 #: The bytes of the build helper of the tests: the helper of the
 #: package is written by task 3, and the tests of the bootstrap need a
@@ -136,6 +139,8 @@ $RestartTask = 'Newton AD build sshd restart'
 $Device = 'build1'
 $HostName = 'DC1'
 $Domain = 'ad-build.test'
+# the salt the Newton host recorded for this server's approval key
+$ApprovalSalt = '000102030405060708090a0b0c0d0e0f'
 
 function Protect-NewtonPath {
     # The access control list of one path of the build: Administrators
@@ -159,12 +164,25 @@ function Protect-NewtonPath {
     Set-Acl -LiteralPath $Path -AclObject $acl
 }
 
-function Get-ApprovalKeyHex([string]$Passphrase, [string]$DeviceName) {
+function Get-ApprovalKeyHex([string]$Passphrase, [string]$DeviceName, [string]$SaltHex) {
     # The approval key K: PBKDF2-HMAC-SHA256, the UTF-8 bytes of the
-    # passphrase, the salt "newton-approve-v1:" and the device, 600000
-    # iterations, 32 bytes.  It is the same key the Newton host derives
-    # with derive_k.
-    $salt = [System.Text.Encoding]::UTF8.GetBytes('newton-approve-v1:' + $DeviceName)
+    # passphrase, 600000 iterations, 32 bytes.  The salt is
+    # "newton-approve-v2:" and the 16 bytes of $SaltHex (the salt the
+    # Newton host recorded for the domain), or, when $SaltHex is empty,
+    # "newton-approve-v1:" and the device (a domain set up before v2).
+    # It is the same key the Newton host derives with derive_k.
+    if ($SaltHex -eq '') {
+        $salt = [System.Text.Encoding]::UTF8.GetBytes('newton-approve-v1:' + $DeviceName)
+    } elseif ($SaltHex -cmatch '\A[0-9a-f]{32}\z') {
+        $prefix = [System.Text.Encoding]::UTF8.GetBytes('newton-approve-v2:')
+        $salt = New-Object 'System.Byte[]' ($prefix.Length + 16)
+        [Array]::Copy($prefix, $salt, $prefix.Length)
+        for ($index = 0; $index -lt 16; $index++) {
+            $salt[$prefix.Length + $index] = [System.Convert]::ToByte($SaltHex.Substring($index * 2, 2), 16)
+        }
+    } else {
+        throw 'the approval salt is not 32 lowercase hexadecimal'
+    }
     $password = [System.Text.Encoding]::UTF8.GetBytes($Passphrase)
     try {
         $derive = [System.Security.Cryptography.Rfc2898DeriveBytes]::new($password, $salt, 600000, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
@@ -385,7 +403,7 @@ if (-not $passphrase) {
 if ($passphrase -ne $passphraseAgain) {
     throw 'the two approval passphrases do not match'
 }
-$keyHex = Get-ApprovalKeyHex $passphrase $Device
+$keyHex = Get-ApprovalKeyHex $passphrase $Device $ApprovalSalt
 $fingerprint = Get-ApprovalFingerprintHex $keyHex
 $passphrase = $null
 $passphraseAgain = $null
@@ -606,7 +624,7 @@ def _proxmox_plan() -> dict[str, Any]:
 
 def _render(the_plan: dict[str, Any], server: Any = "dc1") -> str:
     """The bootstrap of one server of a plan."""
-    return bootstrap.render_bootstrap(the_plan, server)
+    return bootstrap.render_bootstrap(the_plan, server, approval_salt=BUILD_SALT)
 
 
 # --------------------------------------------------------------------------
@@ -1189,7 +1207,7 @@ def test_the_key_of_the_server_is_written_into_the_install_root_of_the_helper(
     assert "$KeyFile = 'C:\\ProgramData\\Newton\\ad-build\\key.hex'" in script
     # The key is derived on the server and written there: the script
     # holds the derivation and not the key.
-    assert "$keyHex = Get-ApprovalKeyHex $passphrase $Device" in script
+    assert "$keyHex = Get-ApprovalKeyHex $passphrase $Device $ApprovalSalt" in script
     assert (
         "[System.IO.File]::WriteAllText($KeyFile, $keyHex, "
         "(New-Object System.Text.UTF8Encoding($false)))" in script
@@ -1233,9 +1251,51 @@ def test_the_server_derives_the_key_the_host_derives(
     script = _render(golden_plan)
     program = (
         _function_of(script, "Get-ApprovalKeyHex")
-        + "\nGet-ApprovalKeyHex 'pass' 'build1'\n"
+        + f"\nGet-ApprovalKeyHex 'pass' 'build1' '{BUILD_SALT.hex()}'\n"
+        + "Get-ApprovalKeyHex 'pass' 'build1' ''\n"
     )
-    assert _run_pwsh(program).strip() == approve.derive_k(b"pass", "build1")
+    assert _run_pwsh(program).split() == [
+        approve.derive_k(b"pass", "build1", BUILD_SALT),
+        approve.derive_k(b"pass", "build1"),
+    ]
+
+
+def test_the_bootstrap_function_is_the_setups_function(
+    helper: Path, golden_plan: dict[str, Any]
+) -> None:
+    """The build derives K with the 1.4 setup's own function, copied as
+    it is: a drift between the two would give a DC two keys."""
+    from newton_mcp.ad import setupgen_write
+
+    script = _render(golden_plan)
+    setup = setupgen_write.windows_write_script(
+        domain="ad-build.test",
+        pubkey=setupgen_write.validate_public_key(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"
+        ),
+        device="build1", host="build1.ad-build.test",
+        ous=["OU=Users,DC=ad-build,DC=test"], approval_salt=None,
+    )
+    assert _function_of(script, "Get-ApprovalKeyHex") == _function_of(
+        setup, "Get-ApprovalKeyHex"
+    )
+
+
+@pytest.mark.parametrize("bad", [b"", bytes(15), bytes(17), "00" * 16])
+def test_the_render_refuses_a_salt_of_another_shape(
+    helper: Path, golden_plan: dict[str, Any], bad: object
+) -> None:
+    with pytest.raises(bootstrap.BootstrapRefused):
+        bootstrap.render_bootstrap(golden_plan, "dc1", approval_salt=bad)
+
+
+def test_the_render_of_a_v1_server_has_an_empty_salt(
+    helper: Path, golden_plan: dict[str, Any]
+) -> None:
+    """None is a server of a domain recorded as v1: Get-ApprovalKeyHex
+    derives v1 when the salt is empty."""
+    script = bootstrap.render_bootstrap(golden_plan, "dc1", approval_salt=None)
+    assert "$ApprovalSalt = ''" in script
 
 
 def test_the_server_prints_the_fingerprint_the_host_prints(
@@ -1419,7 +1479,7 @@ def test_a_hostile_value_stays_inside_its_literal(
         "baseline": dict(inputs["baseline"]),
         "accepted_findings": [dict(one) for one in inputs["accepted_findings"]],
     }
-    script = bootstrap.render_bootstrap(the_plan, "dc1")
+    script = bootstrap.render_bootstrap(the_plan, "dc1", approval_salt=BUILD_SALT)
 
     # The value is in the script in its escaped form: each of the four
     # single-quote characters is doubled and nothing else is touched.
@@ -1468,7 +1528,7 @@ def test_a_value_that_holds_a_placeholder_is_not_filled_in(
         "baseline": dict(inputs["baseline"]),
         "accepted_findings": [dict(one) for one in inputs["accepted_findings"]],
     }
-    script = bootstrap.render_bootstrap(the_plan, "dc1")
+    script = bootstrap.render_bootstrap(the_plan, "dc1", approval_salt=BUILD_SALT)
     assert "$Device = '@@BUILD_DIR@@'" in script
 
 
@@ -1490,7 +1550,7 @@ def test_the_render_is_refused_when_the_plan_holds_no_server(
     helper: Path, golden_plan: dict[str, Any]
 ) -> None:
     with pytest.raises(bootstrap.BootstrapRefused) as caught:
-        bootstrap.render_bootstrap(golden_plan, "dc3")
+        bootstrap.render_bootstrap(golden_plan, "dc3", approval_salt=BUILD_SALT)
     assert caught.value.code == "schema"
 
 
@@ -1498,7 +1558,7 @@ def test_the_render_is_refused_when_the_plan_is_not_an_object(
     helper: Path, golden_plan: dict[str, Any]
 ) -> None:
     with pytest.raises(bootstrap.BootstrapRefused) as caught:
-        bootstrap.render_bootstrap("not a plan", "dc1")
+        bootstrap.render_bootstrap("not a plan", "dc1", approval_salt=BUILD_SALT)
     assert caught.value.code == "schema"
 
 
@@ -1518,7 +1578,7 @@ def test_a_netbios_that_is_sshd_syntax_is_refused(
         "accepted_findings": [dict(one) for one in inputs["accepted_findings"]],
     }
     with pytest.raises(bootstrap.BootstrapRefused) as caught:
-        bootstrap.render_bootstrap(the_plan, "dc1")
+        bootstrap.render_bootstrap(the_plan, "dc1", approval_salt=BUILD_SALT)
     assert caught.value.code == "schema"
 
 
@@ -1528,7 +1588,7 @@ def test_a_server_outside_the_plan_is_refused(
     outside = dict(golden_plan["servers"][0])
     outside["device"] = "build2"
     with pytest.raises(bootstrap.BootstrapRefused) as caught:
-        bootstrap.render_bootstrap(golden_plan, outside)
+        bootstrap.render_bootstrap(golden_plan, outside, approval_salt=BUILD_SALT)
     assert caught.value.code == "schema"
 
 
@@ -1538,7 +1598,7 @@ def test_an_unknown_checkpoint_is_refused(
     the_plan = copy.deepcopy(golden_plan)
     the_plan["servers"][0]["checkpoint"] = "bogus"
     with pytest.raises(bootstrap.BootstrapRefused) as caught:
-        bootstrap.render_bootstrap(the_plan, "dc1")
+        bootstrap.render_bootstrap(the_plan, "dc1", approval_salt=BUILD_SALT)
     assert caught.value.code == "schema"
 
 

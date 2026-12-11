@@ -24,6 +24,7 @@ from newton_mcp import noinstall_flow
 from newton_mcp.server import NewtonError
 
 import noinstall_fakes
+import release_answers
 from noinstall_fakes import FakeRouter
 from test_noinstall_flow import _answers, _explanation_for, _state, DHCP, RESERVATION
 from test_owner_flow import FakeService, _device
@@ -148,6 +149,9 @@ def lab(tmp_path, monkeypatch):
 
     def read(self, device_name, command):
         state.reads.append(command)
+        if command == "ubus call system board":
+            # the release read: the measured answer of a 25.12.5 router
+            return _envelope(release_answers.BOARD_TEXT)
         if command == "ubus call network.interface dump":
             text = state.dump if isinstance(state.dump, str) else json.dumps(state.dump)
             return _envelope(text, state.dump_exit)
@@ -335,7 +339,11 @@ def test_an_unrelated_route_is_planned_after_exactly_the_dump_and_the_hello(lab)
     batch, diff = _new_route(["target='172.16.5.0/24'", "gateway='203.0.113.9'", "interface='wan'"])
     result = _plan(lab, batch, diff)
     assert result["session_id"] == SID
-    assert lab.reads == ["ubus call network.interface dump"]
+    # the release read comes first, then the route facts
+    assert lab.reads == [
+        "ubus call system board",
+        "ubus call network.interface dump",
+    ]
     assert lab.hellos == 1
     assert lab.aborts == []
     assert len(_records(lab)) == 1
@@ -347,7 +355,9 @@ def test_a_plan_without_a_route_makes_no_new_device_contact(lab):
     diff = text.split("----- diff -----\n")[1].split("----------------")[0].splitlines()
     result = _plan(lab, batch, diff, ["SECTION dhcp skilltest host-reservation skilltest"])
     assert result["session_id"] == SID
-    assert lab.reads == []
+    # the release read and nothing else: a plan without a route touches
+    # no route fact of the router
+    assert lab.reads == ["ubus call system board"]
     assert lab.hellos == 0
 
 

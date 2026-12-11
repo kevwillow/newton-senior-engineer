@@ -80,7 +80,7 @@ USER_CLASS = "user"
 @pytest.fixture
 def samba_script(helpers: Path) -> str:
     """The printed Samba write setup script."""
-    return write.samba_write_script(
+    return write.samba_write_script(approval_salt=None, 
         domain="lab.newton.test",
         pubkey=write.validate_public_key(PUBLIC_KEY),
         device="sambadc1",

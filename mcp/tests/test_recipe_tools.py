@@ -33,6 +33,7 @@ from newton_mcp import recipes as recipes_mod
 from newton_mcp.plan import compute_plan_hash
 from test_recipe_files import RECIPE_IDS
 from test_recipe_files import VALUES as SHIPPED_VALUES
+import release_answers
 
 
 SID = "fd595e20f2cd6c2b928fe3156f82d5db"
@@ -196,6 +197,9 @@ def _fake_read(installed=("dnsmasq",), set_paths=("dhcp.laptop.mac",), calls=Non
     def fake_read(self, device_name, command):
         if calls is not None:
             calls.append(command)
+        if command == "ubus call system board":
+            # the release read: the measured answer of a 25.12.5 router
+            return release_answers.read_result(release_answers.BOARD_TEXT)
         if command.startswith("apk list -I "):
             package = command[len("apk list -I "):]
             if package in installed:
@@ -466,7 +470,7 @@ def test_plan_recipe_checks_the_packages_and_the_paths_before_planning(
 
     server.newton_plan_recipe("quasar", RECIPE_ID, values=VALUES, **explained(BATCH))
 
-    assert reads == ["apk list -I dnsmasq", "uci get dhcp.laptop.mac"]
+    assert reads == ["ubus call system board", "apk list -I dnsmasq", "uci get dhcp.laptop.mac"]
 
 
 def test_a_missing_package_refuses_with_the_apk_add_line_and_stages_nothing(
@@ -539,7 +543,7 @@ def test_a_no_install_device_gets_preconditions_unchecked(recipe_file, monkeypat
     )
 
     # the path is read, the package is not: apk is refused in this mode
-    assert reads == ["uci get dhcp.laptop.mac"], reads
+    assert reads == ["ubus call system board", "uci get dhcp.laptop.mac"], reads
     assert result["preconditions_unchecked"] == ["dnsmasq"]
     assert calls[0][0] == "lab-r1"
     assert calls[0][1] == BATCH
@@ -602,7 +606,7 @@ def test_a_recipe_without_the_key_plans_as_today_on_a_no_install_device(
 
     assert calls == [("lab-r1", BATCH)], calls
     # the path is read, the package is not: apk is refused in this mode
-    assert reads == ["uci get dhcp.laptop.mac"], reads
+    assert reads == ["ubus call system board", "uci get dhcp.laptop.mac"], reads
     assert result["preconditions_unchecked"] == ["dnsmasq"], result
 
 
@@ -646,6 +650,14 @@ def test_a_no_install_device_is_not_given_the_rule_it_cannot_run(
         return {"session_id": SID, "plan_hash": "0" * 64, "mode": "auto"}
 
     monkeypatch.setattr(noinstall_flow, "plan", fake_noinstall_plan)
+    # the sections the recipe creates are read first; the router holds none,
+    # then the release read answers the measured bytes of a 25.12.5 router
+    not_found = _read_result("", exit_code=1)
+    not_found["stderr"]["text"] = "uci: Entry not found\n"
+    monkeypatch.setattr(
+        server.NewtonService, "read",
+        release_answers.with_release(lambda self, d, c: not_found),
+    )
 
     resolved = _guest_resolved()
     result = server.newton_plan_recipe(
@@ -670,6 +682,9 @@ def test_an_installed_device_still_gets_the_rule_the_recipe_suggests(
         lambda self, device_name, uci_batch, timeout_s=None, probes=None,
         manifest_checks=None, **kwargs: {"session_id": SID, "plan_hash": "0" * 64},
     )
+
+    # the sections the recipe creates are read first; none is there
+    monkeypatch.setattr(server.NewtonService, "read", _fake_read(installed=(), set_paths=()))
 
     resolved = _guest_resolved()
     result = server.newton_plan_recipe(

@@ -227,6 +227,9 @@ def _net4(value: str) -> str | None:
     return str(network)
 
 
+#: A Wi-Fi key shorter than this plans with a warning (never a refusal).
+WIFI_KEY_WARN_BELOW = 12
+
 #: The kind of a param, the value it takes, and the reason a refusal
 #: gives (the reason never carries the value).
 KINDS: dict[str, tuple[Callable[[str], str | None], str]] = {
@@ -803,9 +806,12 @@ def resolve(recipe: dict[str, Any], values: dict[str, str] | None) -> dict[str, 
     """Resolve a recipe against the values the caller named.
 
     Returns ``{"uci_batch", "probes", "requires_set", "requires_unset",
-    "owner_command", "suggest_rule"}``, all of them with the values
-    substituted.  A value that its kind refuses is refused by the name of
-    its param, and the value itself is never echoed.
+    "owner_command", "suggest_rule", "short_wifi_key"}``, all but the
+    last with the values substituted.  ``short_wifi_key`` is True when a
+    step the batch keeps sets a ``wifi_key`` value shorter than
+    ``WIFI_KEY_WARN_BELOW`` characters.  A value that its kind refuses
+    is refused by the name of its param, and the value itself is never
+    echoed.
 
     A step (and a check) is used when its ``when`` says so: the bare form
     waits for the param to be given, and the form with a value waits for
@@ -887,7 +893,9 @@ def resolve(recipe: dict[str, Any], values: dict[str, str] | None) -> dict[str, 
                 )
 
     parts: list[str] = []
+    used_in_steps: set[str] = set()
     for step in steps:
+        used_in_steps |= _placeholders(step["text"])
         needs_given(_placeholders(step["text"]), "a step")
         body = _substitute(step["text"], effective).strip("\n")
         if body:
@@ -932,4 +940,14 @@ def resolve(recipe: dict[str, Any], values: dict[str, str] | None) -> dict[str, 
         "requires_unset": requires_unset,
         "owner_command": _substitute(recipe["owner_command"], effective),
         "suggest_rule": _substitute(recipe["suggest_rule"], effective),
+        # warn, never refuse (ruling 2026-12-09): a Wi-Fi key the kind
+        # allows but shorter than 12 characters, in a step the batch keeps
+        # (a key given to a wired-only guest network sets nothing).  Only
+        # the flag leaves here, never the key.
+        "short_wifi_key": any(
+            spec["kind"] == "wifi_key"
+            and name in used_in_steps
+            and 0 < len(effective.get(name, "")) < WIFI_KEY_WARN_BELOW
+            for name, spec in params.items()
+        ),
     }

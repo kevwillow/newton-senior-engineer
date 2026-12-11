@@ -51,7 +51,7 @@ def _golden(name: str) -> str:
 
 
 def test_the_1_4_windows_write_script_is_byte_for_byte_the_golden(stubs: bytes) -> None:
-    got = setupgen_write.windows_write_script(domain=DOMAIN, pubkey=KEY, device=DEVICE, host=HOST, ous=OUS)
+    got = setupgen_write.windows_write_script(approval_salt=None, domain=DOMAIN, pubkey=KEY, device=DEVICE, host=HOST, ous=OUS)
     assert got == _golden("windows-write-1.4.ps1")
 
 
@@ -65,6 +65,10 @@ def test_the_1_4_script_is_its_template_filled(stubs: bytes) -> None:
         setupgen_write.windows_write_template(),
         domain=DOMAIN, device=DEVICE, host=HOST, ous=OUS, pubkey=KEY, helper=stubs,
     )
+    # the owner's salt field is filled by windows_write_script alone (it is
+    # not one of the fields build.ps1 fills); the golden is a v1 domain
+    assert filled.count(setupgen_write.APPROVAL_SALT_FIELD) == 1
+    filled = filled.replace(setupgen_write.APPROVAL_SALT_FIELD, "")
     assert filled == _golden("windows-write-1.4.ps1")
 
 
@@ -76,7 +80,12 @@ def test_the_1_3_script_is_its_template_filled(stubs: bytes) -> None:
 @pytest.mark.parametrize("build", [False, True])
 def test_the_write_template_leaves_exactly_the_fill_placeholders(stubs: bytes, build: bool) -> None:
     template = setupgen_write.windows_write_template(build=build)
-    assert set(PLACEHOLDER_RE.findall(template)) == set(setupgen_write.WRITE_FILL_FIELDS)
+    # the owner's script also leaves the domain's approval salt, which
+    # windows_write_script fills; the build variant reads K and has none
+    owner_only = set() if build else {setupgen_write.APPROVAL_SALT_FIELD}
+    assert set(PLACEHOLDER_RE.findall(template)) == (
+        set(setupgen_write.WRITE_FILL_FIELDS) | owner_only
+    )
 
 
 @pytest.mark.parametrize("build", [False, True])

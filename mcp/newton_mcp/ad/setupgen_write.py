@@ -57,10 +57,23 @@ import re
 import stat
 import sys
 import tempfile
+import tomllib
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Mapping, Sequence
 
-from ..approve import approval_fingerprint, derive_k, state_dir
+from ..approve import (
+    APPROVAL_PASSPHRASE_MIN,
+    APPROVAL_FP_DAMAGED,
+    APPROVAL_FP_MISSING,
+    APPROVAL_SALT_BYTES,
+    approval_fingerprint,
+    approval_salt as fingerprint_salt,
+    derive_k,
+    new_approval_salt,
+    read_salt_record,
+    state_dir,
+)
 from .setupgen import (
     DEVICE_RE,
     DOMAIN_RE,
@@ -134,6 +147,21 @@ _getpass = getpass.getpass
 #: The question approval-key asks before it replaces a fingerprint; a test
 #: replaces it.
 _ask = input
+
+
+def _ask_terminal(prompt: str) -> str:
+    """The question of add-entry, written to and answered on the terminal.
+
+    add-entry reads the entries on stdin, so its question cannot go there:
+    it is asked on the controlling terminal, ``/dev/tty``.  A run with no
+    controlling terminal raises OSError, and the caller refuses without
+    writing anything.  A test replaces this seam.
+    """
+    with open("/dev/tty", "w", encoding="utf-8") as terminal:
+        terminal.write(prompt)
+        terminal.flush()
+    with open("/dev/tty", "r", encoding="utf-8") as terminal:
+        return terminal.readline()
 
 
 #: The value of a distinguished name component.  It keeps a quote, a
@@ -357,12 +385,15 @@ def fingerprint_path(device: str) -> Path:
     return state_dir() / "approval-fp" / device
 
 
-def write_fingerprint(device: str, fingerprint: str) -> Path:
+def write_fingerprint(device: str, fingerprint: str, salt: bytes | None = None) -> Path:
     """Write the fingerprint of the key of a device, and nothing else.
 
     The file is the one ``newton-approve`` looks for: it holds
-    ``v1 <fingerprint>`` and nothing else.  K is never written here.
+    ``v1 <fingerprint>``, or ``v2 <salt> <fingerprint>`` for a key derived
+    with a v2 salt, and nothing else.  K is never written here.
     """
+    if salt is not None and (not isinstance(salt, bytes) or len(salt) != APPROVAL_SALT_BYTES):
+        raise SetupError("the approval salt must be 16 bytes")
     if DEVICE_RE.fullmatch(device) is None:
         raise SetupError("the device name must be [a-z][a-z0-9-]{0,31}")
     if not isinstance(fingerprint, str) or not re.fullmatch(
@@ -403,7 +434,8 @@ def write_fingerprint(device: str, fingerprint: str) -> Path:
     try:
         os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "w", encoding="ascii") as stream:
-            stream.write(f"v1 {fingerprint}\n")
+            line = f"v1 {fingerprint}" if salt is None else f"v2 {salt.hex()} {fingerprint}"
+            stream.write(line + "\n")
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
@@ -433,14 +465,37 @@ def _launcher(name: str) -> str:
 def _check_domain_entry(device: str) -> None:
     """The device must be the AD write entry that stands for a domain.
 
-    Routers and AD domains share the fingerprint directory, so a name that
-    is not an AD write entry of the inventory (a router, a typo) is
+    Routers and AD domains share the fingerprint directory, so a name the
+    inventory holds as anything but an AD write entry (a router) is
     refused before anything is asked or written.  A second DC's entry is
     refused too, naming the entry whose fingerprint newton-approve reads.
+    A name the inventory does not hold yet, or no inventory file at all,
+    is a new domain: its key comes before its entry, which the DC script
+    prints (the maintainer 2026-12-10), so it is recorded with a note.
+    An inventory that is there but does not load is refused: it cannot
+    say whether the name is a router's.
     """
-    from ..server import NewtonError, load_inventory
+    from ..server import NewtonError, inventory_file_path, load_inventory
     from .write import inventory
 
+    new_domain_note = (
+        f"{device} is not in the inventory yet: the key is recorded for a new "
+        "domain. Add the entry each DC script prints, with this name."
+    )
+    # Only a missing file is "no inventory": lstat, so a dangling link,
+    # a path through a file or a denied directory is an inventory that
+    # cannot be read (exists() reads all of those as absent).
+    try:
+        inventory_file_path().lstat()
+    except FileNotFoundError:
+        print(new_domain_note, file=sys.stderr)
+        return
+    except OSError as exc:
+        raise SetupError(
+            f"the inventory cannot be read ({exc.strerror}); approval-key "
+            "cannot tell whether the name is a router's, so nothing was asked "
+            "or written"
+        ) from None
     try:
         devices = load_inventory()
     except NewtonError as exc:
@@ -449,7 +504,10 @@ def _check_domain_entry(device: str) -> None:
             "key of an AD write entry of the inventory, so add that entry first"
         ) from None
     entry = devices.get(device)
-    if entry is None or not inventory.is_write_device(entry):
+    if entry is None:
+        print(new_domain_note, file=sys.stderr)
+        return
+    if not inventory.is_write_device(entry):
         raise SetupError(
             f"{device} is not an AD write entry of the inventory, so nothing "
             "was asked or written. approval-key records the key of the write "
@@ -477,21 +535,24 @@ def _recorded_fingerprint(device: str) -> str | None:
     parts = text.split()
     if len(parts) == 2 and parts[0] == "v1":
         return parts[1]
+    if len(parts) == 3 and parts[0] == "v2":
+        return parts[2]
     return ""
 
 
-def approval_key(device: str) -> int:
+def approval_key(device: str, *, v1: bool = False) -> int:
     """Ask for the passphrase of a device twice and store its fingerprint.
 
     The passphrase never reaches a file: K is derived from it, the
     fingerprint of K is written where ``newton-approve`` looks for it,
-    and K itself is dropped.  An empty passphrase and two different
-    passphrases are refusals, and nothing is written.
+    and K itself is dropped.  An empty passphrase, two different
+    passphrases and one shorter than APPROVAL_PASSPHRASE_MIN characters
+    are refusals, and nothing is written.
 
     The device must be the AD write entry of the inventory that stands
     for a domain.  The same passphrase again changes nothing; a different
     one replaces the recorded fingerprint only when the owner types
-    ``replace``.
+    ``replace``, and keeps the domain's salt.  ``v1`` records a v1 key.
     """
     if DEVICE_RE.fullmatch(device) is None:
         raise SetupError("the device name must be [a-z][a-z0-9-]{0,31}")
@@ -507,23 +568,62 @@ def approval_key(device: str) -> int:
         raise SetupError("the approval passphrase must not be empty")
     if first != second:
         raise SetupError("the two approval passphrases do not match")
+    if len(first) < APPROVAL_PASSPHRASE_MIN:
+        del first, second
+        raise SetupError(
+            "the approval passphrase is shorter than "
+            f"{APPROVAL_PASSPHRASE_MIN} characters"
+        )
     passphrase = first.encode("utf-8")
     del first, second
+    # The domain keeps its key format and salt (ruling 2026-12-10): the
+    # same passphrase again changes nothing, and a replaced one is derived
+    # with the recorded salt, so a mistyped first passphrase is fixed on
+    # this host alone.  With no readable fingerprint the salt is the AD
+    # build's record (its servers derived K with it), else a new one;
+    # --v1 records a v1 key, for a domain whose DCs hold one.
+    recorded = _recorded_fingerprint(device)
+    kind, recorded_salt = fingerprint_salt(fingerprint_path(device))
     try:
-        k_hex = derive_k(passphrase, device)
+        if v1 and kind in (APPROVAL_FP_MISSING, APPROVAL_FP_DAMAGED):
+            try:
+                built = read_salt_record(device)
+            except ValueError:
+                built = b""
+            if built is not None:
+                raise SetupError(
+                    f"{device} has an AD build's approval salt record, so its "
+                    "servers hold a key of that salt, not a v1 key; run "
+                    "approval-key without --v1"
+                )
+        if v1 or kind == "v1":
+            salt = None
+        elif kind == "v2":
+            salt = recorded_salt
+        else:
+            try:
+                salt = read_salt_record(device) or new_approval_salt()
+            except ValueError:
+                raise SetupError(
+                    f"the approval salt record of {device} is damaged; nothing "
+                    "replaces it, since a server may hold the key of that salt"
+                ) from None
+        k_hex = derive_k(passphrase, device, salt)
     finally:
         del passphrase
     fingerprint = approval_fingerprint(k_hex)
     del k_hex
-    recorded = _recorded_fingerprint(device)
-    if recorded == fingerprint:
+    if fingerprint == recorded and kind == ("v1" if salt is None else "v2"):
         print(fingerprint)
+        _print_salt_step(salt)
         return 0
     if recorded is not None:
         print(
             f"a different approval fingerprint is already recorded for {device}. "
-            "Replacing it means every DC of the domain must hold the key of this "
-            "passphrase, or every apply is refused with bad_token.",
+            "Every DC of the domain must hold the key of this passphrase; if you "
+            "mistyped it here before, replacing is all you need; otherwise make "
+            "each DC's setup script again and run it, or every apply is refused "
+            "with bad_token.",
             file=sys.stderr,
         )
         try:
@@ -536,9 +636,19 @@ def approval_key(device: str) -> int:
                 "mistyped, run approval-key again with the passphrase you "
                 "typed on the domain controllers"
             )
-    write_fingerprint(device, fingerprint)
+    write_fingerprint(device, fingerprint, salt)
     print(fingerprint)
+    _print_salt_step(salt)
     return 0
+
+
+def _print_salt_step(salt: bytes | None) -> None:
+    """The value every DC setup script of the domain is made with."""
+    value = "v1" if salt is None else salt.hex()
+    print(
+        "make each DC's setup script of this domain with "
+        f"--approval-salt {value} (newton-ad-setup write windows|samba)"
+    )
 
 
 # ---- the Windows script ------------------------------------------------------
@@ -551,6 +661,7 @@ def windows_write_script(
     device: str,
     host: str,
     ous: Sequence[str],
+    approval_salt: bytes | None,
     domain_device: str | None = None,
 ) -> str:
     """The PowerShell script that sets one Windows write host up.
@@ -559,8 +670,11 @@ def windows_write_script(
     use ``validate_public_key`` cannot put a second field or an option
     into the script.  ``domain_device`` is the inventory name of the
     device that stands for the domain; without it the entry names the
-    device of ``device``.
+    device of ``device``.  ``approval_salt`` is the salt the Newton host
+    recorded for the domain (16 bytes), or None for a domain whose key
+    is v1; it is not a secret.
     """
+    salt_literal = _approval_salt_literal(approval_salt)
     if DOMAIN_RE.fullmatch(domain) is None:
         raise SetupError("the domain must be a DNS name")
     if HOST_RE.fullmatch(host) is None:
@@ -576,6 +690,9 @@ def windows_write_script(
     pubkey = validate_public_key(pubkey)
     ous = validate_ous(ous, domain)
     helper = _read_helper(WRITE_HELPER_PATH)
+    # The salt is the owner script's alone: the build variant reads K from
+    # the build helper and never has the field, so it is not one of
+    # WRITE_FILL_FIELDS (which build.ps1 fills too).
     return fill_windows_write(
         windows_write_template(),
         domain=domain,
@@ -585,7 +702,21 @@ def windows_write_script(
         pubkey=pubkey,
         helper=helper,
         domain_device=domain_device,
-    )
+    ).replace(APPROVAL_SALT_FIELD, salt_literal)
+
+
+#: The field of the owner's scripts that holds the domain's approval salt.
+APPROVAL_SALT_FIELD = "@@APPROVAL_SALT@@"
+
+
+def _approval_salt_literal(salt: bytes | None) -> str:
+    """The salt as the scripts hold it: 32 lowercase hex, or empty for a
+    v1 domain.  Anything else is refused before a script is printed."""
+    if salt is None:
+        return ""
+    if not isinstance(salt, bytes) or len(salt) != APPROVAL_SALT_BYTES:
+        raise SetupError(f"the approval salt must be {APPROVAL_SALT_BYTES} bytes")
+    return salt.hex()
 
 
 #: The path of K of the AD build helper (``bootstrap.KEY_FILE``): the build
@@ -624,8 +755,9 @@ WIN_KEY_MISMATCH_OWNER = (
     "have already run. Run the setup again with the domain''s approval "
     "passphrase. To change the passphrase "
     "on purpose, remove ' + $ApprovalKeyPath + ' on every DC of the domain, "
-    "run the setup again on each, then run newton-ad-setup approval-key for "
-    "the domain on the Newton host."
+    "run newton-ad-setup approval-key for the domain on the Newton host, "
+    "make each DC''s setup script again with the --approval-salt it prints "
+    "and run it on each."
 )
 WIN_KEY_MISMATCH_BUILD = (
     "this DC already holds a different approval key: the key of the build "
@@ -1640,12 +1772,25 @@ function Add-NewtonSharedRootRead([string]$Path, [object]$Sid) {
     Set-Acl -LiteralPath $Path -AclObject $acl
 }
 
-function Get-ApprovalKeyHex([string]$Passphrase, [string]$DeviceName) {
+function Get-ApprovalKeyHex([string]$Passphrase, [string]$DeviceName, [string]$SaltHex) {
     # The approval key K: PBKDF2-HMAC-SHA256, the UTF-8 bytes of the
-    # passphrase, the salt "newton-approve-v1:" and the device, 600000
-    # iterations, 32 bytes.  It is the same key the Newton host derives
-    # with derive_k.
-    $salt = [System.Text.Encoding]::UTF8.GetBytes('newton-approve-v1:' + $DeviceName)
+    # passphrase, 600000 iterations, 32 bytes.  The salt is
+    # "newton-approve-v2:" and the 16 bytes of $SaltHex (the salt the
+    # Newton host recorded for the domain), or, when $SaltHex is empty,
+    # "newton-approve-v1:" and the device (a domain set up before v2).
+    # It is the same key the Newton host derives with derive_k.
+    if ($SaltHex -eq '') {
+        $salt = [System.Text.Encoding]::UTF8.GetBytes('newton-approve-v1:' + $DeviceName)
+    } elseif ($SaltHex -cmatch '\A[0-9a-f]{32}\z') {
+        $prefix = [System.Text.Encoding]::UTF8.GetBytes('newton-approve-v2:')
+        $salt = New-Object 'System.Byte[]' ($prefix.Length + 16)
+        [Array]::Copy($prefix, $salt, $prefix.Length)
+        for ($index = 0; $index -lt 16; $index++) {
+            $salt[$prefix.Length + $index] = [System.Convert]::ToByte($SaltHex.Substring($index * 2, 2), 16)
+        }
+    } else {
+        throw 'the approval salt is not 32 lowercase hexadecimal'
+    }
     $password = [System.Text.Encoding]::UTF8.GetBytes($Passphrase)
     try {
         $derive = [System.Security.Cryptography.Rfc2898DeriveBytes]::new($password, $salt, 600000, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
@@ -1700,11 +1845,18 @@ if (-not $passphrase) {
 if ($passphrase -ne $passphraseAgain) {
     throw 'the two approval passphrases do not match'
 }
+# Only a key installed for the first time needs 12 characters (step 3
+# below); a DC that already holds one only compares.
+$passphraseLength = $passphrase.Length
 # The approval key K is the key of the domain: it is derived with the
 # name of the device that stands for the domain as its salt, the name
 # the Newton host derived its own copy with, so every DC of the domain
-# holds the same K (SPEC-1.4-REQUEST section 1).
-$keyHex = Get-ApprovalKeyHex $passphrase $DomainDevice
+# holds the same K (SPEC-1.4-REQUEST section 1).  The salt is the one
+# the Newton host recorded for the domain (newton-ad-setup approval-key
+# printed it); an empty one derives the key of a domain set up before
+# the salt existed.
+$ApprovalSalt = '@@APPROVAL_SALT@@'
+$keyHex = Get-ApprovalKeyHex $passphrase $DomainDevice $ApprovalSalt
 $fingerprint = Get-ApprovalFingerprintHex $keyHex
 $passphrase = $null
 $passphraseAgain = $null
@@ -1730,6 +1882,7 @@ if ($keyHex -cnotmatch '\\A[0-9a-f]{64}\\z') {
     throw 'the key of the build helper is not 64 lowercase hexadecimal'
 }
 $fingerprint = Get-ApprovalFingerprintHex $keyHex
+$passphraseLength = $null
 
 """.replace("@@BUILD_KEY_FILE@@", BUILD_KEY_FILE)
 
@@ -1750,6 +1903,11 @@ if (Test-Path -LiteralPath $ApprovalKeyPath) {
         throw ('@@KEY_MISMATCH@@')
     }
 }
+if ($null -eq $installedKey -and $null -ne $passphraseLength -and $passphraseLength -lt 12) {
+    $keyHex = $null
+    throw 'the approval passphrase is shorter than 12 characters; nothing was written'
+}
+$passphraseLength = $null
 if ($null -eq $installedKey) {
     [System.IO.File]::WriteAllText($ApprovalKeyPath, $keyHex + "`n", (New-Object System.Text.UTF8Encoding($false)))
 }
@@ -2102,6 +2260,7 @@ def samba_write_script(
     device: str,
     host: str,
     ous: Sequence[str],
+    approval_salt: bytes | None,
     domain_device: str | None = None,
 ) -> str:
     """The bash script that sets one Samba write host up.
@@ -2110,8 +2269,9 @@ def samba_write_script(
     use ``validate_public_key`` cannot put a second field or an option
     into the script.  ``domain_device`` is the inventory name of the
     device that stands for the domain; without it the entry names the
-    device of ``device``.
+    device of ``device``.  ``approval_salt`` as for the Windows script.
     """
+    salt_literal = _approval_salt_literal(approval_salt)
     if DOMAIN_RE.fullmatch(domain) is None:
         raise SetupError("the domain must be a DNS name")
     if HOST_RE.fullmatch(host) is None:
@@ -2132,6 +2292,7 @@ def samba_write_script(
         _SAMBA_HEADER.replace("@@DOMAIN@@", domain)
         .replace("@@DEVICE@@", device)
         .replace("@@DOMAIN_DEVICE@@", domain_device)
+        .replace(APPROVAL_SALT_FIELD, salt_literal)
         .replace("@@HOST@@", host)
         .replace("@@OPS_NAME@@", OPS_NAME)
         .replace("@@DOMAIN_DN@@", domain_dn(domain))
@@ -2184,6 +2345,9 @@ set -euo pipefail
 DOMAIN='@@DOMAIN@@'
 DEVICE='@@DEVICE@@'
 DOMAIN_DEVICE='@@DOMAIN_DEVICE@@'
+# the domain's approval salt (newton-ad-setup approval-key printed it);
+# empty for a domain set up before the salt existed
+APPROVAL_SALT='@@APPROVAL_SALT@@'
 WRITE_HOST='@@HOST@@'
 OPS_NAME='@@OPS_NAME@@'
 LOGIN_NAME='newton-ops-ssh'
@@ -2308,14 +2472,21 @@ import os
 import sys
 
 
-def derive(passphrase, device):
+def derive(passphrase, device, salt_hex):
     '''The approval key K.
 
-    K = PBKDF2-HMAC-SHA256(passphrase, "newton-approve-v1:" + device,
-    600000, 32).  It is the same key the Newton host derives with
-    derive_k.
+    K = PBKDF2-HMAC-SHA256(passphrase, salt, 600000, 32), the salt
+    "newton-approve-v2:" + the 16 bytes of salt_hex (the domain's salt
+    the Newton host recorded), or "newton-approve-v1:" + device when
+    salt_hex is empty (a domain set up before the salt existed).  It is
+    the same key the Newton host derives with derive_k.
     '''
-    salt = ("newton-approve-v1:" + device).encode("utf-8")
+    if salt_hex == "":
+        salt = ("newton-approve-v1:" + device).encode("utf-8")
+    elif len(salt_hex) == 32 and all(c in "0123456789abcdef" for c in salt_hex):
+        salt = b"newton-approve-v2:" + bytes.fromhex(salt_hex)
+    else:
+        raise ValueError("the approval salt is not 32 lowercase hexadecimal")
     return hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, 600000, 32)
 
 
@@ -2335,7 +2506,11 @@ def main(argv):
     if first != second:
         sys.stderr.write("the two approval passphrases do not match\\n")
         return 1
-    key = derive(first, device)
+    # A key being installed for the first time needs 12 characters; a DC
+    # that already holds one only compares, so an older short one keeps
+    # working.
+    short = len(first) < 12
+    key = derive(first, device, argv[3])
     del first, second
     # A key already installed is compared, never written over: the same
     # passphrase changes nothing, and another one stops the setup with the
@@ -2356,8 +2531,15 @@ def main(argv):
             "account and its delegation) have already run. Run the setup again "
             "with the domain's approval passphrase. To "
             "change the passphrase on purpose, remove %s on every DC of the "
-            "domain, run the setup again on each, then run newton-ad-setup "
-            "approval-key for the domain on the Newton host.\\n" % path
+            "domain, run newton-ad-setup approval-key for the domain on the "
+            "Newton host, make each DC's setup script again with the "
+            "--approval-salt it prints and run it on each.\\n" % path
+        )
+        return 1
+    if short:
+        sys.stderr.write(
+            "the approval passphrase is shorter than 12 characters; "
+            "nothing was written\\n"
         )
         return 1
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -2982,10 +3164,11 @@ install -d -m 0755 -o root -g root "${CONFIG_DIR}"
 # The passphrase is asked here, on the domain controller, twice, and it
 # is never echoed.  The key is derived inside the script and it is never
 # shown: only its fingerprint is printed.  The key is the key of the
-# domain: it is derived with the name of the device that stands for the
-# domain as its salt, so every controller of the domain holds the same
-# K (SPEC-1.4-REQUEST section 1).
-FINGERPRINT="$(python3 "${WORK_DIR}/approval.py" "${DOMAIN_DEVICE}" "${APPROVAL_KEY_PATH}")"
+# domain: it is derived with the domain's approval salt (APPROVAL_SALT,
+# or the name of the device that stands for the domain when it is
+# empty, v1), so every controller of the domain holds the same K
+# (SPEC-1.4-REQUEST section 1).
+FINGERPRINT="$(python3 "${WORK_DIR}/approval.py" "${DOMAIN_DEVICE}" "${APPROVAL_KEY_PATH}" "${APPROVAL_SALT}")"
 if [ -z "${FINGERPRINT}" ]; then
     echo "the approval key could not be installed" >&2
     exit 1
@@ -3156,7 +3339,619 @@ EOF
 """
 
 
+# ---- add-entry: the inventory entries a DC script prints --------------------
+#
+# ``newton-ad-setup add-entry`` reads text on stdin that holds one or more
+# inventory tables (the entry a DC setup script printed, or the tables
+# ``newton-ad-discover --add`` builds) and merges them into the inventory
+# the server reads.  The text is untrusted, so every table is parsed with
+# ``tomllib`` and every value is checked with the rules of the inventory
+# loader before anything is shown; the change is shown, asked for on the
+# terminal and written only after ``y``.
+#
+# add-entry never changes an entry it did not write: it adds a missing
+# field or a missing table, and a field the inventory already holds with
+# another value refuses the whole run.
+
+
+#: The fields an entry of the input may hold.  They are the ones the DC
+#: setup scripts print (SPEC-1.3 step 7 and SPEC-1.4 step 7) and nothing
+#: else: a key outside this list is refused, so a printout can never add a
+#: field Newton does not read.
+ENTRY_KEYS: tuple[str, ...] = (
+    "platform",
+    "ad_domain",
+    "ad_domain_guid",
+    "delegated_ous",
+    "host",
+    "user",
+    "key_file",
+    "known_hosts",
+    "domain",
+    "experimental_readonly",
+)
+
+#: The fields whose value may be a placeholder: ``<...>`` carries no value.
+PLACEHOLDER_KEYS: tuple[str, ...] = ("key_file", "known_hosts")
+
+#: The platforms an entry of the input may name.
+ENTRY_PLATFORMS: tuple[str, ...] = (
+    "ad-windows",
+    "ad-samba",
+    "ad-windows-write",
+    "ad-samba-write",
+)
+
+#: The line a table of the input starts at.
+_TABLE_LINE_RE = re.compile(rf"\[devices\.({DEVICE_RE.pattern.strip('^$')})\]")
+
+#: The start of a table line that is not ``[devices.<name>]``: refused, so
+#: a mangled header can never drop a device silently.
+_TABLE_PREFIX = "[devices."
+
+#: A ``key = value`` line of a table of the input.
+_KEY_LINE_RE = re.compile(r"^\s*[A-Za-z_][A-Za-z0-9_-]*\s*=")
+
+#: A table header of the inventory file, in the forms TOML allows for a
+#: device name (bare, or in quotes), with an optional comment after it.
+_ANY_TABLE_RE = re.compile(
+    r"^\s*\[\s*devices\s*\.\s*(?:\"([^\"]*)\"|'([^']*)'|([A-Za-z0-9_.-]+))\s*\]\s*(?:#.*)?$"
+)
+
+#: The characters a value may never hold: every C0 control character, DEL
+#: and the three line separators ``server.oneline`` folds.  A value that
+#: holds one is refused before it can reach a line of the inventory.
+_CONTROL = frozenset(chr(code) for code in range(0x20)) | {
+    "\x7f",
+    "\u0085",
+    "\u2028",
+    "\u2029",
+}
+
+
+def _toml_string(value: str) -> str:
+    """A string as a TOML basic string.
+
+    A value holding a control character is refused before it gets here, so
+    the two escapes TOML needs are the backslash and the double quote.
+    """
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _toml_value(value: Any) -> str:
+    """A value as the right-hand side of an inventory line."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_string(item) for item in value) + "]"
+    return _toml_string(value)
+
+
+def toml_table_text(name: str, fields: Mapping[str, Any]) -> str:
+    """The TOML text of one ``[devices.<name>]`` table, fields in order."""
+    lines = [f"[devices.{name}]"]
+    for key, value in fields.items():
+        lines.append(f"{key} = {_toml_value(value)}")
+    return "\n".join(lines)
+
+
+def _is_placeholder(value: Any) -> bool:
+    """True for a ``key_file`` or ``known_hosts`` value of the form ``<...>``."""
+    return (
+        isinstance(value, str)
+        and len(value) >= 2
+        and value.startswith("<")
+        and value.endswith(">")
+    )
+
+
+def _check_no_control(name: str, key: str, value: Any) -> None:
+    """No value of the input may hold a control character."""
+    values = value if isinstance(value, list) else [value]
+    for one in values:
+        if isinstance(one, str) and any(character in _CONTROL for character in one):
+            raise SetupError(f"{name}: {key} holds a control character")
+
+
+def _parse_tables(text: str) -> list[tuple[str, dict[str, Any]]]:
+    """The tables of the input, in the order they come in.
+
+    A table starts at a line ``[devices.NAME]`` and runs over the
+    ``key = value`` lines that follow it; it ends at the first blank line
+    or at the first line that is not one.  Everything else in the text (the
+    notes a DC script prints, ``rc=0``) is ignored.  A trailing ``\\r`` is
+    stripped from every line first.
+    """
+    lines = [line[:-1] if line.endswith("\r") else line for line in text.split("\n")]
+    found: list[tuple[str, list[str]]] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index].strip()
+        if not line.startswith(_TABLE_PREFIX):
+            index += 1
+            continue
+        match = _TABLE_LINE_RE.fullmatch(line)
+        if match is None:
+            raise SetupError(f"a table line is not [devices.<name>]: {line!r}")
+        name = match.group(1)
+        body: list[str] = []
+        index += 1
+        while index < len(lines):
+            candidate = lines[index]
+            if not candidate.strip() or _KEY_LINE_RE.match(candidate) is None:
+                break
+            body.append(candidate)
+            index += 1
+        found.append((name, body))
+    if not found:
+        raise SetupError("no [devices.<name>] table in the input")
+    tables: list[tuple[str, dict[str, Any]]] = []
+    seen: set[str] = set()
+    for name, body in found:
+        if name in seen:
+            raise SetupError(f"the table of {name} is in the input twice")
+        seen.add(name)
+        if not body:
+            raise SetupError(f"the table of {name} holds no key = value line")
+        try:
+            data = tomllib.loads("\n".join([f"[devices.{name}]", *body]))
+        except tomllib.TOMLDecodeError as exc:
+            raise SetupError(f"the table of {name} does not parse as TOML: {exc}") from None
+        entry = data.get("devices", {}).get(name)
+        if not isinstance(entry, dict) or not entry:
+            raise SetupError(f"the table of {name} holds no field")
+        tables.append((name, entry))
+    return tables
+
+
+def _check_fields(name: str, entry: Mapping[str, Any]) -> dict[str, Any]:
+    """The fields of one table that carry a value, checked with the rules
+    of the inventory loader.
+
+    A ``key_file`` or ``known_hosts`` placeholder carries no value and is
+    left out.  Every other value goes through the loader's own regexes, so
+    a line add-entry writes is one ``load_inventory`` accepts.
+    """
+    from ..adapters import registry
+    from ..server import (
+        AD_DNS_DOMAIN_RE,
+        AD_GUID_RE,
+        DEVICE_NAME_RE,
+        HOST_RE as LOADER_HOST_RE,
+        INVENTORY_PATH_RE,
+        user_grammar,
+    )
+
+    for key in entry:
+        if key not in ENTRY_KEYS:
+            raise SetupError(f"{name}: {key} is not a field of an inventory entry")
+    platform = entry.get("platform")
+    if not isinstance(platform, str) or platform not in ENTRY_PLATFORMS:
+        raise SetupError(f"{name}: platform must be one of {', '.join(ENTRY_PLATFORMS)}")
+    is_write = platform in registry.AD_WRITE_PLATFORMS
+    fields: dict[str, Any] = {}
+    for key, value in entry.items():
+        _check_no_control(name, key, value)
+        if key in PLACEHOLDER_KEYS and _is_placeholder(value):
+            continue
+        if key == "platform":
+            fields[key] = platform
+        elif key == "host":
+            if (
+                not isinstance(value, str)
+                or not value
+                or LOADER_HOST_RE.fullmatch(value) is None
+            ):
+                raise SetupError(f"{name}: host fails the hostname grammar")
+            fields[key] = value
+        elif key == "user":
+            if (
+                not isinstance(value, str)
+                or not value
+                or user_grammar(platform).fullmatch(value) is None
+            ):
+                raise SetupError(f"{name}: user fails the username grammar")
+            fields[key] = value
+        elif key in PLACEHOLDER_KEYS:
+            if not isinstance(value, str) or INVENTORY_PATH_RE.fullmatch(value) is None:
+                raise SetupError(f"{name}: {key} must be a path of [A-Za-z0-9_./-]")
+            fields[key] = value
+        elif key == "domain":
+            if not isinstance(value, str) or AD_DNS_DOMAIN_RE.fullmatch(value) is None:
+                raise SetupError(
+                    f"{name}: domain must be the DNS name of the AD domain"
+                )
+            fields[key] = value
+        elif key == "ad_domain":
+            if not is_write:
+                raise SetupError(f"{name}: ad_domain is only for AD write devices")
+            if not isinstance(value, str) or DEVICE_NAME_RE.fullmatch(value) is None:
+                raise SetupError(f"{name}: ad_domain must be a device name")
+            fields[key] = value
+        elif key == "ad_domain_guid":
+            if not is_write:
+                raise SetupError(f"{name}: ad_domain_guid is only for AD write devices")
+            if not isinstance(value, str) or AD_GUID_RE.fullmatch(value) is None:
+                raise SetupError(f"{name}: ad_domain_guid must be a guid")
+            fields[key] = value
+        elif key == "delegated_ous":
+            if not is_write:
+                raise SetupError(f"{name}: delegated_ous is only for AD write devices")
+            if (
+                not isinstance(value, list)
+                or not 1 <= len(value) <= 32
+                or not all(
+                    isinstance(guid, str) and AD_GUID_RE.fullmatch(guid) is not None
+                    for guid in value
+                )
+            ):
+                raise SetupError(f"{name}: delegated_ous must be a list of guids")
+            fields[key] = list(value)
+        elif key == "experimental_readonly":
+            if is_write:
+                raise SetupError(
+                    f"{name}: experimental_readonly is only for an AD read entry"
+                )
+            if value is not True:
+                raise SetupError(f"{name}: experimental_readonly must be true")
+            fields[key] = True
+    return fields
+
+
+def _read_inventory(path: Path) -> tuple[str | None, bytes | None, dict[str, Any]]:
+    """The text of the inventory, the bytes it was decoded from and its
+    devices; no file is an empty one.
+
+    The text is the bytes of the file decoded as UTF-8, with no newline
+    translation: a line of the file keeps the ``\\r\\n`` it was written
+    with, so a line add-entry does not touch is written back byte for byte
+    and a change of the line endings alone is seen by the re-check.
+    """
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None, None, {}
+    except OSError as exc:
+        raise SetupError(f"the inventory cannot be read: {exc.strerror or exc}") from None
+    if not stat.S_ISREG(info.st_mode):
+        raise SetupError("the inventory is not a regular file")
+    try:
+        original = path.read_bytes()
+        raw = original.decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SetupError(f"the inventory cannot be read: {exc}") from None
+    try:
+        data = tomllib.loads(raw)
+    except tomllib.TOMLDecodeError as exc:
+        raise SetupError(
+            f"the inventory does not parse as TOML ({exc}); nothing was written"
+        ) from None
+    devices = data.get("devices", {})
+    if not isinstance(devices, dict):
+        raise SetupError("the inventory's [devices] is not a table; nothing was written")
+    return raw, original, devices
+
+
+def _merge(
+    tables: Sequence[tuple[str, dict[str, Any]]], devices: Mapping[str, Any]
+) -> tuple[
+    list[tuple[str, dict[str, Any]]], list[tuple[str, dict[str, Any]]], dict[str, Any]
+]:
+    """The new tables, the fields added to the tables that are there, and
+    what every written table must read back as.
+
+    Nothing here writes: one refusal stops the whole run.
+    """
+    new_tables: list[tuple[str, dict[str, Any]]] = []
+    adds: list[tuple[str, dict[str, Any]]] = []
+    intended: dict[str, Any] = {}
+    for name, entry in tables:
+        fields = _check_fields(name, entry)
+        recorded = devices.get(name)
+        if recorded is None:
+            for key in PLACEHOLDER_KEYS:
+                if key not in fields:
+                    raise SetupError(
+                        f"{name} is not in the inventory yet and its {key} is a "
+                        "placeholder or missing: run newton-ad-discover ... --add "
+                        "first, which writes the entry with the paths"
+                    )
+            for key in ("host", "user"):
+                if key not in fields:
+                    raise SetupError(f"{name} is a new entry and has no {key}")
+            if fields["platform"] in ENTRY_PLATFORMS[2:] and (
+                "ad_domain" not in fields or "domain" not in fields
+            ):
+                raise SetupError(
+                    f"{name} is a new AD write entry and needs ad_domain and domain"
+                )
+            new_tables.append((name, fields))
+            intended[name] = dict(fields)
+            continue
+        if not isinstance(recorded, dict):
+            raise SetupError(f"{name} is not a table of the inventory")
+        if recorded.get("platform") != fields["platform"]:
+            raise SetupError(
+                f"{name} is in the inventory with platform "
+                f"{recorded.get('platform')!r} and the input names platform "
+                f"{fields['platform']!r}: nothing was changed"
+            )
+        added: dict[str, Any] = {}
+        for key, value in fields.items():
+            if key in recorded:
+                if recorded[key] != value:
+                    raise SetupError(
+                        f"{name}: {key} is recorded as {recorded[key]!r} and the "
+                        f"input prints {value!r}: add-entry never changes a value"
+                    )
+            else:
+                added[key] = value
+        if added:
+            adds.append((name, added))
+        intended[name] = {**recorded, **added}
+    return new_tables, adds, intended
+
+
+def _table_end(lines: list[str], name: str) -> int | None:
+    """The index of the last line of the table of ``name`` in the text of
+    the inventory, or None when that table's header is not in the text."""
+    # Every header ends the table before it, [devices.<name>] or any other
+    # ([settings], [[x]]); only a [devices.<name>] header can be the one
+    # looked for.
+    headers: list[tuple[int, str | None]] = []
+    for index, line in enumerate(lines):
+        match = _ANY_TABLE_RE.match(line)
+        if match is not None:
+            headers.append(
+                (index, next(group for group in match.groups() if group is not None))
+            )
+        elif line.lstrip().startswith("["):
+            headers.append((index, None))
+    for position, (index, header_name) in enumerate(headers):
+        if header_name != name:
+            continue
+        stop = headers[position + 1][0] if position + 1 < len(headers) else len(lines)
+        last = index
+        for candidate in range(index + 1, stop):
+            text = lines[candidate].strip()
+            if text and not text.startswith("#"):
+                last = candidate
+        return last
+    return None
+
+
+def _append_table(text: str, table: str, *, newline: str = "\n") -> str:
+    """A new table at the end of the text, one blank line after the last line."""
+    if text and not text.endswith(newline):
+        text += newline
+    if text and not text.endswith(newline + newline):
+        text += newline
+    return text + table.replace("\n", newline) + newline
+
+
+def _new_text(
+    raw: str,
+    new_tables: Sequence[tuple[str, dict[str, Any]]],
+    adds: Sequence[tuple[str, dict[str, Any]]],
+) -> str:
+    """The text of the inventory with the change in it.
+
+    Every existing line, comment and order is kept: the lines of a table
+    that is already there go right after that table's last line, and a new
+    table goes at the end.  A file whose lines end with ``\\r\\n`` gets
+    lines that end with ``\\r\\n`` too, so it stays all ``\\r\\n``.
+    """
+    newline = "\r\n" if "\r\n" in raw else "\n"
+    # what a line of the file ends with before its ``\n``: the lines of
+    # ``raw`` already carry it, the lines added here have to.
+    tail = newline[:-1]
+    # a last line with no line ending gets the file's own, so a line added
+    # after it never ends up behind a bare ``\n`` or ``\r``
+    if raw and not raw.endswith("\n"):
+        raw += newline
+    lines = raw.split("\n")
+    inserts: list[tuple[int, list[str]]] = []
+    for name, added in adds:
+        at = _table_end(lines, name)
+        if at is None:
+            raise SetupError(f"the table of {name} was not found in the inventory text")
+        inserts.append(
+            (
+                at + 1,
+                [f"{key} = {_toml_value(value)}{tail}" for key, value in added.items()],
+            )
+        )
+    for at, added_lines in sorted(inserts, reverse=True):
+        lines[at:at] = added_lines
+    text = "\n".join(lines)
+    for name, fields in new_tables:
+        text = _append_table(text, toml_table_text(name, fields), newline=newline)
+    return text
+
+
+def _check_new_text(
+    new_text: str, devices: Mapping[str, Any], intended: Mapping[str, Any]
+) -> None:
+    """The new text parses, every written table reads back as meant, and no
+    other table changed."""
+    try:
+        data = tomllib.loads(new_text)
+    except tomllib.TOMLDecodeError as exc:
+        raise SetupError(
+            f"the new inventory does not parse as TOML ({exc}); nothing was written"
+        ) from None
+    written = data.get("devices", {})
+    if not isinstance(written, dict):
+        raise SetupError("the new inventory's [devices] is not a table; nothing was written")
+    for name, table in intended.items():
+        if written.get(name) != table:
+            raise SetupError(
+                f"the new inventory does not read back as meant for {name}; "
+                "nothing was written"
+            )
+    for name, table in devices.items():
+        if name in intended:
+            continue
+        if written.get(name) != table:
+            raise SetupError(
+                f"the new inventory would change {name}, which add-entry does not "
+                "write; nothing was written"
+            )
+
+
+def _write_inventory(path: Path, new_text: str, *, original: bytes | None) -> Path | None:
+    """The backup (when there was a file) and the new text, written through
+    a temp file in the same directory; the path of the backup, or None.
+
+    ``original`` is the bytes of the file as the re-check read them: the
+    backup is written from them and the file is never read again here, so
+    an edit that lands after the check cannot get into the backup.
+    """
+    backup: Path | None = None
+    if original is not None:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        backup = path.with_name(f"{path.name}.bak-{stamp}")
+        try:
+            descriptor = os.open(str(backup), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            raise SetupError(
+                f"the backup {backup} is already there; nothing was written"
+            ) from None
+        except OSError as exc:
+            raise SetupError(f"the backup cannot be written: {exc}") from None
+        try:
+            os.fchmod(descriptor, 0o600)
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(original)
+                stream.flush()
+                os.fsync(stream.fileno())
+        except BaseException:
+            try:
+                os.unlink(backup)
+            except OSError:
+                pass
+            raise
+    parent = path.parent
+    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(parent))
+    try:
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            stream.write(new_text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+    try:
+        directory = os.open(str(parent), os.O_RDONLY)
+    except OSError:
+        return backup
+    try:
+        os.fsync(directory)
+    except OSError:
+        pass
+    finally:
+        os.close(directory)
+    return backup
+
+
+def _add_entry(text: str) -> int:
+    """Merge the tables of ``text`` into the inventory; the exit code."""
+    from ..server import inventory_file_path
+
+    tables = _parse_tables(text)
+    path = inventory_file_path()
+    raw, _, devices = _read_inventory(path)
+    new_tables, adds, intended = _merge(tables, devices)
+    if not new_tables and not adds:
+        print(f"{path}: nothing to change")
+        return 0
+    # Built and checked before anything is shown, so a change that cannot
+    # be placed is refused without a question.
+    new_text = _new_text(raw or "", new_tables, adds)
+    _check_new_text(new_text, devices, intended)
+    shown: list[str] = []
+    for name, fields in new_tables:
+        shown.append(f"new entry {name}:")
+        shown.append(toml_table_text(name, fields))
+    for name, added in adds:
+        shown.append(f"{name}: adds")
+        for key, value in added.items():
+            shown.append(f"{key} = {_toml_value(value)}")
+    # The question goes to the terminal, not to stdout: what stdout holds
+    # has to be out of its buffer before the question is asked, or the
+    # owner is asked y/N before the preview reaches the pipe or the file.
+    print("\n".join(shown), flush=True)
+    sys.stdout.flush()
+    try:
+        answer = _ask_terminal(f"write these to {path}? [y/N] ")
+    except (EOFError, KeyboardInterrupt, OSError) as exc:
+        raise SetupError(
+            f"the change could not be asked for on the terminal ({exc}); "
+            "nothing was written"
+        ) from None
+    if answer.strip().lower() not in ("y", "yes"):
+        print("nothing was changed")
+        return 1
+    # The file may have changed (or appeared) while the question waited:
+    # the change was made against what was read, so it is written only over
+    # that same text, and the backup is the bytes this check read.
+    checked, checked_bytes, _ = _read_inventory(path)
+    if checked != raw:
+        raise SetupError(
+            f"{path} changed while the question waited; nothing was written. "
+            "Run add-entry again"
+        )
+    backup = _write_inventory(path, new_text, original=checked_bytes)
+    entries = len(new_tables)
+    fields_added = sum(len(added) for _, added in adds)
+    message = (
+        f"added {entries} {'entry' if entries == 1 else 'entries'} and "
+        f"{fields_added} {'field' if fields_added == 1 else 'fields'} to {path}"
+    )
+    if backup is not None:
+        message += f"; backup {backup}"
+    print(message)
+    return 0
+
+
+def add_entry(text: str) -> int:
+    """Merge the inventory tables of ``text`` into the inventory.
+
+    ``text`` is untrusted: the entry a DC setup script printed, or the
+    tables ``newton-ad-discover --add`` builds.  The exit code is 0 when
+    the change was written (or there was nothing to change), 1 when the
+    answer was not ``y`` and 2 when the run was refused; a refusal writes
+    nothing.
+    """
+    try:
+        return _add_entry(text)
+    except SetupError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"error: the inventory cannot be written: {exc}", file=sys.stderr)
+        return 2
+
+
 # ---- the command line --------------------------------------------------------
+
+
+def _salt_argument(value: str) -> bytes | None:
+    """--approval-salt: ``v1``, or 32 lowercase hex (16 bytes)."""
+    if value == "v1":
+        return None
+    if re.fullmatch(r"[0-9a-f]{32}", value) is None:
+        raise argparse.ArgumentTypeError(
+            "must be the 32 lowercase hex newton-ad-setup approval-key "
+            "printed, or v1"
+        )
+    return bytes.fromhex(value)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -3210,6 +4005,18 @@ def _parser() -> argparse.ArgumentParser:
         help="the host name or IP address of the write host",
     )
     write.add_argument(
+        "--approval-salt",
+        dest="approval_salt",
+        required=True,
+        type=_salt_argument,
+        metavar="HEX",
+        help=(
+            "the domain's approval salt that newton-ad-setup approval-key "
+            "printed: 32 lowercase hex, or v1 for a domain set up before "
+            "the salt existed"
+        ),
+    )
+    write.add_argument(
         "--ou",
         required=True,
         action="append",
@@ -3222,6 +4029,18 @@ def _parser() -> argparse.ArgumentParser:
         help="record the fingerprint of the approval key of a device",
     )
     key.add_argument("device", help="the name of the inventory device")
+    key.add_argument(
+        "--v1",
+        action="store_true",
+        help="record a v1 key, for a domain whose DCs were set up with v1",
+    )
+    commands.add_parser(
+        "add-entry",
+        help=(
+            "merge the inventory entries read on stdin into the inventory "
+            "(it shows the change and asks before it writes)"
+        ),
+    )
     return parser
 
 
@@ -3229,8 +4048,15 @@ def main(argv: list[str] | None = None) -> int:
     """Print the setup script of one write host, or record a fingerprint."""
     args = _parser().parse_args(argv)
     try:
+        if args.command == "add-entry":
+            try:
+                text = sys.stdin.read()
+            except (OSError, UnicodeDecodeError) as exc:
+                print(f"error: the entries cannot be read from stdin: {exc}", file=sys.stderr)
+                return 2
+            return add_entry(text)
         if args.command == "approval-key":
-            return approval_key(args.device)
+            return approval_key(args.device, v1=args.v1)
         pubkey = _read_public_key(Path(args.pubkey))
         # Without --domain-device the entry names the device of --device.
         domain_device = args.device if args.domain_device is None else args.domain_device
@@ -3241,6 +4067,7 @@ def main(argv: list[str] | None = None) -> int:
                 device=args.device,
                 host=args.host,
                 ous=args.ous,
+                approval_salt=args.approval_salt,
                 domain_device=domain_device,
             )
         else:
@@ -3250,6 +4077,7 @@ def main(argv: list[str] | None = None) -> int:
                 device=args.device,
                 host=args.host,
                 ous=args.ous,
+                approval_salt=args.approval_salt,
                 domain_device=domain_device,
             )
     except SetupError as exc:

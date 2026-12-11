@@ -13,6 +13,8 @@ condensed summaries made earlier through a bot wall; use them to find your way, 
 
 On-demand reference docs for the network-engineer-agent skill (OpenWrt 25.12, fw4/nftables, DSA, ubus/uci, dnsmasq/odhcpd, wpad). Retrieval date 2026-10-03.
 
+These docs describe OpenWrt 25.12, the only release Newton plans changes on: a change plan on any other release is refused, and the reads keep working.
+
 | File | Source | License | Use |
 |---|---|---|---|
 | openwrt/uci.md | openwrt.org/docs/guide-user/base-system/uci | CC BY-SA 4.0 | UCI syntax and CLI workflow |

@@ -168,7 +168,7 @@ def _unit(script: str, name: str) -> configparser.ConfigParser:
 
 @pytest.fixture
 def samba_script() -> str:
-    return write.samba_write_script(
+    return write.samba_write_script(approval_salt=None, 
         domain="lab.newton.test",
         pubkey=write.validate_public_key(
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"

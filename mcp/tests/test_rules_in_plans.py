@@ -51,6 +51,7 @@ import newton_mcp.server as server
 from newton_mcp import net_rules
 from newton_mcp.explanation import describe_claim
 from newton_mcp.plan import compute_plan_hash
+import release_answers
 from test_undo_server import (  # noqa: F401
     AGENT, UNDO_SID, _confirmed_change, _install_fake_script,
 )
@@ -239,11 +240,21 @@ def stub_plan_script(monkeypatch):
 
 
 def stub_interface_dump(monkeypatch):
-    """The router's interface dump, for the rules that name the router."""
+    """The router's interface dump, for the rules that name the router.
+
+    The release read answers with the measured bytes of a 25.12.5
+    router, so the release gate lets the plan through.
+    """
+
+    def read(self, device, command):
+        if command == "ubus call system board":
+            return release_answers.read_result(release_answers.BOARD_TEXT)
+        return dump_result()
+
     monkeypatch.setattr(
         server.NewtonService,
         "read",
-        lambda self, device, command: dump_result(),
+        read,
     )
 
 

@@ -3,6 +3,7 @@ title = "Block a device from the internet at set times"
 summary = "One device, named by its MAC address, can no longer reach the internet between two times on the days you choose."
 platform = "openwrt"
 version = 1
+requires_unset = ["firewall.{name}"]
 risk = "LOW: as block-device, only in the window; the router's clock decides the hours (often UTC); a window across midnight is untested."
 
 [params.name]
