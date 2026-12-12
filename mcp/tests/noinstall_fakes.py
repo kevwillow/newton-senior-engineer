@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from newton_mcp import rpcd_txn
 from newton_mcp.adapters import openwrt_rpcd as rpcd
 
 import noinstall_answers
@@ -241,8 +242,12 @@ class ApplyRouter:
         self.exec_answers: dict[str, Any] = {}
         #: the rollback window never closes
         self.never_close = False
-        #: the router answers a missing unit with [0] and no data (measured)
-        self.absence_answers_empty = False
+        #: the router answers a missing unit with [0] and no data
+        #: (measured on Pulsar 2026-12-11); False makes it answer [4]
+        self.absence_answers_empty = True
+        #: an apply with nothing staged left the snapshot directory
+        #: behind, empty (measured): it lists as [] instead of [4]
+        self._empty_snapdir = False
         #: after the apply the router cannot be reached any more
         self.unreachable_after_apply = False
         #: after the apply the router refuses every login
@@ -314,7 +319,15 @@ class ApplyRouter:
         if obj == "system" and fn == "board":
             return BOARD
         if obj == "file" and fn == "list":
-            return {"entries": self._window_entries()}
+            if call_args.get("path") != rpcd_txn.SNAPSHOT_DIR:
+                raise AssertionError(
+                    f"unexpected file list of {call_args.get('path')!r}"
+                )
+            entries = self._window_entries()
+            if not entries and not self._empty_snapdir:
+                # measured: with no window the directory is not there
+                raise rpcd.RpcdCallFailed(4)
+            return {"entries": entries}
         if obj == "file" and fn == "exec":
             command = str(call_args.get("command", ""))
             if command in self.exec_answers:
@@ -327,6 +340,9 @@ class ApplyRouter:
         if obj == "uci" and fn == "set":
             config = str(call_args["config"])
             section = str(call_args["section"])
+            if self._type_in_session(session.id, config, section) is None:
+                # measured: a set of a missing section is [4]
+                raise rpcd.RpcdCallFailed(4)
             for option, value in dict(call_args.get("values", {})).items():
                 self.staged[session.id].append(
                     ("set", config, section, str(option), str(value))
@@ -335,9 +351,13 @@ class ApplyRouter:
         if obj == "uci" and fn == "add":
             config = str(call_args["config"])
             name = str(call_args["name"])
-            self.staged[session.id].append(
-                ("set", config, name, None, str(call_args["type"]))
-            )
+            section_type = str(call_args["type"])
+            if self._type_in_session(session.id, config, name) != section_type:
+                # measured: an add of a name that already holds this
+                # type stages no record; another type is staged
+                self.staged[session.id].append(
+                    ("set", config, name, None, section_type)
+                )
             for option, value in dict(call_args.get("values", {})).items():
                 self.staged[session.id].append(
                     ("set", config, name, str(option), str(value))
@@ -347,6 +367,9 @@ class ApplyRouter:
             config = str(call_args["config"])
             section = str(call_args["section"])
             option = call_args.get("option")
+            if self._type_in_session(session.id, config, section) is None:
+                # measured: a delete of a missing section is [4]
+                raise rpcd.RpcdCallFailed(4)
             self.staged[session.id].append(
                 (
                     "remove",
@@ -366,13 +389,19 @@ class ApplyRouter:
                 )
             if self.confirm_code:
                 raise rpcd.RpcdCallFailed(self.confirm_code)
+            self._window_entries()
+            if not self.pending:
+                # measured: a confirm with no window open is [5]
+                raise rpcd.RpcdCallFailed(5)
             self.pending = False
             self._prior = None
             return {}
         if obj == "service" and fn == "list":
             if self.service_refused:
                 raise rpcd.RpcdCallFailed(6)
-            if self.service_missing:
+            name = call_args.get("name")
+            if self.service_missing or (name is not None and name != "dnsmasq"):
+                # measured: a name the router does not run answers [0]
                 return {}
             return {
                 "dnsmasq": {
@@ -416,7 +445,7 @@ class ApplyRouter:
                 "values": {
                     ".type": section_type,
                     ".name": str(section),
-                    ".anonymous": "false",
+                    ".anonymous": False,
                     **options,
                 }
             }
@@ -435,7 +464,7 @@ class ApplyRouter:
             values[name] = {
                 ".type": section_type,
                 ".name": name,
-                ".anonymous": "false",
+                ".anonymous": False,
                 **options,
             }
         return values
@@ -463,6 +492,15 @@ class ApplyRouter:
             raise rpcd.RpcdTransportError("the answer was lost", sent=True)
         if self.apply_code:
             raise rpcd.RpcdCallFailed(self.apply_code)
+        self._window_entries()
+        if self.pending:
+            # measured: an apply while a window is open is [6]
+            raise rpcd.RpcdCallFailed(6)
+        if not self.staged[session_id]:
+            # measured: nothing staged is [5], and the snapshot
+            # directory is left behind, empty
+            self._empty_snapdir = True
+            raise rpcd.RpcdCallFailed(5)
         self._commit(session_id, args)
         return {}
 
@@ -489,9 +527,21 @@ class ApplyRouter:
                     self.sections[key][1].pop(str(option), None)
         self.pending = True
         self._applied = True
+        self._empty_snapdir = False
         timeout = args.get("timeout")
         window = int(timeout) if isinstance(timeout, int) else 0
         self.window_closes_at = self.now() + window
+
+    def _type_in_session(
+        self, session_id: str, config: str, section: str
+    ) -> str | None:
+        """The section's type as this session sees it, or None if missing."""
+        for verb, cfg, name, option, value in reversed(self.staged[session_id]):
+            if cfg != config or name != section or option is not None:
+                continue
+            return str(value) if verb == "set" else None
+        entry = self.sections.get((config, section))
+        return None if entry is None else entry[0]
 
     def _revert(self) -> None:
         """The router puts the change back: the prior values are live."""

@@ -3650,3 +3650,22 @@ def test_a_request_logs_a_store_the_sweep_cannot_list(
     assert answer["code"] == "ok"
     assert "cannot be listed" in capsys.readouterr().err
 
+
+
+@pytest.mark.parametrize("name", ["netbios name", "realm", "workgroup"])
+def test_the_bind_refuses_a_loadparm_without_the_name_of_the_host(
+    dc: Dc, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """A missing name refuses the bind instead of binding to "None".
+
+    The real loadparm answers None for an option name it does not know
+    and raises nothing (measured on Samba 4.22.11, 2026-12-11), so the
+    bind checks the answer itself: a ``str()`` of a None NetBIOS name or
+    realm would have put "none" into the host name.
+    """
+    monkeypatch.delitem(fake_samba_write.PARM, name)
+
+    with pytest.raises(dc.helper.Refused) as refused:
+        dc.helper.bind()
+
+    assert "the loadparm does not hold the name of the host" in str(refused.value.args)

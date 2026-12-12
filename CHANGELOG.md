@@ -47,6 +47,10 @@ Two version numbers exist and are separate:
   result. A key given to a guest network with no Wi-Fi name sets nothing, so it gets no note.
 
 ### Fixed
+- The Samba write helper now refuses a host whose NetBIOS name, realm or workgroup reads as empty or None. Before,
+  it refused only when Samba's settings reader raised `KeyError`, and a None NetBIOS name or realm would have gone
+  into the host name as the text "none". The reader was measured answering None for an option name it does not
+  know, without raising (Samba 4.22.11). The write setup installs the fixed helper when it is run again.
 - AD-A-43 read dSHeuristics positions 10 and 20 as the AdminSDHolder masks and wanted 1 at both. MS-ADTS
   6.1.1.2.4.1.2 makes them check characters (position 10 must be "1", position 20 must be "2"), so every directory
   whose dSHeuristics reached 20 characters got a false finding. The AdminSDHolder exclusion mask is position 16

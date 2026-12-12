@@ -74,6 +74,13 @@ def test_binary_encode_of_the_fake_is_the_measured_one(bindings) -> None:
     assert answer == text
 
 
+def test_binary_encode_of_the_write_fake_is_the_measured_one() -> None:
+    kind, text = MEASURED["binary_encode"]
+    answer = fake_samba_write.binary_encode("a*b(")
+    assert type(answer).__name__ == kind
+    assert answer == text
+
+
 @pytest.mark.parametrize("fake", (fake_samba, fake_samba_write), ids=("read", "write"))
 def test_the_loadparm_of_both_fakes_answers_the_way_the_real_one_does(fake) -> None:
     lp = fake.FakeLoadParm()
@@ -211,3 +218,14 @@ def test_a_container_above_an_object_of_the_fake_is_a_base(bindings) -> None:
     parent = child.split(",", 1)[1]
     db.search(base=parent, scope=ldb.SCOPE_BASE, expression="(objectClass=*)")
     db.search(base="", scope=ldb.SCOPE_SUBTREE, expression="(objectClass=*)")
+
+
+def test_a_container_above_a_measured_base_is_a_base(bindings) -> None:
+    """The parents of measured bases exist, even where the fake holds no object under them."""
+    ldb = bindings["ldb"]
+    db = bindings["samba.samdb"].SamDB(url="sam.ldb", session_info=None, lp=None)
+    for base in (
+        "CN=Group Key Distribution Service,CN=Services," + fake_samba.CONFIG_DN,
+        "DC=DomainDnsZones," + fake_samba.DOMAIN_DN,
+    ):
+        db.search(base=base, scope=ldb.SCOPE_BASE, expression="(objectClass=*)")
