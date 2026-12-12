@@ -304,7 +304,9 @@ def binary_encode(value: Any) -> str:
         if 0x20 <= byte <= 0x7E and char not in "()*\\":
             out.append(char)
         else:
-            out.append("\\%02x" % byte)
+            # Upper case, as the real binding writes it (measured on
+            # Samba 4.22.11, 2026-12-11: "a*b(" is "a\\2Ab\\28").
+            out.append("\\%02X" % byte)
     return "".join(out)
 
 

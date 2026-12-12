@@ -501,8 +501,11 @@ def _base_exists(base: str) -> bool:
     directory and is never refused.
     """
     wanted = base.lower()
-    if wanted in {dn.lower() for dn in BASES}:
-        return True
+    for dn in BASES:
+        # A measured base, or a container above one (a real directory
+        # holds the parents of every object it holds).
+        if dn.lower() == wanted or dn.lower().endswith("," + wanted):
+            return True
     for obj in OBJECTS:
         dn = obj.dn.lower()
         if dn == wanted or dn.endswith("," + wanted):

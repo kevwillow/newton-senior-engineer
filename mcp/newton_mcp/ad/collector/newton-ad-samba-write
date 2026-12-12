@@ -2846,12 +2846,19 @@ def bind() -> Directory:
 
     lp = LoadParm()
     lp.load_default()
+    # The real loadparm answers None for an option name it does not
+    # know instead of raising KeyError (measured on Samba 4.22.11,
+    # 2026-12-11), so an empty or None answer is refused here as well,
+    # rather than bound to as the text "None".
     try:
-        netbios = str(lp.get("netbios name"))
-        realm = str(lp.get("realm"))
+        netbios = lp.get("netbios name")
+        realm = lp.get("realm")
         workgroup = lp.get("workgroup")
     except KeyError:
-        raise Refused("error", "the loadparm does not hold the name of the host") from None
+        netbios = realm = workgroup = None
+    if not netbios or not realm or not workgroup:
+        raise Refused("error", "the loadparm does not hold the name of the host")
+    netbios, realm = str(netbios), str(realm)
     fqdn = f"{netbios}.{realm}".lower()
     with credential_cache(realm) as ccache:
         credentials = Credentials()
