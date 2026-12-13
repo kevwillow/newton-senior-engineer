@@ -180,7 +180,7 @@ creates for the write account:
 
 ```
 Match Group newton-ad-write
-    ForceCommand powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\ProgramData\Newton\ad\write.ps1
+    ForceCommand C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\ProgramData\Newton\ad\write.ps1
     AllowTcpForwarding no
     PermitTunnel no
     X11Forwarding no
@@ -216,7 +216,7 @@ folder, named `newton-undo-<txid>`, registered with `RegisterTaskDefinition(name
 $null, $null, 2)` and `Principal.LogonType = 2` (S4U). It runs:
 
 ```
-powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\ProgramData\Newton\ad\write.ps1 -Undo <txid>
+C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\ProgramData\Newton\ad\write.ps1 -Undo <txid>
 ```
 
 A confirm deletes the task with `GetFolder('\').DeleteTask(name, 0)`.
@@ -275,7 +275,7 @@ done.
 controller, under Windows PowerShell 5.1, as the write account:
 
 ```
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File win_write_live_probe.ps1
+C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File win_write_live_probe.ps1
 ```
 
 It writes nothing. It dot-sources the helper, builds the real LDAP adapter and prints one

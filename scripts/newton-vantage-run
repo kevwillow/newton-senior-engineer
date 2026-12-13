@@ -323,6 +323,20 @@ def _ssh_argv(
 ) -> list[str]:
     argv = [
         ssh_path,
+        # no ~/.ssh/config, no tty, no agent or X11 forwarding, no port
+        # forwards, no host-key rewrite: the set of
+        # SSH_HARDENING in the MCP server's ssh_path module
+        "-F",
+        "/dev/null",
+        "-T",
+        "-o",
+        "UpdateHostKeys=no",
+        "-o",
+        "ForwardAgent=no",
+        "-o",
+        "ForwardX11=no",
+        "-o",
+        "ClearAllForwardings=yes",
         "-o",
         "ControlMaster=no",
         "-o",
@@ -362,9 +376,14 @@ def _run_ssh(
     *,
     map_old_forced_command: bool = False,
 ) -> tuple[str, str]:
+    # the vantage key is pinned with IdentitiesOnly: the operator's agent is
+    # never needed, so it is not passed on
+    env = os.environ.copy()
+    env.pop("SSH_AUTH_SOCK", None)
     try:
         completed = subprocess.run(
             argv,
+            env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

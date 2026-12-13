@@ -48,7 +48,7 @@ In `C:\ProgramData\ssh\sshd_config` (Windows OpenSSH), for the group the setup s
 
 ```
 Match Group newton-ad-collectors
-    ForceCommand powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\ProgramData\Newton\ad\collector.ps1
+    ForceCommand C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\ProgramData\Newton\ad\collector.ps1
 ```
 
 The group name above is a placeholder: a live check has to confirm the exact `Match` spelling Windows
@@ -59,7 +59,7 @@ OpenSSH accepts for a domain group before the setup script is generated.
 As the audit account, on the DC:
 
 ```
-powershell -NoProfile -File collector.ps1 > out.json
+C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -File collector.ps1 > out.json
 ```
 
 The document is on stdout; stderr carries only the refusal messages. Exit codes: 0 when a document

@@ -1702,14 +1702,16 @@ function ConvertTo-NewtonFilterText {
     param([string]$Text)
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($Text)
     $parts = @()
+    # Every byte outside printable ASCII is hex-escaped too (RFC 4515 lets
+    # any octet be escaped): a non-ASCII letter goes out as its UTF-8
+    # octets, never as one Latin-1 character per octet.
     foreach ($byte in $bytes) {
-        $character = [char]$byte
-        if (($character -eq '\') -or ($character -eq '*') -or ($character -eq '(') -or
-            ($character -eq ')') -or ($byte -eq 0)) {
+        if (($byte -lt 0x20) -or ($byte -ge 0x7F) -or ($byte -eq 0x5C) -or
+            ($byte -eq 0x2A) -or ($byte -eq 0x28) -or ($byte -eq 0x29)) {
             $parts += ('\{0:X2}' -f [int]$byte)
             continue
         }
-        $parts += [string]$character
+        $parts += [string][char]$byte
     }
     return ($parts -join '')
 }
@@ -3144,7 +3146,7 @@ function New-NewtonSchedulerAdapter {
         $definition.Settings.Enabled = $true
         $definition.Settings.StartWhenAvailable = $true
         $action = $definition.Actions.Create(0)
-        $action.Path = 'powershell.exe'
+        $action.Path = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
         $action.Arguments = $Arguments
         $trigger = $definition.Triggers.Create(1)
         $trigger.Enabled = $true

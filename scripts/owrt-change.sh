@@ -89,8 +89,11 @@ BACKUPS=${OWRT_BACKUP_DIR:-$STATE/backups}
 AUDIT=${OWRT_AUDIT_LOG:-$STATE/audit.log}
 PLANS=$STATE/plans
 PROG=/usr/libexec/newton/newton-router
-# ControlMaster/ControlPath off: every call must be a genuinely new connection, never a reused multiplexed one
-SSH=("$SSH_BIN" -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 -o ControlMaster=no -o ControlPath=none)
+# ControlMaster/ControlPath off: every call must be a genuinely new connection, never a reused multiplexed one.
+# SSH_HARDENING (both lanes): no ~/.ssh/config, no tty, no agent or X11 forwarding, no port forwards, no
+# host-key rewrite; the set mcp/newton_mcp/ssh_path.py SSH_HARDENING and adapters/ssh_cli.py pass.
+SSH_HARDENING=(-F /dev/null -T -o UpdateHostKeys=no -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes)
+SSH=("$SSH_BIN" "${SSH_HARDENING[@]}" -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 -o ControlMaster=no -o ControlPath=none)
 PASSES=3
 # State dirs whose PARENT (the directory one level up) is group- or world-writable
 # without the sticky bit let any local user plant a symlink the script then follows.
@@ -136,6 +139,9 @@ PORT=${OWRT_SSH_PORT:-22}; [[ $PORT =~ ^[0-9]+$ ]] || { echo "ERROR: OWRT_SSH_PO
 # The door is proved once, by the command's own hello: MCP reads and the verify rounds open later sessions
 # without a hello, so a router whose login state changes mid-command is covered only by that first proof.
 KEY_LANE=1
+# DROP_AGENT=1: the router ssh (r below) runs without SSH_AUTH_SOCK.  Scoped to that call only, so
+# OWRT_LOCAL_CHECK keeps the operator's environment (newton-vantage-run drops the agent itself).
+DROP_AGENT=0
 if [[ -n ${OWRT_SSH_PASSWORD_FILE:-} ]]; then
 	KEY_LANE=0
 	[[ -r $OWRT_SSH_PASSWORD_FILE ]] || { echo "ERROR: password file not readable" >&2; exit 1; }
@@ -143,16 +149,21 @@ if [[ -n ${OWRT_SSH_PASSWORD_FILE:-} ]]; then
 	ASKPASS=$TMPD/askpass
 	printf '#!/bin/sh\nexec cat %q\n' "$OWRT_SSH_PASSWORD_FILE" > "$ASKPASS"; chmod 700 "$ASKPASS"
 	export SSH_ASKPASS=$ASKPASS SSH_ASKPASS_REQUIRE=force DISPLAY=${DISPLAY:-x}
-	SSH=("$SSH_BIN" -o BatchMode=no -o "PreferredAuthentications=password,keyboard-interactive" -o NumberOfPasswordPrompts=1 -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 -o ControlMaster=no -o ControlPath=none)
+	# a password never needs the operator's agent
+	DROP_AGENT=1
+	SSH=("$SSH_BIN" "${SSH_HARDENING[@]}" -o BatchMode=no -o "PreferredAuthentications=password,keyboard-interactive" -o NumberOfPasswordPrompts=1 -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 -o ControlMaster=no -o ControlPath=none)
 else
 	# key mode: the key is pinned with IdentitiesOnly so ssh cannot fall back to an old plain key that is
-	# still authorised; the known-hosts file pins the router identity
+	# still authorised
 	if [[ -n ${OWRT_SSH_KEY:-} ]]; then
+		# the pinned key never needs the operator's agent; with no key file the agent may hold the only key
+		DROP_AGENT=1
 		SSH+=(-i "$OWRT_SSH_KEY" -o IdentitiesOnly=yes)
 	fi
-	if [[ -n ${OWRT_KNOWN_HOSTS:-} ]]; then
-		SSH+=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$OWRT_KNOWN_HOSTS")
-	fi
+fi
+# the known-hosts file pins the router identity on both lanes
+if [[ -n ${OWRT_KNOWN_HOSTS:-} ]]; then
+	SSH+=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$OWRT_KNOWN_HOSTS")
 fi
 # LC_ALL=C below: in a UTF-8 locale bash ranges like A-Z also match accented letters.
 PROXY_COMMAND_RE='^[A-Za-z0-9 _./:@%~=,+-]{1,512}$'
@@ -364,7 +375,13 @@ mask_secrets() {
 	oneline "$line"
 }
 die()  { log "ERROR: $*"; exit 1; }
-r()    { "${SSH[@]}" -p "$PORT" -- "$ROUTER" "$@"; }
+r() {
+	if (( DROP_AGENT )); then
+		env -u SSH_AUTH_SOCK "${SSH[@]}" -p "$PORT" -- "$ROUTER" "$@"
+	else
+		"${SSH[@]}" -p "$PORT" -- "$ROUTER" "$@"
+	fi
+}
 need_sid() { [[ ${1:-} =~ ^[0-9a-f]{32}$ ]] || die "malformed or missing session id"; }
 # true when this host's audit log records a CONFIRMED line for session $1
 confirmed_here() { [[ -r $AUDIT ]] && grep -qF -- " CONFIRMED session=$1 " "$AUDIT"; }
@@ -569,8 +586,8 @@ cmd=${1:-}; ROUTER=${2:-}; [[ -n $ROUTER ]] || { sed -n '2,33p' "$0"; exit 2; }
 # keeps a value that ssh could read as an option (a leading dash), a second
 # word (a space), a shell metacharacter or a newline out of the command
 # line; `--` before the destination tells ssh the next word is the host
-# whatever it looks like.  The user@ prefix is optional: a bare host or an
-# ssh_config alias still takes its user from ssh.
+# whatever it looks like.  The user@ prefix is optional: a bare host takes
+# ssh's default user (ssh runs with -F /dev/null, so no ssh_config alias).
 ( LC_ALL=C; [[ $ROUTER =~ ^([A-Za-z0-9_][A-Za-z0-9_.-]{0,31}@)?[A-Za-z0-9][A-Za-z0-9.:-]{0,252}$ ]] ) || die "router destination must look like [user@]host"
 
 # Ctrl-C or a TERM: say what the router does on its own and how to look.

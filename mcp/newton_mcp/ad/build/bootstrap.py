@@ -702,7 +702,7 @@ $block = @(
     '@@BLOCK_MARKER@@'
     'Match User @@BUILD_USER@@,@@NETBIOS@@\@@BUILD_USER@@'
     '    AuthorizedKeysFile @@KEYS_FILE_SLASH@@'
-    '    ForceCommand powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File @@HELPER_FILE@@'
+    '    ForceCommand C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File @@HELPER_FILE@@'
     '    PermitTTY no'
     '    AllowTcpForwarding no'
     '    PermitTunnel no'
@@ -829,7 +829,7 @@ Write-Host 'The VirtIO serial driver is installed and the QEMU guest agent is ru
 _STEP_RESTART = r"""
 Write-Host 'Step @@RESTART_STEP@@: the sshd restart'
 Unregister-ScheduledTask -TaskName $RestartTask -Confirm:$false -ErrorAction SilentlyContinue
-$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Restart-Service sshd -Force; Unregister-ScheduledTask -TaskName ''@@RESTART_TASK@@'' -Confirm:$false"'
+$action = New-ScheduledTaskAction -Execute 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -Argument '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Restart-Service sshd -Force; Unregister-ScheduledTask -TaskName ''@@RESTART_TASK@@'' -Confirm:$false"'
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds(8)
 $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
 Register-ScheduledTask -TaskName $RestartTask -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null

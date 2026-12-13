@@ -317,7 +317,7 @@ class Device:
     mgmt_interface: str = "lan"               # leash: changes to network.<mgmt_interface> are CRITICAL
     mgmt_zone: str = "lan"                    # leash: changes to the firewall zone named <mgmt_zone> are CRITICAL
     key_file: Path | None = None              # key-mode ssh identity (0600, owned by the server user)
-    known_hosts: Path | None = None           # key-mode ssh known-hosts file (syntax-checked only)
+    known_hosts: Path | None = None           # ssh known-hosts file, pinned in both auth modes (syntax-checked only)
     wan_zones: tuple[str, ...] = ("wan",)     # the device's WAN zones (policy/leash facts)
     experimental_readonly: bool = False
     vendor_write: bool = False                # a non-OpenWrt device may write
@@ -1929,10 +1929,18 @@ class NewtonService:
             ssh_binary = _ssh_path.resolve_ssh()
         except _ssh_path.SshNotFound as exc:
             raise NewtonError(str(exc)) from exc
-        args = [ssh_binary, "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ConnectTimeout=8", "-p", str(device.port)]
+        args = [ssh_binary, *_ssh_path.SSH_HARDENING, "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ConnectTimeout=8", "-p", str(device.port)]
         if device.proxy_command:
             args += ["-o", f"ProxyCommand={device.proxy_command}"]
+        # The host key is pinned in both auth modes.
+        if device.known_hosts:
+            args += ["-o", "StrictHostKeyChecking=yes",
+                     "-o", f"UserKnownHostsFile={device.known_hosts}"]
         env = os.environ.copy()
+        # A password or a key file never needs the operator's agent; with
+        # no key file the agent may hold the only key, so it stays.
+        if device.auth == "password" or device.key_file:
+            env.pop("SSH_AUTH_SOCK", None)
         askpass: str | None = None
         if device.auth == "password":
             with tempfile.NamedTemporaryFile("w", prefix="newton-askpass-", delete=False) as f:
@@ -1945,9 +1953,6 @@ class NewtonService:
             args += ["-o", "BatchMode=yes"]
             if device.key_file:
                 args += ["-i", str(device.key_file), "-o", "IdentitiesOnly=yes"]
-            if device.known_hosts:
-                args += ["-o", "StrictHostKeyChecking=yes",
-                         "-o", f"UserKnownHostsFile={device.known_hosts}"]
         # design 7.2: key mode sends the tokens unquoted (the router refuses
         # quotes and every token is inside its request charset); password
         # mode goes through root's shell, which must not glob `[0]`.

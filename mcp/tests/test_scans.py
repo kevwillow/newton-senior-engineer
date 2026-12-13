@@ -712,7 +712,8 @@ def test_run_marks_consent_used_before_runner_and_returns_enveloped_summary(
     assert "timed_out=0" in audit
 
 
-def test_vantage_runner_uses_pinned_argv_and_five_minute_timeout(tmp_path):
+def test_vantage_runner_uses_pinned_argv_and_five_minute_timeout(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/made-up-agent.sock")
     key = tmp_path / "key"
     known_hosts = tmp_path / "known_hosts"
     vantage = scans.Vantage(
@@ -736,7 +737,11 @@ def test_vantage_runner_uses_pinned_argv_and_five_minute_timeout(tmp_path):
     ssh_binary = resolve_ssh()
     scans.run_vantage(vantage, ["scan", "quick", "outside", "198.51.100.9"], run=fake_run)
     assert seen["argv"] == [
-        ssh_binary, "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ConnectTimeout=8",
+        ssh_binary,
+        # the same hardening as every OpenWrt ssh
+        "-F", "/dev/null", "-T", "-o", "UpdateHostKeys=no", "-o", "ForwardAgent=no",
+        "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
+        "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ConnectTimeout=8",
         "-o", "BatchMode=yes", "-o", "ProxyCommand=jump --to %h", "-i", str(key),
         "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
         "-o", f"UserKnownHostsFile={known_hosts}", "--", "newton@scan.example.invalid",
@@ -744,6 +749,8 @@ def test_vantage_runner_uses_pinned_argv_and_five_minute_timeout(tmp_path):
     ]
     assert seen["kwargs"]["timeout"] == 300
     assert seen["kwargs"]["stdin"] is subprocess.DEVNULL
+    # the vantage key is pinned with IdentitiesOnly: the operator's agent is not passed on
+    assert "SSH_AUTH_SOCK" not in seen["kwargs"]["env"]
 
 
 def test_grepable_parser_drops_hostnames_malformed_ports_and_bounds_10k_lines():

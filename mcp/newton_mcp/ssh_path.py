@@ -21,6 +21,19 @@ import os
 
 SSH_CANDIDATES: tuple[str, ...] = ("/usr/bin/ssh", "/bin/ssh")
 
+#: The options every OpenWrt and scan-vantage ssh carries, whatever its
+#: auth: no ~/.ssh/config, no tty, no agent or X11 forwarding, no port
+#: forwards and no host-key rewrite.  adapters/ssh_cli.py passes the same
+#: set; scripts/owrt-change.sh spells it out in bash.
+SSH_HARDENING: tuple[str, ...] = (
+    "-F", "/dev/null",
+    "-T",
+    "-o", "UpdateHostKeys=no",
+    "-o", "ForwardAgent=no",
+    "-o", "ForwardX11=no",
+    "-o", "ClearAllForwardings=yes",
+)
+
 
 class SshNotFound(RuntimeError):
     """No installed ssh exists in the small, fixed allowlist."""
