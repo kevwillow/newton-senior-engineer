@@ -1169,10 +1169,16 @@ def truncate(value: str | None, limit: int = 64 * 1024) -> tuple[str, bool]:
     return (value[:limit], len(value) > limit)
 
 
+def _no_redaction(text: str) -> str:
+    return text
+
+
 def scrub_read_text(
     tokens: list[str],
     out_raw: str,
     err_raw: str,
+    *,
+    redact: bool = True,
 ) -> tuple[str, str, bool]:
     """Apply bare-value protection and redaction before either truncation.
 
@@ -1189,8 +1195,9 @@ def scrub_read_text(
             get_value = out_raw[:-1] if has_nl else out_raw
             fp = _redact.fingerprint(get_path, get_value)
             out_raw = f"<redacted:{fp}>\n" if has_nl else f"<redacted:{fp}>"
-    out_san = _envelope.sanitise_text(out_raw, redact=_redact.redact_text, line_cap=_envelope.FIELD_CAP)
-    err_san = _envelope.sanitise_text(err_raw, redact=_redact.redact_text, line_cap=_envelope.FIELD_CAP)
+    redactor = _redact.redact_text if redact else _no_redaction
+    out_san = _envelope.sanitise_text(out_raw, redact=redactor, line_cap=_envelope.FIELD_CAP)
+    err_san = _envelope.sanitise_text(err_raw, redact=redactor, line_cap=_envelope.FIELD_CAP)
     return out_san.text, err_san.text, out_san.truncated or err_san.truncated
 
 
@@ -1885,10 +1892,10 @@ class NewtonService:
         }
 
     def _scrub_read(
-        self, tokens: list[str], out_raw: str, err_raw: str
+        self, tokens: list[str], out_raw: str, err_raw: str, *, redact: bool = True
     ) -> tuple[str, str, bool]:
         """Apply bare-value protection and redaction before either truncation."""
-        return scrub_read_text(tokens, out_raw, err_raw)
+        return scrub_read_text(tokens, out_raw, err_raw, redact=redact)
 
     def read(self, device_name: str, command: str) -> dict[str, Any]:
         device = self.device_for("newton_read", device_name)
@@ -1915,7 +1922,12 @@ class NewtonService:
         device = self.device_for("newton_read", device_name)
         nonce = os.urandom(8).hex()
         argv = ["hello", nonce]
-        return self._ssh_read(device, argv, f"{device_name}:hello", argv)
+        # The hello is a fixed line of Newton's own program that holds no
+        # secret (approval-key says present or missing), and only Newton's
+        # parsers read it.  The secret redactor reads approval-key as a
+        # secret option and drops the rest of the line, from= with it, so
+        # the hello is sanitised but not redacted.
+        return self._ssh_read(device, argv, f"{device_name}:hello", argv, redact=False)
 
     def _ssh_read(
         self,
@@ -1923,6 +1935,8 @@ class NewtonService:
         remote_argv: list[str],
         source: str,
         scrub_tokens: list[str],
+        *,
+        redact: bool = True,
     ) -> dict[str, Any]:
         """Run one router-program command over SSH; the output is enveloped."""
         try:
@@ -1967,7 +1981,7 @@ class NewtonService:
         except subprocess.TimeoutExpired as exc:
             out_raw = _timeout_text(exc.stdout)
             err_raw = _timeout_text(exc.stderr)
-            out_text, err_text, truncated = self._scrub_read(scrub_tokens, out_raw, err_raw)
+            out_text, err_text, truncated = self._scrub_read(scrub_tokens, out_raw, err_raw, redact=redact)
             err_msg = err_text or "read command timed out"
             return {
                 "exit_code": 124,
@@ -1981,7 +1995,7 @@ class NewtonService:
                     Path(askpass).unlink()
                 except OSError:
                     pass
-        out, err, truncated = self._scrub_read(scrub_tokens, cp.stdout or "", cp.stderr or "")
+        out, err, truncated = self._scrub_read(scrub_tokens, cp.stdout or "", cp.stderr or "", redact=redact)
         return {
             "exit_code": cp.returncode,
             "stdout": _envelope.envelope(source, out),

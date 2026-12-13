@@ -47,6 +47,13 @@ Two version numbers exist and are separate:
   result. A key given to a guest network with no Wi-Fi name sets nothing, so it gets no note.
 
 ### Fixed
+- A static route plan on an installed OpenWrt router is no longer refused every time. The router program's hello line
+  says `approval-key=present`; the secret redactor read that as a secret and dropped the rest of the line, including the
+  `from=` address the route guard needs, so the guard could never learn the address Newton reaches the router from.
+  The hello is now sanitised but not redacted (by design it emits no secret: `approval-key` reports only present or
+  missing). The tests had stubbed the hello with raw text; a new test reads it through the real ssh path. Measured on
+  the lab router: the same static-route plan was refused before the fix ("could not learn the address it reaches the
+  router from") and planned after it.
 - OpenWrt SSH in password mode now pins the router's host key when the inventory names a `known_hosts` file. The pin
   used to sit in the key-mode branch only, so a password-mode device ignored its `known_hosts`. Fixed on both lanes
   (the MCP read and `owrt-change.sh`).
