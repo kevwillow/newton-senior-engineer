@@ -47,6 +47,27 @@ Two version numbers exist and are separate:
   result. A key given to a guest network with no Wi-Fi name sets nothing, so it gets no note.
 
 ### Fixed
+- OpenWrt SSH in password mode now pins the router's host key when the inventory names a `known_hosts` file. The pin
+  used to sit in the key-mode branch only, so a password-mode device ignored its `known_hosts`. Fixed on both lanes
+  (the MCP read and `owrt-change.sh`).
+- Every OpenWrt SSH call (reads, `owrt-change.sh`, the scan vantage) now carries the same hardening the vendor lane
+  already had: `-F /dev/null` (no `~/.ssh/config`), `-T`, `UpdateHostKeys=no`, `ForwardAgent=no`, `ForwardX11=no`,
+  `ClearAllForwardings=yes`, and the operator's `SSH_AUTH_SOCK` is dropped whenever a key file or a password is used.
+  `newton-vantage-run` (the inside-vantage client checks) carries the same set. The agent is dropped for the router
+  ssh call only: `OWRT_LOCAL_CHECK` still runs in the operator's environment. A device whose `host` was an alias from
+  `~/.ssh/config` must now name the real host (and `proxy_command`) in the inventory, and a `proxy_command` that
+  logged in to its jump host through the agent must name its key with `-i`.
+- The Windows AD write helper's LDAP filter escape (`ConvertTo-NewtonFilterText`) now hex-escapes every byte outside
+  printable ASCII, as RFC 4515 allows. A name with a non-ASCII letter used to go out as one Latin-1 character per
+  UTF-8 byte (`é` became `Ã©`) and never matched, and control bytes other than NUL went out raw. Measured on Windows PowerShell 5.1:
+  the old function failed 4 of 8 cases, the new one passes all 11 cases of the probe (empty, all specials and a 4-byte
+  character added). The same probe now runs under PowerShell 7 in the test suite.
+- Every place Newton makes Windows run PowerShell (the sshd `ForceCommand` lines, the SYSTEM scheduled tasks of the
+  setup scripts, the build helper and the write helper, and the build helper's child process) names
+  `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe` instead of a bare `powershell.exe`; so do the
+  commands the Windows READMEs tell an operator to run. A DC set up
+  before this release keeps its old `ForceCommand` line (the setup leaves an existing Newton block alone) until the
+  block is removed and the setup is run again.
 - The Samba write helper now refuses a host whose NetBIOS name, realm or workgroup reads as empty or None. Before,
   it refused only when Samba's settings reader raised `KeyError`, and a None NetBIOS name or realm would have gone
   into the host name as the text "none". The reader was measured answering None for an option name it does not

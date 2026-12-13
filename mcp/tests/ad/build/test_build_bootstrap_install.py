@@ -102,6 +102,17 @@ def test_the_bootstrap_installs_k_the_device_and_the_helper_under_the_helpers_in
     assert "k.hex" not in script
 
 
+def test_every_powershell_start_in_the_bootstrap_is_the_full_path() -> None:
+    """Rendered, with single backslashes: a powershell.exe earlier on the
+    search path of the task or the shell is never the one that runs."""
+    full = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+    script = bootstrap.render_bootstrap(_the_plan(), "dc1", approval_salt=BUILD_SALT)
+    ends = [m.end() for m in re.finditer(r"powershell\.exe", script, re.IGNORECASE)]
+    assert len(ends) >= 2, ends
+    for end in ends:
+        assert script[end - len(full) : end] == full, script[end - 70 : end + 10]
+
+
 def test_the_install_root_is_protected_before_k_is_written_in_it() -> None:
     script = bootstrap.render_bootstrap(_the_plan(), "dc1", approval_salt=BUILD_SALT)
     protected = script.index("Protect-NewtonPath -Path $InstallRoot -Inheritance 'ContainerInherit, ObjectInherit'")

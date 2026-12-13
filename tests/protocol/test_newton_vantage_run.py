@@ -86,6 +86,7 @@ def _make_ssh(tmp_path: Path, rows, *, sleep_s=None):
         "for arg in \"$@\"; do block=\"${block}ARG $arg\n\"; done\n"
         "block=\"${block}END\n\"\n"
         "printf '%s' \"$block\" >>\"$NEWTON_FAKE_SSH_LOG\"\n"
+        "if [ -n \"${NEWTON_FAKE_SSH_ENVLOG:-}\" ]; then printf '%s\\n' \"${SSH_AUTH_SOCK-unset}\" >>\"$NEWTON_FAKE_SSH_ENVLOG\"; fi\n"
         "if [ -n \"${NEWTON_FAKE_SSH_SLEEP:-}\" ]; then sleep \"$NEWTON_FAKE_SSH_SLEEP\"; fi\n"
         "while [ \"$#\" -gt 0 ]; do\n"
         "  if [ \"$1\" = check ]; then break; fi\n"
@@ -679,6 +680,18 @@ def test_ssh_argv_is_exact_and_proxy_is_present_only_when_set(tmp_path):
     vantage = proxy_group["vantage"]
     expected = [
         calls[0][0],
+        # the hardening every OpenWrt and vantage ssh carries
+        "-F",
+        "/dev/null",
+        "-T",
+        "-o",
+        "UpdateHostKeys=no",
+        "-o",
+        "ForwardAgent=no",
+        "-o",
+        "ForwardX11=no",
+        "-o",
+        "ClearAllForwardings=yes",
         "-o",
         "ControlMaster=no",
         "-o",
@@ -716,6 +729,25 @@ def test_ssh_argv_is_exact_and_proxy_is_present_only_when_set(tmp_path):
     )
     assert result.returncode == 0
     assert not any(arg.startswith("ProxyCommand=") for arg in calls[0])
+
+
+def test_the_operator_agent_never_reaches_the_vantage_ssh(tmp_path, monkeypatch):
+    """The vantage key is pinned, so the agent is dropped."""
+    env_log = tmp_path / "ssh-env.log"
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/made-up-agent.sock")
+    monkeypatch.setenv("NEWTON_FAKE_SSH_ENVLOG", str(env_log))
+    result, calls = _run(
+        tmp_path,
+        [
+            "check guest canary|reply|PASS|reached|0",
+            "check guest dns|reply|PASS|resolved|0",
+        ],
+        [_group(tmp_path, [{"claim": 2, "kind": "client_dns"}])],
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    seen = env_log.read_text().splitlines()
+    assert len(seen) == len(calls) >= 2
+    assert set(seen) == {"unset"}
 
 
 # ---- VC-18: further review fixes ------------------------------------------

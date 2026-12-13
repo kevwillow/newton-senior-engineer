@@ -742,7 +742,7 @@ def test_the_windows_login_writes_the_key_and_the_sshd_block(
     )
     assert "Match User $($netbios)\\$OpsName" in windows_script
     assert (
-        "ForceCommand powershell.exe -NoProfile -NonInteractive "
+        "ForceCommand C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -NonInteractive "
         "-ExecutionPolicy Bypass -File C:\\ProgramData\\Newton\\ad\\write.ps1"
     ) in windows_script
     assert "PermitTTY no" in windows_script

@@ -471,7 +471,7 @@ $block = @(
     '# newton-ad build'
     'Match User newton-build,adbuild\newton-build'
     '    AuthorizedKeysFile C:/NewtonBuild/authorized_keys'
-    '    ForceCommand powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\ProgramData\Newton\ad-build\build.ps1'
+    '    ForceCommand C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\ProgramData\Newton\ad-build\build.ps1'
     '    PermitTTY no'
     '    AllowTcpForwarding no'
     '    PermitTunnel no'
@@ -549,7 +549,7 @@ if (-not $rule) {
 
 Write-Host 'Step 10: the sshd restart'
 Unregister-ScheduledTask -TaskName $RestartTask -Confirm:$false -ErrorAction SilentlyContinue
-$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Restart-Service sshd -Force; Unregister-ScheduledTask -TaskName ''Newton AD build sshd restart'' -Confirm:$false"'
+$action = New-ScheduledTaskAction -Execute 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -Argument '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Restart-Service sshd -Force; Unregister-ScheduledTask -TaskName ''Newton AD build sshd restart'' -Confirm:$false"'
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds(8)
 $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
 Register-ScheduledTask -TaskName $RestartTask -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
@@ -671,7 +671,7 @@ def test_the_forced_command_runs_the_helper(
 ) -> None:
     script = _render(golden_plan)
     assert (
-        "    ForceCommand powershell.exe -NoProfile -NonInteractive "
+        "    ForceCommand C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -NonInteractive "
         "-ExecutionPolicy Bypass -File C:\\ProgramData\\Newton\\ad-build\\build.ps1"
     ) in script
 
@@ -985,7 +985,7 @@ def test_the_sshd_restart_goes_through_a_system_task(
     script = _render(golden_plan)
     step = _step(script, 10)
     assert "Unregister-ScheduledTask -TaskName $RestartTask" in step
-    assert "New-ScheduledTaskAction -Execute 'powershell.exe'" in step
+    assert "New-ScheduledTaskAction -Execute 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'" in step
     assert "New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds(8)" in step
     assert "New-ScheduledTaskPrincipal -UserId 'SYSTEM'" in step
     assert "Register-ScheduledTask -TaskName $RestartTask" in step

@@ -264,7 +264,7 @@ def test_the_script_writes_the_sshd_block_once(script: str) -> None:
     assert "Match User $($netbios)\\newton-audit" in script
     assert "AuthorizedKeysFile __PROGRAMDATA__/Newton/ad/authorized_keys" in script
     assert (
-        "ForceCommand powershell.exe -NoProfile -NonInteractive "
+        "ForceCommand C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -NonInteractive "
         "-ExecutionPolicy Bypass -File C:\\ProgramData\\Newton\\ad\\collector.ps1"
     ) in script
     assert "PermitTTY no" in script

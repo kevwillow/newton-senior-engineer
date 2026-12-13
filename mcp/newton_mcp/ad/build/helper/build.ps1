@@ -3189,7 +3189,7 @@ $dir = Split-Path -Parent $CleanupScript
 if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir }
 [IO.File]::WriteAllText($CleanupScript, [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($CleanupB64)), (New-Object System.Text.UTF8Encoding $true))
 'cleanup script: ' + $CleanupScript + ', bytes ' + (Get-Item -LiteralPath $CleanupScript).Length
-$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + $CleanupScript)
+$action = New-ScheduledTaskAction -Execute 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + $CleanupScript)
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
 $principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
 $t = Register-ScheduledTask -TaskName $CleanupTask -Action $action -Settings $settings -Principal $principal
@@ -3366,7 +3366,7 @@ $dir = Split-Path -Parent $RestartScript
 if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir }
 [IO.File]::WriteAllText($RestartScript, [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($RestartB64)), (New-Object System.Text.UTF8Encoding $true))
 'restart script: ' + $RestartScript + ', bytes ' + (Get-Item -LiteralPath $RestartScript).Length
-$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + $RestartScript)
+$action = New-ScheduledTaskAction -Execute 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + $RestartScript)
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
 $principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
 $t = Register-ScheduledTask -TaskName $RestartTask -Action $action -Settings $settings -Principal $principal
@@ -5494,7 +5494,7 @@ function Invoke-NewtonScheduledTask {
         }
         Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue
     }
-    $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
+    $action = New-ScheduledTaskAction -Execute 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' `
         -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + $OpPath)
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 60)
     if ($AsSystem) {
@@ -5641,7 +5641,7 @@ function Invoke-NewtonStageOp {
         $result = [int]$task['result']
         $found = [string]$task['found']
     } else {
-        $null = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $opPath
+        $null = & 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $opPath
         $result = [int]$LASTEXITCODE
     }
     # A task still running holds its output file open, so it is not read

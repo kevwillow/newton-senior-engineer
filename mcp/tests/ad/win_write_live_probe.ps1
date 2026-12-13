@@ -7,7 +7,7 @@ param(
 # Run this on a real domain controller, under Windows
 # PowerShell 5.1, as the write account:
 #
-#     powershell.exe -NoProfile -ExecutionPolicy Bypass -File win_write_live_probe.ps1
+#     C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File win_write_live_probe.ps1
 #
 # It writes NOTHING.  It dot-sources the helper, builds the real LDAP
 # adapter and prints one JSON line per check:

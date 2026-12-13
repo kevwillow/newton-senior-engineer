@@ -158,7 +158,7 @@ if ($config -notlike ('*' + $BlockMarker + '*')) {
         $BlockMarker
         ("Match User $($netbios)\newton-audit")
         '    AuthorizedKeysFile __PROGRAMDATA__/Newton/ad/authorized_keys'
-        '    ForceCommand powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\ProgramData\Newton\ad\collector.ps1'
+        '    ForceCommand C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\ProgramData\Newton\ad\collector.ps1'
         '    PermitTTY no'
         '    AllowTcpForwarding no'
         '    X11Forwarding no'
@@ -205,7 +205,7 @@ Write-Host 'sshd accepted the configuration.'
 Write-Host 'Step 6: the sshd restart'
 Unregister-ScheduledTask -TaskName $RestartTask -Confirm:$false -ErrorAction SilentlyContinue
 if ($sshdChanged) {
-    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Restart-Service sshd -Force"'
+    $action = New-ScheduledTaskAction -Execute 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -Argument '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Restart-Service sshd -Force"'
     $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds(8)
     $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
     Register-ScheduledTask -TaskName $RestartTask -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null

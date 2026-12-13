@@ -1137,6 +1137,7 @@ def run_vantage(
         raise ScanError(str(exc)) from exc
     argv = [
         ssh_binary,
+        *ssh_path_module.SSH_HARDENING,
         "-o",
         "ControlMaster=no",
         "-o",
@@ -1163,6 +1164,10 @@ def run_vantage(
         vantage.destination,
         *command,
     ]
+    # the vantage key is pinned with IdentitiesOnly: the operator's agent
+    # is never needed, so it is not passed on
+    env = os.environ.copy()
+    env.pop("SSH_AUTH_SOCK", None)
     runner = subprocess.run if run is None else run
     return runner(
         argv,
@@ -1171,6 +1176,7 @@ def run_vantage(
         stdin=subprocess.DEVNULL,
         timeout=DURATION_CAP_S,
         check=False,
+        env=env,
     )
 
 

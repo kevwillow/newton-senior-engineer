@@ -179,7 +179,13 @@ def protocol(tmp_path):
                 sys.exit(255)
 
             try:
-                destination = next(i for i, arg in enumerate(sys.argv[1:], 1) if "@" in arg)
+                # the word after "--" is the destination; "@" is the fallback
+                # for a call with no "--" (an option such as a known-hosts
+                # path or a ProxyCommand may hold an "@" too)
+                if "--" in sys.argv[1:]:
+                    destination = sys.argv.index("--", 1) + 1
+                else:
+                    destination = next(i for i, arg in enumerate(sys.argv[1:], 1) if "@" in arg)
             except StopIteration:
                 print("stub ssh: destination not found", file=sys.stderr)
                 sys.exit(127)
@@ -188,6 +194,8 @@ def protocol(tmp_path):
                 calls.write(json.dumps(cmd) + "\\n")
             with (root / "ssh-argv.log").open("a") as argv_log:
                 argv_log.write(json.dumps(sys.argv) + "\\n")
+            with (root / "ssh-env.log").open("a") as env_log:
+                env_log.write(json.dumps(os.environ.get("SSH_AUTH_SOCK")) + "\\n")
             with (root / "ssh-proc.log").open("a") as proc_log:
                 proc_log.write(json.dumps({
                     "pid": os.getpid(),
@@ -3923,6 +3931,120 @@ def test_password_mode_carries_no_key_or_known_hosts_options(protocol, tmp_path)
         assert "IdentitiesOnly=yes" not in argv
         assert "StrictHostKeyChecking=yes" not in argv
         assert not any(arg.startswith("UserKnownHostsFile=") for arg in argv)
+
+
+# --- the host key pin and the ssh hardening on both lanes ---
+
+#: The options every ssh call of the script carries, on both lanes (the set
+#: adapters/ssh_cli.py and ssh_path.SSH_HARDENING pass).
+SSH_HARDENING = [
+    ["-F", "/dev/null"],
+    ["-T"],
+    ["-o", "UpdateHostKeys=no"],
+    ["-o", "ForwardAgent=no"],
+    ["-o", "ForwardX11=no"],
+    ["-o", "ClearAllForwardings=yes"],
+]
+
+
+def _password_file(tmp_path):
+    password_file = tmp_path / "password"
+    password_file.write_text("made-up-password\n")
+    password_file.chmod(0o600)
+    return str(password_file)
+
+
+def _has_run(argv, run):
+    return any(argv[i:i + len(run)] == run for i in range(len(argv)))
+
+
+def test_password_mode_pins_the_host_key_when_known_hosts_is_set(protocol, tmp_path):
+    """OWRT_KNOWN_HOSTS is honoured on the password lane too."""
+    known_hosts = str(protocol["root"] / "known_hosts")
+
+    result = run_status(protocol, extra_env={
+        "OWRT_SSH_PASSWORD_FILE": _password_file(tmp_path),
+        "OWRT_KNOWN_HOSTS": known_hosts,
+    })
+
+    assert result.returncode == 0, result.stdout
+    records = ssh_argv_records(protocol)
+    assert records
+    for argv in records:
+        assert "StrictHostKeyChecking=yes" in argv
+        assert f"UserKnownHostsFile={known_hosts}" in argv
+
+
+@pytest.mark.parametrize("lane", ["key", "password"])
+def test_every_ssh_call_carries_the_hardening(protocol, tmp_path, lane):
+    """No ~/.ssh/config, no tty, no forwarding, no host-key rewrite."""
+    if lane == "key":
+        extra = {"OWRT_SSH_KEY": str(protocol["root"] / "restricted-key")}
+    else:
+        extra = {"OWRT_SSH_PASSWORD_FILE": _password_file(tmp_path)}
+
+    result = run_status(protocol, extra_env=extra)
+
+    assert result.returncode == 0, result.stdout
+    records = ssh_argv_records(protocol)
+    assert records
+    for argv in records:
+        for run in SSH_HARDENING:
+            assert _has_run(argv, run), (run, argv)
+
+
+@pytest.mark.parametrize("lane", ["key", "password", "key-no-file"])
+def test_the_agent_socket_reaches_ssh_only_when_it_may_hold_the_key(protocol, tmp_path, lane):
+    """A key file or a password never needs the operator's agent."""
+    extra = {"SSH_AUTH_SOCK": "/tmp/made-up-agent.sock"}
+    if lane == "key":
+        extra["OWRT_SSH_KEY"] = str(protocol["root"] / "restricted-key")
+    elif lane == "password":
+        extra["OWRT_SSH_PASSWORD_FILE"] = _password_file(tmp_path)
+
+    result = run_status(protocol, extra_env=extra)
+
+    assert result.returncode == 0, result.stdout
+    seen = [json.loads(line) for line in (protocol["root"] / "ssh-env.log").read_text().splitlines()]
+    assert seen
+    want = "/tmp/made-up-agent.sock" if lane == "key-no-file" else None
+    assert all(value == want for value in seen), seen
+
+
+@pytest.mark.parametrize("lane", ["key", "password"])
+def test_the_agent_drop_is_scoped_to_ssh_and_the_local_check_keeps_the_agent(protocol, tmp_path, lane):
+    """The drop applies to the router ssh only, never to OWRT_LOCAL_CHECK."""
+    seen_by_check = tmp_path / "local-check-agent"
+    if lane == "key":
+        auth = {"OWRT_SSH_KEY": str(protocol["root"] / "restricted-key")}
+    else:
+        auth = {"OWRT_SSH_PASSWORD_FILE": _password_file(tmp_path)}
+    result = protocol["run"](extra_env={
+        **auth,
+        "SSH_AUTH_SOCK": "/tmp/made-up-agent.sock",
+        "OWRT_LOCAL_CHECK": f'printf "%s" "${{SSH_AUTH_SOCK-unset}}" > {seen_by_check}',
+    })
+
+    assert result.returncode == 0, result.stdout
+    assert seen_by_check.read_text() == "/tmp/made-up-agent.sock"
+    seen = [json.loads(line) for line in (protocol["root"] / "ssh-env.log").read_text().splitlines()]
+    assert seen and all(value is None for value in seen), seen
+
+
+def test_the_host_key_pin_is_two_option_pairs_before_the_destination(protocol, tmp_path):
+    """The pin is passed as -o pairs, before "--", on both lanes."""
+    known_hosts = str(protocol["root"] / "known_hosts")
+    for extra in ({"OWRT_SSH_KEY": str(protocol["root"] / "restricted-key")},
+                  {"OWRT_SSH_PASSWORD_FILE": _password_file(tmp_path)}):
+        protocol["ssh_argv"].write_text("")
+        result = run_status(protocol, extra_env={**extra, "OWRT_KNOWN_HOSTS": known_hosts})
+        assert result.returncode == 0, result.stdout
+        records = ssh_argv_records(protocol)
+        assert records
+        for argv in records:
+            head = argv[: argv.index("--")]
+            assert _has_run(head, ["-o", "StrictHostKeyChecking=yes"]), argv
+            assert _has_run(head, ["-o", f"UserKnownHostsFile={known_hosts}"]), argv
 
 
 # --- item 6b: OWRT_SSH_PROXY grammar (matches the python PROXY_COMMAND_RE) ---
