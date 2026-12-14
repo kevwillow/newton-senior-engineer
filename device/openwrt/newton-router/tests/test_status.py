@@ -391,6 +391,20 @@ def test_status_rule_10_no_txn_last_confirmed(router):
     assert res.err == ""
 
 
+def test_status_guard_unreloaded_is_never_rolled_back(router):
+    """The guard put the files back but its reload failed
+    (`unreloaded <sid> <reason>`): the running config is unknown, so the word
+    is `inconsistent`, never `rolled-back`."""
+    plan = applied(router)
+    drop_guard_pending(router)
+    write_restored(router, plan.sid, reason="deadline")
+    router.write("etc/newton/unreloaded", f"{plan.sid}\n")
+    assert router.guard_status() == f"unreloaded {plan.sid} deadline"
+    res, word, fields = status(router, plan.sid)
+    assert word == "inconsistent"
+    assert fields["guard"] == "other"
+
+
 # ---- rule 11: no txn, G = restored <SID> <reason> -> rolled-back --------
 
 

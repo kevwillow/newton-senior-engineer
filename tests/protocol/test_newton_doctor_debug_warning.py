@@ -187,3 +187,36 @@ def test_doctor_reads_only_the_owners_home(owner_env, owner_home, tmp_path):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "PASS claude-debug-logging" in result.stdout
+
+
+def test_the_installed_copy_keeps_what_its_checks_read_through_the_clean_reexec(tmp_path):
+    """Blind review B12: the installed copy re-executes itself under
+    env -i, and its allowlist dropped DEBUG, CLAUDE_CODE_DEBUG and SUDO_USER,
+    so the debug-logging check and the owner-home lookup could never see
+    them there.  The installed copy (seams off) is rendered here, with a
+    probe right after the re-exec that prints what survived it."""
+    import subprocess
+
+    text = DOCTOR.read_text()
+    assert "NEWTON_DOCTOR_SEAMS=1 " in text
+    text = text.replace("NEWTON_DOCTOR_SEAMS=1 ", "NEWTON_DOCTOR_SEAMS=0 ", 1)
+    call = '\treexec_with_clean_environment "$@"\n'
+    assert text.count(call) == 1
+    probe = (
+        'printf "DEBUG=%s CCD=%s SU=%s\\n" "${DEBUG-unset}" '
+        '"${CLAUDE_CODE_DEBUG-unset}" "${SUDO_USER-unset}"; exit 0\n'
+    )
+    installed = tmp_path / "newton-doctor"
+    installed.write_text(text.replace(call, call + "\t" + probe))
+    installed.chmod(0o755)
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "DEBUG": "1",
+        "CLAUDE_CODE_DEBUG": "1",
+        "SUDO_USER": "owner",
+    }
+
+    result = subprocess.run([str(installed)], env=env, capture_output=True, text=True)
+
+    assert "DEBUG=1 CCD=1 SU=owner" in result.stdout, result.stdout + result.stderr

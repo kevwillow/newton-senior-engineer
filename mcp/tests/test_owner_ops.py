@@ -293,6 +293,45 @@ def test_a_secret_named_option_is_refused(option: str) -> None:
     assert "secretvalue" not in str(caught.value)
 
 
+
+def _wireless_backup() -> Backup:
+    """The lab-r1 backup plus a Wi-Fi network that holds a key."""
+    backup = _backup()
+    backup.configs["wireless"] = {
+        "wifinet1": {
+            ".type": "wifi-iface",
+            ".name": "wifinet1",
+            ".anonymous": False,
+            "device": "radio0",
+            "mode": "ap",
+            "ssid": "newton-test",
+            "encryption": "psk2",
+            "key": "plaintext-wifi-key-1",
+        }
+    }
+    return backup
+
+
+def test_a_delete_of_a_section_that_holds_a_secret_is_refused() -> None:
+    """Blind review B3 (2026-12-12): a whole-section delete named no option,
+    so the secret check never ran, and the script's pre-checks and restore
+    carried every option of the section, the Wi-Fi key in plain text."""
+    with pytest.raises(OwnerScriptError) as caught:
+        owner_ops.parse_batch("delete wireless.wifinet1", _wireless_backup(), _device())
+    assert "LuCI" in str(caught.value)
+    assert "plaintext-wifi-key-1" not in str(caught.value)
+
+
+def test_the_checks_never_carry_a_secret_value() -> None:
+    """Defence in depth: whatever op reaches the pre-checks, a secret-named
+    option is refused there too, never written into the script."""
+    op = OwnerOp("delete", "wireless", "wifinet1", None, None, None)
+    with pytest.raises(OwnerScriptError) as caught:
+        owner_ops.preconditions([op], _wireless_backup())
+    assert "plaintext-wifi-key-1" not in str(caught.value)
+    with pytest.raises(OwnerScriptError):
+        owner_ops.inverse_ops([op], _wireless_backup())
+
 def test_a_bad_option_name_is_refused() -> None:
     with pytest.raises(OwnerScriptError):
         owner_ops.parse_batch(

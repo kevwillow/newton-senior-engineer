@@ -44,6 +44,8 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from .. import ssh_path
+
 # The key types that are kept.
 KEY_TYPES = (
     "ssh-ed25519",
@@ -190,8 +192,12 @@ def scan_host(host: str, runner: Runner) -> Scan:
     A failure never stops the run: the caller prints a plain line and
     keeps the placeholder.
     """
+    try:
+        keyscan = ssh_path.resolve_keyscan()
+    except ssh_path.SshNotFound:
+        return Scan(note="ssh-keyscan is not at /usr/bin/ssh-keyscan or /bin/ssh-keyscan")
     argv = [
-        "ssh-keyscan",
+        keyscan,
         "-T",
         SCAN_TIMEOUT,
         "-t",

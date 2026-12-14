@@ -7,3 +7,8 @@ lab/.results/
 
 # local working state: gate logs, reviews, handoffs (never committed)
 /internal/
+
+# Outside reviews never land in git; copies live in internal/.
+/docs/proposals/ad/REVIEW-1.5.md
+/docs/proposals/ad/research/spec-review-1.md
+REVIEW-*.md

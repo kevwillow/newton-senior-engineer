@@ -147,7 +147,8 @@ if [[ -n ${OWRT_SSH_PASSWORD_FILE:-} ]]; then
 	[[ -r $OWRT_SSH_PASSWORD_FILE ]] || { echo "ERROR: password file not readable" >&2; exit 1; }
 	[[ $(stat -c %a "$OWRT_SSH_PASSWORD_FILE") == 600 ]] || { echo "ERROR: password file must be mode 600" >&2; exit 1; }
 	ASKPASS=$TMPD/askpass
-	printf '#!/bin/sh\nexec cat %q\n' "$OWRT_SSH_PASSWORD_FILE" > "$ASKPASS"; chmod 700 "$ASKPASS"
+	# %q is bash quoting, so the askpass is a bash script (sh cannot read $'...')
+	printf '#!/bin/bash\nexec cat %q\n' "$OWRT_SSH_PASSWORD_FILE" > "$ASKPASS"; chmod 700 "$ASKPASS"
 	export SSH_ASKPASS=$ASKPASS SSH_ASKPASS_REQUIRE=force DISPLAY=${DISPLAY:-x}
 	# a password never needs the operator's agent
 	DROP_AGENT=1
@@ -315,6 +316,20 @@ load_secret_catalog() {
 	SECRET_CONTAINS_RE="(${SECRET_CONTAINS_WORDS%|})"
 	SECRET_ALLOW_RE=; [[ -z $SECRET_ALLOW_WORDS ]] || SECRET_ALLOW_RE="^(${SECRET_ALLOW_WORDS%|})$"
 }
+# allow_value_shown NAME REST: an allow name shows the value after its '='
+# (REST), except the on/off switch names (the same set as redact.py
+# _ALLOW_SWITCH_NAMES; test_secret_catalog pins the two equal): those show
+# it only when the whole rest of the line is one boolean word, bare or in
+# quotes, with only spaces or tabs after it (the rule of redact.py
+# _allow_switch_value_shown_at).  Anything else is masked with the name.
+allow_value_shown() {
+	local switch_names_re='^(passwordauth|rootpasswordauth|authoritative|rsn_preauth|no_ubusauth|auth_cache)$'
+	[[ $1 =~ $switch_names_re ]] || return 0
+	local v=$2
+	v=${v%"${v##*[! 	]}"}
+	if [[ ${#v} -ge 2 && ( ( $v == \'*\' ) || ( $v == \"*\" ) ) ]]; then v=${v:1:${#v}-2}; fi
+	[[ ${v,,} =~ ^(0|1|on|off|true|false|yes|no)$ ]]
+}
 mask_secrets() {
 	local line=$1
 	local i=0 len=${#line} ch n_eq=0 j name_end name_start NAME option lower pre_eq
@@ -361,7 +376,7 @@ mask_secrets() {
 				option=${option%+}; option=${option%-}; option=${option%^}
 				lower=${option,,}
 				lower=${lower//-/_}
-				if [[ -n $SECRET_ALLOW_RE && $lower =~ $SECRET_ALLOW_RE ]]; then
+				if [[ -n $SECRET_ALLOW_RE && $lower =~ $SECRET_ALLOW_RE ]] && allow_value_shown "$lower" "${line:i+1}"; then
 					:
 				elif [[ $lower =~ $SECRET_EXACT_RE || $lower =~ $SECRET_SUFFIX_RE || $lower =~ $SECRET_CONTAINS_RE ]]; then
 					pre_eq=${line:name_start:i-name_start}
@@ -488,6 +503,7 @@ handshake() {
 		log "unchecked profile"
 	fi
 	[[ ${H[guard-state]-} != failed ]] || die "the router's newton-guard is in state failed; fix the guard on the router before running changes"
+	[[ ${H[guard-state]-} != unreloaded ]] || die "the router's newton-guard put the last change's files back but could not reload them, so the running config is unknown; reboot the router (the boot loads the restored files), then run the change again"
 	if [[ $mode == plan ]]; then
 		[[ ${H[busy]-} == - || ${H[busy]-} == "${H[caller]-}" ]] || die "router busy with another change (owner $(oneline "${H[busy]:-?}")); wait for it or abort it first"
 	fi
@@ -1136,7 +1152,8 @@ apply)
 	fi
 	if (( confirm_refused == 1 || good < PASSES )); then
 		# failure branch (design 7.1): the router reverts on its own; wait, settle, check
-		sleep $(( deadline + 30 - SECONDS ))
+		wait_s=$(( deadline + 30 - SECONDS ))
+		(( wait_s > 0 )) && sleep "$wait_s"
 		st_full=; st_waited=0
 		while :; do
 			out=$(r "$PROG status $SID" </dev/null 2>/dev/null); src=$?

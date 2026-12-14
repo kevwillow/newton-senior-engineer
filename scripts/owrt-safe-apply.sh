@@ -28,13 +28,16 @@
 # Verified on OpenWrt 25.12.5 (2026-10-03): plain `ubus call uci apply '{"rollback":true}'`
 # from a shell returns "Invalid argument"; it only works with a ubus_rpc_session.
 set -u
+# The lock lives in /tmp, which every user of the router shares: what the
+# helper keeps there (the session id, the deadline) is readable by root only.
+umask 077
 
 # The helper is installed on the router as /usr/libexec/newton/newton-safe-apply.
-# On that path the environment is the router's own: NEWTON_RPCD_ROOT (the
-# test-root prefix) is dropped, the way newton-router drops it in production,
-# so only the test harness can set it.
+# On that path the environment is the router's own: every test path (the
+# NEWTON_* variables below) is dropped, the way newton-router drops them in
+# production, so only the test harness can set them.
 if [ "$0" = /usr/libexec/newton/newton-safe-apply ]; then
-	unset NEWTON_RPCD_ROOT
+	unset NEWTON_RPCD_ROOT NEWTON_LOCK NEWTON_UPTIME_FILE NEWTON_CONFIG_DIR NEWTON_FIREWALL_INIT
 fi
 
 SESSION_TIMEOUT=2700
@@ -164,8 +167,31 @@ cmd=${1:-}; shift 2>/dev/null
 case "$cmd" in
 stage)
 	[ -z "$(uci changes)" ] || die "uncommitted CLI changes exist (uci changes) — resolve them first"
+	# Two stages never judge and replace the lock at the same time: without
+	# this, one could remove the lock the other has just taken. newton-router
+	# already holds its program lock here; a helper run on its own takes this one.
+	if command -v flock >/dev/null 2>&1; then
+		[ ! -L "$LOCK.flock" ] || die "$LOCK.flock is a symlink: check what it is and remove it by hand"
+		exec 9>>"$LOCK.flock" || die "could not open $LOCK.flock"
+		# BusyBox flock has no -w: try -n once a second, at most 10 times
+		n=0
+		until flock -n 9; do
+			n=$((n + 1))
+			[ "$n" -lt 10 ] || die "could not take transaction lock"
+			sleep 1
+		done
+	fi
+	# A lock this user did not make (a symlink, a file, another user's
+	# directory) is never read, followed or removed.
+	# shellcheck disable=SC3067  # BusyBox ash, the router's shell, has test -O
+	if [ -L "$LOCK" ] || { [ -e "$LOCK" ] && ! { [ -d "$LOCK" ] && [ -O "$LOCK" ]; }; }; then
+		die "$LOCK is not a directory this user owns: check what it is and remove it by hand"
+	fi
 	if [ -d "$LOCK" ]; then
-		old=$(cat "$LOCK/sid" 2>/dev/null)
+		old=$(cat "$LOCK/sid" 2>/dev/null) || old=
+		# the id goes into ubus JSON and into paths: 32 lower-case hex or nothing
+		case "$old" in *[!0-9a-f]*) old= ;; esac
+		[ "${#old}" -eq 32 ] || old=
 		if [ -n "$old" ] && live "$old" && ! expired "$old"; then die "another transaction is open (session $old) — confirm or abort it first"; fi
 		[ -n "$old" ] && drop "$old"; rm -rf "$LOCK"   # stale: expired session, or rolled back automatically
 	fi

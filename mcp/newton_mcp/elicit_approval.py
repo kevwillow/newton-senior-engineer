@@ -113,8 +113,13 @@ def _terminal_hint(session_id: str) -> str:
     return f"sudo -u newton /usr/local/bin/newton-approve {session_id}"
 
 
-def _with_hint(message: str, session_id: str) -> str:
+def _with_hint(message: str, session_id: str, remaining: int = 0) -> str:
+    """The message, and the terminal command while the device is not
+    locked: newton-approve honours the same lock (blind review B19), so a
+    locked owner is never sent there."""
     safe = approve._sanitize_terminal_value(message).strip()
+    if remaining > 0:
+        return safe
     return f"{safe}; approve in your terminal: {_terminal_hint(session_id)}"
 
 
@@ -149,16 +154,13 @@ def _left(device_name: str, remaining: int) -> str:
 
 def _wrong(device_name: str, remaining: int, session_id: str) -> Outcome:
     message = f"wrong approval answer; {_left(device_name, remaining)}"
-    return Outcome("wrong", _with_hint(message, session_id))
+    return Outcome("wrong", _with_hint(message, session_id, remaining))
 
 
 def _locked(remaining: int, session_id: str) -> Outcome:
     minutes = max(1, math.ceil(remaining / 60))
-    message = (
-        f"too many wrong answers; try again in {minutes} min or approve in your terminal"
-    )
-    safe = approve._sanitize_terminal_value(message).strip()
-    return Outcome("locked", f"{safe}; {_terminal_hint(session_id)}")
+    message = f"too many wrong answers; try again in {minutes} min"
+    return Outcome("locked", _with_hint(message, session_id, remaining))
 
 
 def _approval_exists(session_id: str) -> bool:
@@ -671,11 +673,12 @@ async def _collect_locked(
             remaining = approval_proof.record_failure(device_name)
         except Exception:
             return _fallback("the failed approval could not be recorded", session_id)
-        return _fallback(
+        return Outcome("fallback", _with_hint(
             "answer came back too fast to be a person; it counted as a "
             f"wrong answer; {_left(device_name, remaining)}",
             session_id,
-        )
+            remaining,
+        ))
 
     try:
         data = result.data
@@ -759,25 +762,6 @@ async def _collect_locked(
     if grant_hours not in GRANT_HOURS_CHOICES:
         del key
         return _fallback("the grant length could not be checked", session_id)
-    if not high and grant_hours != "0":
-        try:
-            # The grant record stores K until it ends so a plan inside the
-            # grant can mint the same approval token without the secret.
-            grants.open_grant(
-                device_name,
-                classification.classes,
-                int(grant_hours),
-                key,
-                session_id,
-            )
-        except (OSError, ValueError):
-            return _fallback("the easy grant could not be opened", session_id)
-        record = grants.load_live_grant(device_name)
-        if record is None:
-            return _fallback("the easy grant could not be opened", session_id)
-        grant_note = _grant_note(
-            GRANT_OPENED_PREFIX, classification.classes, float(record["until"])
-        )
 
     try:
         approval_proof.record_success(device_name)
@@ -800,11 +784,51 @@ async def _collect_locked(
         del key
         return _fallback("the approval record could not be created", session_id)
 
-    del key
     try:
         approve.write_approval(session_id, approval)
-    except OSError:
+    except Exception:
+        del key
         return _fallback("the approval record could not be written", session_id)
+
+    # The grant opens only once the approval is on disk (cold review
+    # 2026-12-12): an approval that fails leaves no grant behind and never
+    # replaces a grant the device already had.  A grant that fails here
+    # leaves a valid approval, and the owner is told both.
+    grant_failed = False
+    if not high and grant_hours != "0":
+        opened = False
+        try:
+            # The grant record stores K until it ends so a plan inside the
+            # grant can mint the same approval token without the secret.
+            grants.open_grant(
+                device_name,
+                classification.classes,
+                int(grant_hours),
+                key,
+                session_id,
+            )
+            opened = True
+            record = grants.load_live_grant(device_name)
+            if record is None:
+                raise ValueError("the grant did not read back")
+            grant_note = _grant_note(
+                GRANT_OPENED_PREFIX, classification.classes, float(record["until"])
+            )
+        except Exception:
+            grant_failed, grant_note = True, ""
+            if opened:
+                try:
+                    grants.revoke_grant(device_name)
+                except Exception:
+                    grant_failed = "unknown"
+    del key
+    if grant_failed == "unknown":
+        message = ("approved, but the easy grant could not be checked; "
+                   "end it with newton_grant_off")
+    elif grant_failed:
+        message = "approved, but the easy grant could not be opened"
+    else:
+        message = "approved in the client dialog"
 
     if first_time:
         try:
@@ -830,7 +854,7 @@ async def _collect_locked(
 
     return Outcome(
         "approved",
-        "approved in the client dialog",
+        message,
         notice=notice,
         grant_note=grant_note,
     )

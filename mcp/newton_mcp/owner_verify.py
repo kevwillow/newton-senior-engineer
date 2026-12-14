@@ -12,7 +12,8 @@ to reuse.  Every check is mandatory:
   * the router is reachable (the fresh login works);
   * a rollback window is open (the change is waiting for confirmation);
   * the router still has the internet: the installed router program's
-    own check (ping 1.1.1.1, and openwrt.org resolved by the router)
+    own check (ping 1.1.1.1 and resolve openwrt.org through the router, or the
+    device's check_ping and check_name)
     passes.  The check waits for the router's own reload (the apply
     returns before netifd has taken the uplinks down) and retries
     until the router has the internet again;
@@ -780,6 +781,7 @@ def finish(
             deadline=deadline,
             now=now,
             sleep=sleep,
+            probes=noinstall_checks.internet_probes(device.check_ping, device.check_name),
         )
         if failure is not None:
             notes.append(failure)

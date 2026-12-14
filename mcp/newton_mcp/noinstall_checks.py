@@ -91,11 +91,13 @@ AUTO_APPLY_REASON = "Newton applies this itself"
 #: The start of the reason the plan shows when it does not.
 OWNER_SCRIPT_REASON = "this needs an owner script because "
 
-#: The internet probes every confirm runs first.  They are the ones the
-#: installed router program runs before every confirm (``cmd_verify``
-#: of ``newton-router``): ping 1.1.1.1, and openwrt.org resolved by the
-#: router itself.  A router without the internet confirms nothing, in
-#: the installed mode and here.
+#: The internet probes every confirm runs first, with their default
+#: targets.  They are the ones the installed router program runs before
+#: every confirm (``cmd_verify`` of ``newton-router``): ping 1.1.1.1, and
+#: openwrt.org resolved by the router itself.  The owner may name other
+#: targets per device (``check_ping``, ``check_name`` in the inventory).
+#: A router without the internet confirms nothing, in the installed mode
+#: and here.
 INTERNET_PROBES: tuple[tuple[str, ...], ...] = (
     ("ping", "1.1.1.1"),
     ("resolve", "openwrt.org", "127.0.0.1"),
@@ -1403,7 +1405,15 @@ def check_class_checks(
     return None
 
 
-def check_internet(session: RpcSession) -> str | None:
+def internet_probes(ping: str, name: str) -> tuple[tuple[str, ...], ...]:
+    """The internet probes for the device's own check targets."""
+    return (("ping", ping), ("resolve", name, "127.0.0.1"))
+
+
+def check_internet(
+    session: RpcSession,
+    probes: tuple[tuple[str, ...], ...] = INTERNET_PROBES,
+) -> str | None:
     """The internet check every confirm runs first.
 
     The probes are the ones the installed router program runs before
@@ -1414,7 +1424,7 @@ def check_internet(session: RpcSession) -> str | None:
     whether the check could not run or did not hold: a check that could
     not run is not a failed check, and the words say which one it was.
     """
-    for probe in INTERNET_PROBES:
+    for probe in probes:
         name, *args = probe
         result = run_probe(session, name, args)
         if result.passed is None:
@@ -1431,6 +1441,7 @@ def wait_for_internet(
     deadline: float,
     now: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
+    probes: tuple[tuple[str, ...], ...] = INTERNET_PROBES,
 ) -> str | None:
     """The internet check, once the router's own reload has finished.
 
@@ -1475,7 +1486,7 @@ def wait_for_internet(
         gap = try_at - now()
         if gap > 0:
             sleep(gap)
-        reason = check_internet(session)
+        reason = check_internet(session, probes)
         if reason is None:
             return None
         tries_left -= 1

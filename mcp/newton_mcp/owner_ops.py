@@ -365,10 +365,14 @@ def _parse_line(line: str, before: Any) -> OwnerOp:
                 "only set and delete may name a whole section"
             )
         if verb == "delete":
-            if _entry(before, config, section) is None:
+            entry = _entry(before, config, section)
+            if entry is None:
                 raise OwnerScriptError(
                     f"the section {config}.{section} does not exist on the router"
                 )
+            # the script checks and restores every option of a deleted
+            # section, so a section that holds a secret would carry it
+            _refuse_secret_options(entry)
             return OwnerOp("delete", config, section, None, None, None)
         section_type = raw_value
         if section_type is None:
@@ -700,6 +704,13 @@ def after_configs(
     return configs
 
 
+def _refuse_secret_options(entry: Mapping[str, Any]) -> None:
+    """Refuse a section whose options include a secret-named one."""
+    for name in entry:
+        if not name.startswith(".") and redact._looks_like_secret_option(name):
+            raise OwnerScriptError(SECRET_REFUSAL)
+
+
 def touched_units(ops: Sequence[OwnerOp], before: Any) -> set[Unit]:
     """Every unit the change touches.
 
@@ -760,6 +771,9 @@ def preconditions(
         if (config, section) in created:
             # the section itself must not be there: its options cannot be
             continue
+        if redact._looks_like_secret_option(option):
+            # a secret is never written into a script, as a check either
+            raise OwnerScriptError(SECRET_REFUSAL)
         current = _current(before, config, section, option)
         if current is None:
             checks.append((f"{config}.{section}.{option}", None))
@@ -879,6 +893,7 @@ def _restore_section(before: Any, op: OwnerOp) -> list[OwnerOp]:
     section_type = entry.get(".type")
     if not isinstance(section_type, str) or not section_type:
         return []
+    _refuse_secret_options(entry)
     index = _section_index(before, op.config, op.section)
     sid = str(getattr(before, "sid", "") or "")
     stem = sid[:8] if sid else "00000000"

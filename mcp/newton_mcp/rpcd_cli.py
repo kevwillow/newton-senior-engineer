@@ -310,7 +310,6 @@ def _owner_approval(
             program=PROGRAM,
             level=level,
             proof_prompt=proof_prompt,
-            lockout=True,
         )
         if not ok:
             return False, refusal

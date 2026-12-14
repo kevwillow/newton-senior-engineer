@@ -480,6 +480,8 @@ def plan(
     diff = owner_ops.render_diff(ops, backup)
     restore_diff = owner_ops.render_diff(restore_ops, backup)
     facts = section_facts(backup)
+    # what depends on the sections the change touches (1.6.6); never raises
+    blast_radius = svc._blast_radius(device_name, diff, facts)
     try:
         decision = policy.classify(device, uci_batch, diff, facts)
     except ValueError as exc:
@@ -538,6 +540,8 @@ def plan(
         "not_verified": not_verified(stored_explanation),
         "ops": [list(op) for op in owner_ops.to_script_ops(ops)],
         **_no_install_literals(),
+        # what depends on the change (1.6.6); hash-bound (plan.py)
+        "blast_radius": blast_radius,
     }
     apply_record["plan_hash"] = _server.compute_plan_hash(apply_record)
 
@@ -599,6 +603,7 @@ def plan(
         "what_this_does": consequences.describe(uci_batch),
         "reasons": reasons,
         "risk": risk,
+        "blast_radius": envelope.envelope(f"{device_name}:blast", "\n".join(blast_radius)),
         "reboot_line": REBOOT_LINE.format(window_s),
         "not_verified": apply_record["not_verified"],
         "next_step": next_step(device_name, sid),

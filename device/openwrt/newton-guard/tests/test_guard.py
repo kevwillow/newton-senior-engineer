@@ -282,6 +282,74 @@ def test_restore_byte_identical_and_quarantine(router):
     assert run_guard(router, "status").stdout == "restored txn-0001 manual\n"
 
 
+# ---- a failed reload is never reported as restored ----
+
+
+def test_a_failed_reload_reports_unreloaded_not_restored(router):
+    """The files are back, but the running config may not be: say so."""
+    before = snapshot(router)
+    arm(router)
+    change_config(router)
+    (router / "control/reload-fails").write_text("")
+    result = run_guard(router, "restore", "manual")
+    assert (result.returncode, result.stdout) == (0, "unreloaded txn-0001 manual\n")
+    assert snapshot(router) == before  # the files are restored all the same
+    assert calls(router, "reload") == ["reload"]
+    assert run_guard(router, "status").stdout == "unreloaded txn-0001 manual\n"
+    assert any("reload failed txn=txn-0001" in line for line in calls(router, "logger"))
+    assert not (router / "etc/newton/pending").exists()
+
+
+def test_the_unreloaded_signal_stays_until_the_next_arm(router):
+    arm(router)
+    change_config(router)
+    (router / "control/reload-fails").write_text("")
+    run_guard(router, "restore", "manual")
+    assert run_guard(router, "status").stdout == "unreloaded txn-0001 manual\n"
+    assert run_guard(router, "status").stdout == "unreloaded txn-0001 manual\n"
+    (router / "control/reload-fails").unlink()
+    arm(router, txn="txn-0002")
+    assert run_guard(router, "status").stdout.startswith("pending txn-0002 ")
+    assert not (router / "etc/newton/unreloaded").exists()  # pending hides it in status
+
+
+def test_a_later_good_restore_clears_the_unreloaded_signal(router):
+    """The retry after a crash between the marker and last_revert: the
+    change is still pending and a marker for it exists (arm cannot have
+    cleared it), and this restore's reload works, so the marker goes."""
+    arm(router)
+    change_config(router)
+    (router / "etc/newton/unreloaded").write_text("txn-0001\n")
+    result = run_guard(router, "restore", "manual")
+    assert result.stdout == "restored txn-0001 manual\n"
+    assert not (router / "etc/newton/unreloaded").exists()
+    assert run_guard(router, "status").stdout == "restored txn-0001 manual\n"
+
+
+def test_the_boot_restore_never_says_unreloaded(router):
+    """A boot restore runs no reload: the boot itself loads the restored files."""
+    arm(router)
+    change_config(router)
+    (router / "control/reload-fails").write_text("")
+    result = run_guard(router, "boot")
+    assert result.stdout == "restored txn-0001 boot\n"
+    assert calls(router, "reload") == []
+
+
+def test_a_boot_clears_the_unreloaded_signal(router):
+    """A boot loads the restored files, so the running config is the
+    restored one again: the next status says restored, not unreloaded."""
+    arm(router)
+    change_config(router)
+    (router / "control/reload-fails").write_text("")
+    run_guard(router, "restore", "manual")
+    assert run_guard(router, "status").stdout == "unreloaded txn-0001 manual\n"
+    result = run_guard(router, "boot")
+    assert result.stdout == "restored txn-0001 manual\n"
+    assert not (router / "etc/newton/unreloaded").exists()
+    assert run_guard(router, "status").stdout == "restored txn-0001 manual\n"
+
+
 def test_restore_twice_and_unchanged_files_not_rewritten(router):
     arm(router)
     cfg = router / "etc/config"
@@ -753,6 +821,50 @@ def test_crash_safety_restore(router, tmp_path, recovery):
         assert locations == 1
         assert not (root / "etc/newton/pending").exists()
     assert finished is not None
+
+
+def test_crash_safety_a_failed_reload_never_says_restored(router, tmp_path):
+    """A crash at any point of a restore whose reload fails never leaves a
+    status that says restored: the marker is written before last_revert."""
+    template = prepared_changed(router, tmp_path, "unreloaded-template")
+    (template / "control/reload-fails").write_text("")
+    finished = None
+    for point in range(1, 301):
+        root = fresh_copy(template, tmp_path, f"unreloaded-{point}")
+        result = run_guard(root, "restore", "manual", crash=point)
+        # the marker is written first: last_revert never exists without it
+        if (root / "etc/newton/last_revert").exists():
+            assert (root / "etc/newton/unreloaded").exists(), point
+        status = run_guard(root, "status").stdout
+        assert not status.startswith("restored"), (point, status)
+        if result.returncode != -9:
+            assert result.stdout == "unreloaded txn-0001 manual\n"
+            finished = point
+            break
+    assert finished is not None and finished > 1
+
+
+def test_crash_safety_an_arm_over_unreloaded_never_says_restored(router, tmp_path):
+    """A crash at any point of an arm that follows a restore whose reload
+    failed never leaves a status that says restored: arm removes last_revert
+    before its unreloaded marker."""
+    template = prepared_changed(router, tmp_path, "arm-unreloaded-template")
+    (template / "control/reload-fails").write_text("")
+    assert run_guard(template, "restore", "manual").stdout == "unreloaded txn-0001 manual\n"
+    (template / "control/reload-fails").unlink()
+    finished = None
+    for point in range(1, 301):
+        root = fresh_copy(template, tmp_path, f"arm-unreloaded-{point}")
+        result = run_guard(root, "arm", "txn-0002", "60", crash=point)
+        if (root / "etc/newton/last_revert").exists():
+            assert (root / "etc/newton/unreloaded").exists(), point
+        status = run_guard(root, "status").stdout
+        assert not status.startswith("restored"), (point, status)
+        if result.returncode != -9:
+            assert result.returncode == 0
+            finished = point
+            break
+    assert finished is not None and finished > 2
 
 
 def test_crash_safety_confirm_and_boot(router, tmp_path):

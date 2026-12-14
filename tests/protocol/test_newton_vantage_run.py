@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import sys
 import os
 import re
 import stat
@@ -133,8 +135,16 @@ def _run(tmp_path: Path, rows, groups, *, sid=SID, version=1, check_timeout_s=No
     )
     if not unset_spec_dir:
         env["NEWTON_VANTAGE_SPEC_DIR"] = str(spec_dir)
+    # the runner takes ssh from /usr/bin/ssh or /bin/ssh only, never PATH
+    # (blind review B14): the fake is bind-mounted over /usr/bin/ssh in a
+    # user+mount namespace, the way tests/protocol/test_owrt_change.py does
+    _unshare_or_skip()
     result = subprocess.run(
-        [str(RUNNER), sid],
+        [
+            "unshare", "-Urm", "--", "bash", "-c",
+            'mount --bind "$1" /usr/bin/ssh && shift && exec "$@"',
+            "_", str(tmp_path / "fake-bin" / "ssh"), str(RUNNER), sid,
+        ],
         text=True,
         capture_output=True,
         env=env,
@@ -142,6 +152,27 @@ def _run(tmp_path: Path, rows, groups, *, sid=SID, version=1, check_timeout_s=No
     )
     calls = _calls(log_path)
     return result, calls
+
+
+def _unshare_or_skip():
+    unshare = shutil.which("unshare")
+    if unshare is None:
+        pytest.skip("unshare is unavailable; cannot bind-mount a fake ssh over /usr/bin/ssh")
+    probe = subprocess.run([unshare, "-Urm", "true"], text=True, capture_output=True, timeout=10)
+    if probe.returncode != 0:
+        pytest.skip(f"unshare -Urm is unavailable: {probe.stderr.strip()}")
+
+
+def test_an_ssh_on_path_is_never_used(tmp_path):
+    """Blind review B14: with no fake at /usr/bin/ssh, the PATH fake is
+    never called; the runner uses the host's real /usr/bin/ssh or says
+    ssh-missing."""
+    env, log_path = _make_ssh(tmp_path, ["check guest canary|reply|PASS|reached|0"])
+    spec_dir, _ = _write_spec(tmp_path, [_group(tmp_path, [{"claim": 1, "kind": "client_dns"}])])
+    env["NEWTON_VANTAGE_SPEC_DIR"] = str(spec_dir)
+    env["PATH"] = str(tmp_path / "fake-bin")   # only the fake is on PATH
+    subprocess.run([sys.executable, str(RUNNER), SID], text=True, capture_output=True, env=env, timeout=60)
+    assert _calls(log_path) == []
 
 
 def _calls(log_path: Path):

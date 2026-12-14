@@ -4,6 +4,7 @@ lab/pulsar.example.toml, and that file carries no secrets or machine paths."""
 from __future__ import annotations
 
 import hashlib
+import gzip
 import io
 import re
 import tarfile
@@ -20,8 +21,10 @@ SCEN_DIR = LAB_DIR / "scenarios-pulsar"
 
 
 def _synthetic_archive() -> bytes:
+    """The same bytes on every call: the gzip header's mtime is fixed at 0, so a
+    slow box that crosses a second between two calls still gets one hash."""
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+    with tarfile.open(fileobj=buf, mode="w") as tf:
         for name in ("etc/config/network", "etc/config/firewall",
                      "etc/config/system", "etc/config/dropbear",
                      "etc/dropbear/authorized_keys", "etc/newton/device-id",
@@ -31,7 +34,7 @@ def _synthetic_archive() -> bytes:
             ti = tarfile.TarInfo(name)
             ti.size = len(data)
             tf.addfile(ti, io.BytesIO(data))
-    return buf.getvalue()
+    return gzip.compress(buf.getvalue(), mtime=0)
 
 
 @pytest.fixture

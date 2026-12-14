@@ -1347,6 +1347,37 @@ def _scan_line(host: str, keytype: str, blob: str) -> str:
     return f"{host} {keytype} {blob}\n"
 
 
+KEYSCAN = "/usr/bin/ssh-keyscan"
+
+
+@pytest.fixture(autouse=True)
+def _fixed_keyscan(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ssh-keyscan comes from a fixed path (blind review B14); the tests
+    never depend on this host having one."""
+    from newton_mcp import ssh_path
+
+    import functools
+
+    monkeypatch.setattr(ssh_path, "resolve_keyscan", functools.cache(lambda: KEYSCAN))
+
+
+def test_no_keyscan_at_a_fixed_path_is_a_failed_scan_never_a_path_lookup(monkeypatch) -> None:
+    from newton_mcp import ssh_path
+    from newton_mcp.ad import hostkeys
+
+    import functools
+
+    @functools.cache
+    def missing() -> str:
+        raise ssh_path.SshNotFound("no ssh-keyscan")
+
+    monkeypatch.setattr(ssh_path, "resolve_keyscan", missing)
+    runner = FakeKeyscan({})
+    scan = hostkeys.scan_host(f"dc1.{DOMAIN}", runner)
+    assert runner.calls == []
+    assert "ssh-keyscan" in scan.note and not scan.keys
+
+
 class FakeKeyscan:
     """A fake ssh-keyscan: it answers from a table and never touches a network.
 
@@ -1401,8 +1432,8 @@ def test_the_scan_is_one_ssh_keyscan_per_controller_with_an_argument_list(keyfil
 
     assert code == 0
     assert runner.calls == [
-        ["ssh-keyscan", "-T", "5", "-t", "ed25519,ecdsa,rsa", "-p", "22", f"dc1.{DOMAIN}"],
-        ["ssh-keyscan", "-T", "5", "-t", "ed25519,ecdsa,rsa", "-p", "22", f"dc2.{DOMAIN}"],
+        [KEYSCAN, "-T", "5", "-t", "ed25519,ecdsa,rsa", "-p", "22", f"dc1.{DOMAIN}"],
+        [KEYSCAN, "-T", "5", "-t", "ed25519,ecdsa,rsa", "-p", "22", f"dc2.{DOMAIN}"],
     ]
     assert all(timeout > 0 for timeout in runner.timeouts)
 

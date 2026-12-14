@@ -3,7 +3,7 @@
 1.4 lets Newton change an existing domain. 1.5 lets Newton build a new one: a fresh Windows Server 2025 becomes a
 hardened forest root, optionally with a replica DC, from one plan the owner approves once, with a fresh yes before
 every stage that cannot be undone. Nothing here is built. Task 0 measurements: `MEASURED-1.5.md`. Revision 2 answers
-the cold review in `REVIEW-1.5.md`.
+a cold review (kept out of the repository).
 
 ## Decided
 

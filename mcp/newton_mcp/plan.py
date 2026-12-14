@@ -17,7 +17,9 @@ so it is part of what an approval binds.  It covers ``checks`` too
 when the record carries it: the list of checks says what Newton checks
 after the change, so it is part of the sealed plan.  It covers ``recipe``
 too when the record carries it: the recipe says which file the plan came
-from, and the owner approved that recipe.  Creation time and
+from, and the owner approved that recipe.  It covers ``blast_radius``
+and, with it, ``backup_path`` when the record carries the block: the
+owner is shown both.  Creation time and
 any non-listed bookkeeping are metadata.  Canonical JSON uses
 lexicographically sorted keys, no insignificant whitespace, UTF-8 text,
 and JSON's normal escaping rules with non-ASCII characters left
@@ -104,6 +106,15 @@ def canonical_plan_json(record: Mapping[str, Any]) -> str:
     # on disk would stop verifying.
     if "recipe" in record:
         payload["recipe"] = record["recipe"]
+    # The blast radius (1.6.6): the lines the owner is shown about what
+    # depends on the change, and with them the backup path the recovery
+    # card prints.  Design ruling 4: both are bound when
+    # present.  The backup path is bound only together with the block:
+    # every record on disk already carries an unbound backup_path, and
+    # binding it alone would stop all of them verifying.
+    if "blast_radius" in record:
+        payload["blast_radius"] = record["blast_radius"]
+        payload["backup_path"] = record.get("backup_path")
     return json.dumps(
         payload,
         ensure_ascii=False,

@@ -154,6 +154,7 @@ def test_uninstall_full(setup_env, tmp_path):
     for path in ("etc/newton/device-id",
                  "etc/newton/profile",
                  "etc/newton/zones",
+                 "etc/newton/checks",
                  "etc/newton/approve.key"):
         assert path not in snap, "%s still present" % path
 

@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -570,6 +569,18 @@ def _execute(spec: RunSpec, ssh_path: str) -> bool:
     return all(outcome.status == "PASS" for _claim, outcome in outcomes)
 
 
+#: ssh is taken from a fixed list, never through PATH (the same rule as
+#: the MCP server's ssh_path module; this runner uses the standard library only).
+SSH_CANDIDATES = ("/usr/bin/ssh", "/bin/ssh")
+
+
+def _fixed_ssh() -> str | None:
+    for candidate in SSH_CANDIDATES:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     try:
@@ -585,7 +596,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise SpecError("bad-spec-dir")
         spec_path = Path(spec_dir_text) / f"{sid}.json"
         spec = _read_spec(spec_path, sid)
-        ssh_path = shutil.which("ssh")
+        ssh_path = _fixed_ssh()
         if ssh_path is None:
             raise SpecError("ssh-missing")
         return 0 if _execute(spec, ssh_path) else 1

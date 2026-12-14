@@ -1382,6 +1382,35 @@ profile_value() {
 	fi
 }
 
+# check_targets_value: the owner's check targets from etc/newton/checks
+# (newton-router-setup writes it): CK_PING, an IPv4 or IPv6 address the
+# verify pings, and CK_NAME, a host name the router resolves through its
+# own dnsmasq.  A missing file or a value that is not an address or a host
+# name keeps the default (1.1.1.1, openwrt.org): the check never runs an
+# option or a word the owner did not write.
+check_targets_value() {
+	local k v rest
+	CK_PING=1.1.1.1
+	CK_NAME=openwrt.org
+	[ -r "$R/etc/newton/checks" ] || return 0
+	while read -r k v rest; do
+		[ -z "$rest" ] && [ -n "$v" ] || continue
+		case "$k" in
+			ping)
+				case "$v" in *[!0-9A-Fa-f.:]*|[!0-9A-Fa-f]*) continue ;; esac
+				case "$v" in *.*|*:*) ;; *) continue ;; esac
+				[ "${#v}" -le 45 ] || continue
+				CK_PING=$v
+				;;
+			name)
+				case "$v" in *[!A-Za-z0-9.-]*|[!A-Za-z0-9]*) continue ;; esac
+				[ "${#v}" -le 100 ] || continue
+				CK_NAME=$v
+				;;
+		esac
+	done < "$R/etc/newton/checks"
+}
+
 # guard_state_value: first word of newton-guard status, failed when it cannot run.
 guard_state_value() {
 	GS_OUT=failed
@@ -1493,7 +1522,7 @@ cmd_hello() {
 		'') agentv=0 ;;
 		*) agentv=1 ;;
 	esac
-	printf 'hello %s api=1 version=1.3.5 mode=%s prog=%s helper=%s guard=%s init=%s device=%s profile=%s approval-key=%s guard-state=%s busy=%s caller=%s role=%s door=%s tty=%s agent=%s from=%s\n' \
+	printf 'hello %s api=1 version=1.3.7 mode=%s prog=%s helper=%s guard=%s init=%s device=%s profile=%s approval-key=%s guard-state=%s busy=%s caller=%s role=%s door=%s tty=%s agent=%s from=%s\n' \
 		"$nonce" "$MODE_STR" "$prog" "$helper" "$guard" "$init" "$device" "$profile" "$key" "$gstate" "$busy" "$CALLER" "$ROLE" "$DOOR" "$ttyv" "$agentv" "$FROM_ADDR"
 	if [ "$DOOR" = ssh ]; then
 		hello_record "$nonce"
@@ -1662,6 +1691,9 @@ hmac() {
 	# shellcheck disable=SC2059  # format is generated octal escapes only
 	inner=$( { printf "$ik"; printf '%s' "$msg"; } | sha256sum )
 	inner=${inner%% *}
+	# an inner digest that is not 64 long (sha256sum could not run) prints
+	# nothing: the outer hash of an empty inner is the same for every message
+	[ "${#inner}" -eq 64 ] || return 1
 	ib=$(hex2fmt "$inner" 0)
 	# shellcheck disable=SC2059  # formats are generated octal escapes only
 	outer=$( { printf "$ok"; printf "$ib"; } | sha256sum )
@@ -1715,12 +1747,19 @@ check_approval_window() {
 
 # check_approval SID TOKEN NBF EXP CODES DIGEST: apply-time approval refusal order.
 check_approval() {
-	local sid="$1" token="$2" nbf="$3" exp="$4" codes="$5" digest="$6"
+	local sid="$1" token="$2" nbf="$3" exp="$4" codes="$5" digest="$6" want got
 	[ "$token" != none ] || fail needs-approval 3 "$codes"
 	approval_key_value || fail approval-key-missing 3
 	check_approval_window "$nbf" "$exp"
 	approval_token "$digest" "$nbf" "$exp"
-	[ "$TOKEN_OUT" = "$token" ] || fail bad-approval 3
+	# The two tokens are compared through keyed digests (cold review
+	# 2026-12-12): a string compare stops at the first byte that differs,
+	# and the digest of a near-miss token shares no prefix with the right
+	# one, so the time of the compare says nothing about the token.  A
+	# digest that is not 64 characters (hmac could not run) is a refusal.
+	want=$(hmac "$KEY_HEX" "$TOKEN_OUT")
+	got=$(hmac "$KEY_HEX" "$token")
+	[ "${#TOKEN_OUT}" -eq 64 ] && [ "${#want}" -eq 64 ] && [ "$want" = "$got" ] || fail bad-approval 3
 }
 
 # leash_show SHOWFILE STDERRFILE TARGET [STAGED-DIR]: read one UCI view. A
@@ -2359,7 +2398,8 @@ leash_classify() {
 		function leash_type_rules(key, cfg, sec, typ, nam, wh) {
 			if (cfg == "network") {
 				if (typ == "interface" && (st_name[key] == mgif || cm_name[key] == mgif)) fire("mgmt-interface", wh)
-				if (typ == "device" || typ == "bridge-vlan") fire("bridge-member", wh)
+				# every layer-2 type, bridge (DSA) and swconfig alike, as BRIDGE_SECTION_TYPES in the host policy.py
+				if (typ == "device" || typ == "bridge-vlan" || typ == "switch" || typ == "switch_vlan" || typ == "switch_port") fire("bridge-member", wh)
 				if ((typ == "route" || typ == "route6") && (((key, "interface") in sv && sv[key, "interface"] == mgif) || ((key, "interface") in cv && cv[key, "interface"] == mgif))) fire("mgmt-route", wh)
 				# no type in either view, or an anonymous selector whose
 				# real name cannot be learned (the firewall half comes next
@@ -3163,8 +3203,9 @@ cmd_verify() {
 	set -- $applied
 	boot_applied=${3-}
 	[ "$BOOT_ID_OUT" = "$boot_applied" ] || fail not-applied 1
-	run_bounded 10 "$PING" -c1 -W3 1.1.1.1 || verify_fail 'verify: ping -c1 -W3 1.1.1.1 failed'
-	run_bounded 10 "$NSLOOKUP" openwrt.org 127.0.0.1 || verify_fail 'verify: nslookup openwrt.org 127.0.0.1 failed'
+	check_targets_value
+	run_bounded 10 "$PING" -c1 -W3 "$CK_PING" || verify_fail "verify: ping -c1 -W3 $CK_PING failed"
+	run_bounded 10 "$NSLOOKUP" "$CK_NAME" 127.0.0.1 || verify_fail "verify: nslookup $CK_NAME 127.0.0.1 failed"
 	need_dhcp_value "$need_dhcp"
 	verify_dhcp "$NEED_DHCP_OUT"
 	health_check_run "$sid" '' || verify_fail
@@ -3916,7 +3957,8 @@ cmd_dnsmasq_ensure() {
 cmd_dns_dhcp_check() {
 	local need_dhcp="$1"
 	"$PIDOF" dnsmasq >/dev/null || { printf 'dnsmasq is not running\n' >&2; return 1; }
-	"$NSLOOKUP" openwrt.org 127.0.0.1 >/dev/null 2>&1 || { printf 'nslookup openwrt.org 127.0.0.1 failed\n' >&2; return 1; }
+	check_targets_value
+	"$NSLOOKUP" "$CK_NAME" 127.0.0.1 >/dev/null 2>&1 || { printf 'nslookup %s 127.0.0.1 failed\n' "$CK_NAME" >&2; return 1; }
 	[ "$need_dhcp" != 1 ] || "$NETSTAT" -lnup 2>/dev/null | grep -q ':67 .*/dnsmasq' || { printf 'no DHCP listener (udp 67) from dnsmasq\n' >&2; return 1; }
 	return 0
 }

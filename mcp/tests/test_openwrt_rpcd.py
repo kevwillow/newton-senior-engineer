@@ -94,6 +94,25 @@ def test_the_install_set_keeps_cryptography() -> None:
     )
 
 
+
+def test_the_package_declares_what_it_imports_directly() -> None:
+    """``cryptography`` (the SPKI pin) and ``pydantic`` (the approval form)
+    are imported by Newton itself, so ``pyproject.toml`` names them: a
+    release of ``mcp`` that stopped pulling them in must not break Newton
+    (blind review B5, 2026-12-12)."""
+    import tomllib
+
+    project = tomllib.loads(
+        (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(
+            encoding="utf-8"
+        )
+    )["project"]
+    names = {
+        re.split(r"[<>=!~\[ ;]", dep, maxsplit=1)[0].lower()
+        for dep in project["dependencies"]
+    }
+    assert {"cryptography", "pydantic"} <= names, names
+
 # ---- the client ------------------------------------------------------------
 
 
@@ -600,3 +619,25 @@ def test_a_truncated_body_is_a_transport_error_that_was_sent() -> None:
         with pytest.raises(rpcd.RpcdTransportError) as caught:
             client.call(_session(), "system", "board", {})
     assert caught.value.sent is True
+
+
+# --- an IPv6 literal is bracketed (blind review B16, 2026-12-12) ------------
+
+_ANY_PIN = base64.b64encode(b"\0" * 32).decode("ascii")
+
+
+@pytest.mark.parametrize(
+    ("host", "authority"),
+    [
+        ("192.0.2.1", "192.0.2.1:443"),
+        ("router.lan", "router.lan:443"),
+        ("2001:db8::1", "[2001:db8::1]:443"),
+        ("fe80::1", "[fe80::1]:443"),
+    ],
+)
+def test_the_url_and_the_host_header_bracket_an_ipv6_literal(host, authority) -> None:
+    """RFC 3986 3.2.2: an IPv6 literal in a URL or a Host header is written
+    in brackets, or the port reads as part of the address."""
+    client = rpcd.RpcdClient(host, 443, _ANY_PIN)
+    assert client.url == f"https://{authority}/ubus"
+    assert client.authority == authority

@@ -557,6 +557,8 @@ def plan(
             raise NewtonError(str(exc)) from None
         result["auto_apply_reason"] = reason
         return result
+    # what depends on the sections the change touches (1.6.6); never raises
+    blast_radius = svc._blast_radius(device_name, diff, facts)
 
     # The checks are built from the RESOLVED batch, the same one the
     # apply runs its checks on: an address like "@dnsmasq[0]" is a
@@ -623,6 +625,8 @@ def plan(
             for (config, section), section_type in types.items()
             if (config, section) in {(op.config, op.section) for op in ops}
         },
+        # what depends on the change (1.6.6); hash-bound (plan.py)
+        "blast_radius": blast_radius,
     }
     if waived:
         record["consent_basis"] = "grant"
@@ -653,6 +657,7 @@ def plan(
         "what_this_does": consequences.describe(uci_batch),
         "smaller_alternatives": consequences.alternatives(uci_batch),
         "diff": envelope.envelope(f"{device_name}:plan", diff),
+        "blast_radius": envelope.envelope(f"{device_name}:blast", "\n".join(blast_radius)),
         "checks": checks,
         "reboot_line": owner_flow.REBOOT_LINE.format(window_s),
         "not_verified": not_verified,
@@ -1059,6 +1064,7 @@ def _run_checks(
     deadline: float,
     now: Callable[[], float],
     sleep: Callable[[float], None],
+    probes: tuple[tuple[str, ...], ...] = noinstall_checks.INTERNET_PROBES,
 ) -> tuple[str | None, list[str]]:
     """The internet check, then the classes, then the plan's claims.
 
@@ -1091,6 +1097,7 @@ def _run_checks(
             deadline=deadline,
             now=now,
             sleep=sleep,
+            probes=probes,
         )
         if failure is not None:
             unverifiable = [failure] if _could_not_run(failure) else []
@@ -1332,19 +1339,25 @@ def apply(
         # the apply is the moment the change went to the router: the
         # internet check waits for the router's own reload from there
         applied_at = deadline - timeout_s
-        mine = outcome.state == rpcd_txn.APPLIED_PENDING or (
-            outcome.state == rpcd_txn.LOST and outcome.resolve == rpcd_txn.OWN
-        )
+        # Only an apply the router answered is Newton's to confirm.  The
+        # router's confirm is global: after a lost or refused apply, a
+        # pending change with the same values could be another user's, so
+        # it is never confirmed and the router's timer rolls it back.
+        mine = outcome.state == rpcd_txn.APPLIED_PENDING
         if outcome.state == rpcd_txn.LOST:
-            notes.append("the answer to the apply was lost")
+            # the reason says which: the answer was lost, or the router
+            # refused the apply after part of it may have landed
+            notes.append(outcome.reason or "the answer to the apply was lost")
             if outcome.resolve == rpcd_txn.NOT_APPLIED:
                 notes.append("the change is not on the router")
                 return _finish(
                     svc, device_name, record, session_id,
                     _result(NOT_APPLIED, notes, not_verified),
                 )
-            if outcome.resolve != rpcd_txn.OWN:
-                notes.append("Newton cannot prove the pending change is its own")
+            notes.append(
+                "Newton cannot prove the pending change is its own, so it "
+                "does not confirm it"
+            )
 
         confirmed = False
         if mine:
@@ -1358,6 +1371,7 @@ def apply(
                 deadline,
                 now,
                 sleep,
+                noinstall_checks.internet_probes(device.check_ping, device.check_name),
             )
             not_verified.extend(unverifiable)
             if failure is None:

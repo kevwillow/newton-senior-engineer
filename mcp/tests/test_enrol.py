@@ -101,7 +101,7 @@ def calls(monkeypatch):
 @pytest.fixture
 def no_qrencode(monkeypatch):
     """Pretend qrencode is not installed."""
-    monkeypatch.setattr("newton_mcp.enrol.shutil.which", lambda name: None)
+    monkeypatch.setattr("newton_mcp.enrol._qrencode_path", lambda: None)
 
 
 @pytest.fixture(autouse=True)
@@ -205,6 +205,26 @@ def test_totp_refuses_a_wrong_passphrase(monkeypatch, capsys, no_qrencode):
     assert proof.get_level(DEVICE) == proof.LEVEL_PASSPHRASE
 
 
+def test_totp_counts_wrong_passphrases_toward_the_lock(monkeypatch, capsys, no_qrencode):
+    """Blind review B19 (2026-12-12): newton-enrol totp checks the approval
+    passphrase, so it counts a wrong one and honours the lock like every
+    other approval prompt."""
+    _write_fingerprint()
+    monkeypatch.setattr(proof, "generate_seed", lambda: SEED)
+    _type_passphrase(monkeypatch, "not-the-passphrase")
+    for _ in range(3):
+        monkeypatch.setattr(sys, "stdin", FakeStdin([lambda: _current_code()]))
+        assert enrol.main(["totp", DEVICE]) == 1
+    assert "try again in 5 min" in capsys.readouterr().err
+    assert proof.lock_remaining(DEVICE) > 0
+
+    monkeypatch.setattr(approve, "_getpass", lambda prompt: pytest.fail("asked while locked"))
+    monkeypatch.setattr(sys, "stdin", FakeStdin([lambda: _current_code()]))
+    assert enrol.main(["totp", DEVICE]) == 1
+    assert "too many wrong answers; try again in 5 min" in capsys.readouterr().err
+    assert proof.load_totp(DEVICE) is None
+
+
 def test_totp_refuses_without_a_fingerprint(monkeypatch, capsys, no_qrencode):
     monkeypatch.setattr(proof, "generate_seed", lambda: SEED)
     _type_passphrase(monkeypatch)
@@ -276,7 +296,7 @@ def test_totp_accepts_a_code_from_the_neighbouring_window(monkeypatch, no_qrenco
 def test_totp_shows_a_qr_code_when_qrencode_is_installed(monkeypatch, capsys, calls):
     _write_fingerprint()
     monkeypatch.setattr(proof, "generate_seed", lambda: SEED)
-    monkeypatch.setattr("newton_mcp.enrol.shutil.which", lambda name: "/usr/bin/qrencode")
+    monkeypatch.setattr("newton_mcp.enrol._qrencode_path", lambda: "/usr/bin/qrencode")
     _type_passphrase(monkeypatch)
     monkeypatch.setattr(sys, "stdin", FakeStdin([lambda: _current_code()]))
 
@@ -284,8 +304,22 @@ def test_totp_shows_a_qr_code_when_qrencode_is_installed(monkeypatch, capsys, ca
 
     out = capsys.readouterr()
     assert len(calls) == 1
-    assert calls[0][:3] == ["qrencode", "-t", "ANSIUTF8"]
-    assert calls[0][3].startswith("otpauth://totp/")
+    # the seed goes on stdin, never in the argv another local user can read
+    # in /proc/<pid>/cmdline (blind review B4, 2026-12-12)
+    assert calls[0] == ["/usr/bin/qrencode", "-t", "ANSIUTF8"]
+    assert calls.kws[0]["input"].startswith("otpauth://totp/")
+    assert proof.seed_to_base32(SEED) in calls.kws[0]["input"]
+    assert all(proof.seed_to_base32(SEED) not in arg for arg in calls[0])
+
+
+def test_qrencode_is_found_at_a_fixed_path_never_through_path(monkeypatch, tmp_path):
+    """A qrencode planted earlier in PATH is never the one that runs."""
+    planted = tmp_path / "qrencode"
+    planted.write_text("#!/bin/sh\nexit 0\n")
+    planted.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    found = enrol._qrencode_path()
+    assert found in (None, *enrol.QRENCODE_PATHS)
 
 
 def test_totp_says_so_when_qrencode_is_missing(monkeypatch, capsys, no_qrencode, calls):

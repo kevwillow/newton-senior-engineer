@@ -100,7 +100,7 @@ def catalog_names():
 
 # ---- bash side: run the real mask_secrets from scripts/owrt-change.sh ------
 
-BASH_FUNCTIONS = ("log", "mask", "oneline", "die", "load_secret_catalog", "mask_secrets")
+BASH_FUNCTIONS = ("log", "mask", "oneline", "die", "load_secret_catalog", "allow_value_shown", "mask_secrets")
 
 
 def _extract_functions(script_text: str, wanted) -> str:
@@ -202,6 +202,16 @@ def test_non_secret_names_pass_through_both_maskers(name, tmp_path):
     line = f"pkg.sec.{name}='{value}'"
     (out,) = bash_mask([line], tmp_path)
     assert out == line
+
+
+def test_the_shell_switch_names_are_the_python_ones():
+    """owrt-change.sh allow_value_shown lists the same on/off allow names as
+    redact._ALLOW_SWITCH_NAMES: a name only one side treats as a switch would
+    be masked by one masker and shown by the other."""
+    script = (REPO / "scripts" / "owrt-change.sh").read_text()
+    m = re.search(r"^\tlocal switch_names_re='\^\(([a-z_|]+)\)\$'$", script, re.M)
+    assert m, "switch_names_re not found in owrt-change.sh"
+    assert set(m.group(1).split("|")) == set(redact._ALLOW_SWITCH_NAMES)
 
 
 @pytest.mark.parametrize("name", ["Auth-Server", "MaxAuthTries"])

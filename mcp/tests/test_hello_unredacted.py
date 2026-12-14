@@ -55,3 +55,13 @@ def test_other_reads_are_still_redacted(configured_newton, monkeypatch, tmp_path
     assert result["exit_code"] == 0, result
     assert "never-display-this" not in str(result["stdout"]), result
     assert "<redacted:" in result["stdout"]["text"], result
+
+
+def test_the_hello_stderr_stays_redacted(configured_newton, monkeypatch, tmp_path):
+    script = tmp_path / "fake-err"
+    script.write_text("#!/bin/sh\nprintf \"wifi key='never-display-this'\\n\" >&2\nexit 1\n")
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setattr(_ssh_path, "resolve_ssh", functools.cache(lambda: str(script)))
+    result = server.NewtonService().read_hello("quasar")
+    assert "never-display-this" not in str(result["stderr"]), result
+    assert "<redacted:" in result["stderr"]["text"], result

@@ -157,3 +157,19 @@ def test_stored_plan_file_and_plan_hash_are_unchanged_by_the_fix(env):
 
     recomputed = compute_plan_hash(record)
     assert recomputed == record["plan_hash"]
+
+
+def test_the_audit_log_is_never_written_through_a_symlink(tmp_path, monkeypatch):
+    """Blind review B21: the audit line is appended with O_NOFOLLOW."""
+    from newton_mcp import server
+
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    target = tmp_path / "elsewhere.txt"
+    target.write_text("untouched\n")
+    (state / "mcp-audit.log").symlink_to(target)
+    monkeypatch.setenv("NEWTON_STATE_DIR", str(state))
+
+    server.write_audit("newton_read", "lab-r1", "ok")
+
+    assert target.read_text() == "untouched\n"

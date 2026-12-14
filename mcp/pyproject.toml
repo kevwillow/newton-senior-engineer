@@ -4,10 +4,10 @@ build-backend = "hatchling.build"
 
 [project]
 name = "newton-mcp"
-version = "1.6.5"
+version = "1.6.6"
 description = "Safe OpenWrt change-protocol MCP server"
 requires-python = ">=3.11"
-dependencies = ["mcp>=1.0,<2", "dnspython>=2.6,<3"]
+dependencies = ["mcp>=1.0,<2", "dnspython>=2.6,<3", "cryptography>=42", "pydantic>=2.7,<3"]
 
 [project.optional-dependencies]
 test = ["pytest>=8.0", "pyserial", "pytest-xdist>=3.6"]
@@ -22,6 +22,7 @@ newton-rpcd = "newton_mcp.rpcd_cli:main"
 testpaths = ["tests"]
 norecursedirs = ["*.egg", ".*", "_darcs", "CVS", "dist", "node_modules", "venv", "{arch}"]
 markers = [
+    "real_blast_radius: opt out of the conftest autouse that stubs NewtonService._blast_radius (these tests make the real blast-radius reads).",
     "real_fw4_precheck: opt out of the conftest autouse that stubs NewtonService._refuse_failing_fw4 (these tests exercise the real precheck).",
 ]
 

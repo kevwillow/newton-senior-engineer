@@ -528,6 +528,10 @@ def opts_of(buf):
         if c == 0:
             i += 1
             continue
+        # a cut-off option (no length byte, or fewer bytes than its length)
+        # ends the options: it is dropped, never raised on or half-read
+        if i + 1 >= len(buf) or i + 2 + buf[i + 1] > len(buf):
+            break
         out[c] = buf[i + 2:i + 2 + buf[i + 1]]
         i += 2 + buf[i + 1]
     return out

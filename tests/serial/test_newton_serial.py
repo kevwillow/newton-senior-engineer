@@ -1458,3 +1458,24 @@ def test_capture_durations_are_bounded(console, tmp_path, args):
     assert "600" in result.stderr, result.stderr
     time.sleep(0.03)
     assert not console.received
+
+
+def test_an_echoed_secret_is_masked_in_the_transcript(tmp_path):
+    """Blind review B13: --secret-file is "masked in logs", but a shell
+    echoes what it is sent, and the RECV half of the transcript was written
+    raw.  The echo is masked too, even when it arrives in pieces."""
+    console = FakeConsole("shell").start()
+    try:
+        secret_path = tmp_path / "secret"
+        secret_path.write_text("echoed-secret-value-1234")
+        secret_path.chmod(0o600)
+        result = invoke(console, tmp_path, "send", "--secret-file", str(secret_path))
+        transcript = next((tmp_path / "logs").glob("*.log")).read_text()
+        assert result.returncode == 0, result.stderr
+        assert b"echoed-secret-value-1234" in console.received  # it was sent
+        # the echo arrives in chunks, each logged with its own "RECV: "
+        # prefix, which would hide a leak from a plain substring test
+        assert "echoed-secret-value-1234" not in transcript.replace("RECV: ", "")
+        assert "echoed-secret-value-1234" not in result.stdout + result.stderr
+    finally:
+        console.close()

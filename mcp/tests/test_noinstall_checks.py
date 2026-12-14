@@ -1383,6 +1383,18 @@ def test_the_internet_probes_are_the_ones_the_router_program_runs() -> None:
     )
 
 
+def test_the_internet_check_runs_the_device_targets() -> None:
+    """Blind review B28 (2026-12-12): the owner's check_ping and
+    check_name replace the two defaults."""
+    session = FakeSession({("file", "exec"): {"code": 0}})
+    probes = checks.internet_probes("9.9.9.9", "example.com")
+    assert checks.check_internet(session, probes) is None
+    params = [call[2]["params"] for call in session.calls]
+    assert any("9.9.9.9" in p for p in params), params
+    assert any(p[0] == "example.com" for p in params), params
+    assert not any("1.1.1.1" in p or "openwrt.org" in p for p in params), params
+
+
 # ---- the internet check waits for the router's own reload ------------------
 
 

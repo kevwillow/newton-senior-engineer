@@ -10,7 +10,7 @@ MUTANTS = [
     ('A06', 'M38a: retried apply (applied present) refused with exit 3', '[ ! -e "$txn/applied" ] || fail already-applied 1', '[ ! -e "$txn/applied" ] || fail already-applied 3', T),
     ('A07', 'M38b: retried apply (applying present) refused with exit 3', '[ ! -e "$txn/applying" ] || fail already-applied 1', '[ ! -e "$txn/applying" ] || fail already-applied 3', T),
     ('A08', 'M25: guard arm refusal ignored', 'if [ "$rc" -ne 0 ] || [ "$first" != "$out" ]; then\n\t\tfail guard 3 "$first"\n\tfi\n', '', T),
-    ('A09', 'M33: token compared on an 8 character prefix', '[ "$TOKEN_OUT" = "$token" ] || fail bad-approval 3', '[ "${TOKEN_OUT%"${TOKEN_OUT#????????}"}" = "${token%"${token#????????}"}" ] || fail bad-approval 3', T),
+    ('A09', 'M33: the token compare is dropped (only the digest length is checked)', '[ "${#TOKEN_OUT}" -eq 64 ] && [ "${#want}" -eq 64 ] && [ "$want" = "$got" ] || fail bad-approval 3', '[ "${#TOKEN_OUT}" -eq 64 ] && [ "${#want}" -eq 64 ] || fail bad-approval 3', T),
     ('A10', 'approval skipped when required', 'check_approval "$sid" "$token" "$nbf" "$exp" "$codes" "$DIGEST_OUT"', ':', T),
     ('A11', 'required ignores the sealed leash codes', 'grep -q \'^leash \' "$txn/leash" 2>/dev/null', 'false', T),
     ('A12', 'M47: the guard arm line reaches stdout', 'deadline=$3\n', 'deadline=$3\n\tprintf \'%s\\n\' "$first"\n', T),

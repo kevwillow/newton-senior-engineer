@@ -1465,8 +1465,9 @@ function Get-AclRules([string]$Dn) {
     # the text prints the masks as letters and the trustees as names,
     # and a comparison of that text never matches.
     #
-    # GetAccessRules takes the inherited rules first and the explicit
-    # ones second: ($true, $false) answers every rule of the object.
+    # GetAccessRules is (includeExplicit, includeInherited, type):
+    # ($true, $false) answers the explicit rules of the object, the rules
+    # this script grants.
     $object = Get-ADObject -Identity $Dn -Properties nTSecurityDescriptor
     return @($object.nTSecurityDescriptor.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]))
 }
@@ -1554,15 +1555,15 @@ function Test-NoResetPasswordRight([string]$Ou, [string[]]$TrusteeSids, [string]
     # creates is newton-ops itself, and that is the scope of the grant,
     # not a refusal.
     #
-    # GetAccessRules takes the inherited rules first and the explicit
-    # ones second: ($true, $false) answers every rule of the object,
-    # and ($false, $true) answers the explicit rules only.
+    # GetAccessRules is (includeExplicit, includeInherited, type):
+    # ($true, $true) answers every rule of the object, and ($true, $false)
+    # the explicit rules only.
     $location = Get-ADObject -Identity $Ou -Properties nTSecurityDescriptor
-    $rules = @($location.nTSecurityDescriptor.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]))
+    $rules = @($location.nTSecurityDescriptor.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
     Test-NoResetPasswordRule $Ou $rules $TrusteeSids $ResetGuid $Ou
     foreach ($object in (Get-DelegatedObjects $Ou)) {
         $dn = [string]$object.DistinguishedName
-        $rules = @($object.nTSecurityDescriptor.GetAccessRules($false, $true, [System.Security.Principal.SecurityIdentifier]))
+        $rules = @($object.nTSecurityDescriptor.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]))
         Test-NoResetPasswordRule $dn $rules $TrusteeSids $ResetGuid $Ou
     }
 }
@@ -1616,7 +1617,7 @@ function Test-NoReplicationRight([string]$Sid, [string[]]$GroupSids) {
     }
     $sids = @($Sid) + @($GroupSids)
     $head = Get-ADObject -Identity $DomainDn -Properties nTSecurityDescriptor
-    foreach ($rule in $head.nTSecurityDescriptor.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier])) {
+    foreach ($rule in $head.nTSecurityDescriptor.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
         if (-not $sids.Contains([string]$rule.IdentityReference.Value)) { continue }
         $objectType = ([string]$rule.ObjectType).ToLowerInvariant()
         if ($objectType -and ($found.Values -contains $objectType)) {
@@ -1781,7 +1782,7 @@ function Get-ApprovalKeyHex([string]$Passphrase, [string]$DeviceName, [string]$S
     # It is the same key the Newton host derives with derive_k.
     if ($SaltHex -eq '') {
         $salt = [System.Text.Encoding]::UTF8.GetBytes('newton-approve-v1:' + $DeviceName)
-    } elseif ($SaltHex -cmatch '\A[0-9a-f]{32}\z') {
+    } elseif ($SaltHex -cmatch '\\A[0-9a-f]{32}\\z') {
         $prefix = [System.Text.Encoding]::UTF8.GetBytes('newton-approve-v2:')
         $salt = New-Object 'System.Byte[]' ($prefix.Length + 16)
         [Array]::Copy($prefix, $salt, $prefix.Length)

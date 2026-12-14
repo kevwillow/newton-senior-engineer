@@ -1945,6 +1945,46 @@ def test_approve_launcher_refuses_any_other_form_of_the_ad_build_subcommands(tmp
     assert "newton-approve" not in refused.stdout
 
 
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["ad-recipe", PLAN],
+        ["ad-recipe", PLAN, "--one-sitting"],
+    ],
+)
+def test_approve_launcher_forwards_the_ad_recipe_subcommand_exactly(tmp_path, args):
+    # Blind review B2 (2026-12-12): the AD recipe tools tell the owner to run
+    # `newton-approve ad-recipe <id>` (approve.py), and the installed launcher
+    # refused it with exit 2 before Python ran.
+    launcher, env = _approve_launcher(tmp_path)
+    good = run(launcher, *args, env=env)
+    assert good.returncode == 0, good.stderr
+    assert good.stdout.splitlines()[-1 - len(args):] == [
+        "/opt/newton/venv/bin/newton-approve",
+        *args,
+    ]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["ad-recipe"],
+        ["ad-recipe", "BAD"],
+        ["ad-recipe", PLAN.upper()],
+        ["ad-recipe", PLAN, "--one-sittin"],
+        ["ad-recipe", PLAN, "--one-sitting", "x"],
+        ["ad-recipe", "--one-sitting", PLAN],
+        ["ad-change", PLAN, "--one-sitting"],
+        ["ad-build", PLAN, "--one-sitting"],
+    ],
+)
+def test_approve_launcher_refuses_any_other_form_of_the_ad_recipe_subcommand(tmp_path, args):
+    launcher, env = _approve_launcher(tmp_path)
+    refused = run(launcher, *args, env=env)
+    assert refused.returncode == 2, (args, refused.stdout)
+    assert "newton-approve" not in refused.stdout
+
 @pytest.fixture
 def doctor_env(tmp_path):
     fake_root = tmp_path / "root"

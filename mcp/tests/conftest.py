@@ -161,6 +161,20 @@ def _stub_fw4_precheck(request, monkeypatch):
     monkeypatch.setattr(_server.NewtonService, "_refuse_failing_fw4", lambda self, device_name: None)
 
 
+@pytest.fixture(autouse=True)
+def _blast_radius_stub(monkeypatch, request):
+    """Replace ``NewtonService._blast_radius`` with fixed lines, so the plan tests that pin the exact reads a plan
+    makes do not see the blast-radius reads (1.6.6).  The tests of the real reads opt out with the
+    ``real_blast_radius`` marker (``test_blast_plan.py``)."""
+    if "real_blast_radius" in request.keywords:
+        return
+    monkeypatch.setattr(_server.NewtonService, "_blast_radius",
+                        lambda self, device_name, diff, section_facts: list(BLAST_STUB))
+
+
+BLAST_STUB = ("What depends on this change: (the test suite's stand-in)",)
+
+
 @pytest.fixture
 def configured_newton(tmp_path, monkeypatch):
     inventory = tmp_path / "devices.toml"

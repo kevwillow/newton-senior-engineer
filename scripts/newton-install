@@ -1131,11 +1131,12 @@ EOF
 #!/bin/sh
 set -eu
 
-# The argv grammar, exactly: <plan id>, ad-change <plan id>, ad-build <plan id>, or
-# ad-build-stage <plan id> <stage> (PLAN-1.5 task 8), a plan id being 32
-# lowercase hex and a stage one of the design's 0 to 10.
+# The argv grammar, exactly: <plan id>, ad-change <plan id>, ad-build <plan id>,
+# ad-recipe <plan id> [--one-sitting], or ad-build-stage <plan id> <stage>
+# (PLAN-1.5 task 8), a plan id being 32 lowercase hex and a stage one of the
+# design's 0 to 10.
 usage() {
-	echo "newton-approve: exactly one 32-hex plan id, ad-change <32-hex plan id>, ad-build <32-hex plan id> or ad-build-stage <32-hex plan id> <stage 0-10> is required" >&2
+	echo "newton-approve: exactly one 32-hex plan id, ad-change <32-hex plan id>, ad-build <32-hex plan id>, ad-recipe <32-hex recipe id> [--one-sitting] or ad-build-stage <32-hex plan id> <stage 0-10> is required" >&2
 	exit 2
 }
 is_plan_id() {
@@ -1151,16 +1152,23 @@ case $# in
 		;;
 	2)
 		case $1 in
-			ad-change|ad-build) ;;
+			ad-change|ad-build|ad-recipe) ;;
 			*) usage ;;
 		esac
 		is_plan_id "$2" || usage
 		;;
 	3)
-		[ "$1" = ad-build-stage ] || usage
 		is_plan_id "$2" || usage
-		case $3 in
-			0|1|2|3|4|5|6|7|8|9|10) ;;
+		case $1 in
+			ad-build-stage)
+				case $3 in
+					0|1|2|3|4|5|6|7|8|9|10) ;;
+					*) usage ;;
+				esac
+				;;
+			ad-recipe)
+				[ "$3" = --one-sitting ] || usage
+				;;
 			*) usage ;;
 		esac
 		;;
@@ -1488,7 +1496,7 @@ no-install: Every change uses OpenWrt's own undo timer.
 no-install: Limit: if the router reboots or its web service restarts while a change waits for confirmation, the change stays.
 no-install: Limit: whoever steals Newton's router password could take an interface down, restart Wi-Fi, kick a device off, or store files in /etc/luci-uploads, without your approval.
 no-install: Newton applies only DHCP static leases and DNS entries itself; every other change is a script you approve and run.
-installed: Newton puts a program on the router: a small set of shell scripts (6 files, about 235 KB), no packages and no compiled code.
+installed: Newton puts a program on the router: a small set of shell scripts (6 files, about 240 KB), no packages and no compiled code.
 installed: Newton's key can run that program and nothing else, so the agent never gets a root shell.
 installed: If a Newton change is still waiting for confirmation at boot, the guard puts the last good settings back, so a reboot cannot leave that change stuck.
 installed: More checks can run, and fewer changes need a script.
@@ -1846,7 +1854,7 @@ Would ensure system user: $SYSTEM_USER (home $NEWTON_HOME, mode 0700; shell /usr
 Would install root-owned code: $CODE_ROOT/{scripts,mcp,device,profiles,SKILL.md}
 Would create/update virtual environment: $CODE_ROOT/venv
 Would install launcher: $LAUNCHER (root:root 0755; clean environment; newton user only; no arguments)
-Would install launcher: $APPROVE_LAUNCHER (root:root 0755; clean environment; newton user only; one 32-hex argument, ad-change or ad-build and one 32-hex argument, or ad-build-stage, one 32-hex argument and a stage 0-10)
+Would install launcher: $APPROVE_LAUNCHER (root:root 0755; clean environment; newton user only; one 32-hex argument, ad-change, ad-build or ad-recipe and one 32-hex argument, ad-recipe, one 32-hex argument and --one-sitting, or ad-build-stage, one 32-hex argument and a stage 0-10)
 Would install launcher: $SETUP_LAUNCHER (root:root 0755; clean environment; newton user only; arguments passed through to newton-router-setup)
 Would install launcher: $VANTAGE_SETUP_LAUNCHER (root:root 0755; clean environment; newton user only; arguments passed through to newton-vantage-setup)
 Would install launcher: $ENROL_LAUNCHER (root:root 0755; clean environment; newton user only; arguments passed through to newton-enrol)

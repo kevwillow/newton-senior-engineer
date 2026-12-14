@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import hmac
 import os
-import shutil
 import subprocess
 import sys
 import tomllib
@@ -82,17 +81,33 @@ def _code_matches(seed: bytes, code: str) -> bool:
     return matched
 
 
+#: Where qrencode is looked for: fixed system paths, never PATH.
+QRENCODE_PATHS: tuple[str, ...] = ("/usr/bin/qrencode", "/bin/qrencode")
+
+
+def _qrencode_path() -> str | None:
+    """The first installed qrencode at a fixed path, or None."""
+    for path in QRENCODE_PATHS:
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
 def _print_qr(uri: str) -> None:
     """Show the enrolment URI as a QR code, when qrencode is installed.
 
-    The QR goes straight to the terminal (the code is captured nowhere)
-    and the command is run with an argv list, never through a shell.
+    The QR goes straight to the terminal (the code is captured nowhere).
+    The URI holds the seed, so it goes on stdin: an argument would be
+    readable by any local user in /proc/<pid>/cmdline.
     """
-    if shutil.which("qrencode") is None:
+    qrencode = _qrencode_path()
+    if qrencode is None:
         print("qrencode not installed: type the seed into your authenticator app")
         return
     try:
-        subprocess.run(["qrencode", "-t", "ANSIUTF8", uri], check=False)
+        subprocess.run(
+            [qrencode, "-t", "ANSIUTF8"], input=uri, text=True, check=False
+        )
     except OSError:
         print("qrencode could not be run: type the seed into your authenticator app")
 
@@ -104,6 +119,16 @@ def _enrol_totp(device: str) -> int:
     authenticator holds it, by typing the code the app shows.  Until then
     the device keeps whatever proof it had.
     """
+    # the passphrase check honours the wrong-answer lock and counts toward
+    # it, as every approval prompt does (blind review B19)
+    remaining = approve._lock_remaining(device)
+    if remaining > 0:
+        print(
+            f"newton-enrol: too many wrong answers; try again in {approve._minutes(remaining)} min; "
+            "nothing was enrolled",
+            file=sys.stderr,
+        )
+        return 1
     try:
         passphrase = approve._getpass(f"approval passphrase for {device}: ")
     except (EOFError, KeyboardInterrupt, OSError):
@@ -137,13 +162,22 @@ def _enrol_totp(device: str) -> int:
                 "nothing was enrolled",
                 file=sys.stderr,
             )
+        elif status == _proof.PASS_WRONG:
+            remaining = approve._record_failure(device)
+            wait = f"; try again in {approve._minutes(remaining)} min" if remaining > 0 else ""
+            print(
+                f"newton-enrol: wrong approval passphrase for {device}{wait}; "
+                "nothing was enrolled",
+                file=sys.stderr,
+            )
         else:
             print(
-                f"newton-enrol: wrong approval passphrase for {device}; "
+                f"newton-enrol: the approval passphrase cannot be used for {device}; "
                 "nothing was enrolled",
                 file=sys.stderr,
             )
         return 1
+    approve._record_success(device)
     seed = _proof.generate_seed()
     uri = _proof.otpauth_uri(seed, device)
     print(f"otpauth URI: {uri}")

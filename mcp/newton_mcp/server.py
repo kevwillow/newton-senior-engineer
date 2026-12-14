@@ -43,6 +43,7 @@ from . import net_rules as _net_rules
 from . import probes as _probes
 from . import redact as _redact
 from . import route_guard as _route_guard
+from . import blast as _blast
 from . import recipes as _recipes
 from . import ad_forward as _ad_forward
 from . import scans as _scans
@@ -242,6 +243,11 @@ READ_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:/@+[\]-]+$")
 # setup's inventory rules (scripts/newton-router-setup load_inventory).
 INVENTORY_PATH_RE = re.compile(r"[A-Za-z0-9_./-]+")
 INVENTORY_ZONE_RE = re.compile(r"[A-Za-z0-9_-]{1,32}")
+# the probe rules of probes.py (a host starts with a letter or digit, and a
+# probe field is at most 128 bytes) bound both: no-install routers run them
+# as probes
+CHECK_PING_RE = re.compile(r"[0-9A-Fa-f][0-9A-Fa-f.:]{1,44}")
+CHECK_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,99}")
 # The owner's console note: 1 to 200 printable ASCII characters (0x20 to
 # 0x7E) without the double quote and the backslash (the setup writes the
 # value inside double quotes).  A leading or trailing space is refused
@@ -319,6 +325,8 @@ class Device:
     key_file: Path | None = None              # key-mode ssh identity (0600, owned by the server user)
     known_hosts: Path | None = None           # ssh known-hosts file, pinned in both auth modes (syntax-checked only)
     wan_zones: tuple[str, ...] = ("wan",)     # the device's WAN zones (policy/leash facts)
+    check_ping: str = "1.1.1.1"               # the after-change check pings this address
+    check_name: str = "openwrt.org"           # and resolves this name through the router
     experimental_readonly: bool = False
     vendor_write: bool = False                # a non-OpenWrt device may write
     lab: bool = False
@@ -417,7 +425,7 @@ def write_audit(
         )
         fd = os.open(
             str(root / "mcp-audit.log"),
-            os.O_WRONLY | os.O_APPEND | os.O_CREAT,
+            os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW,
             0o600,
         )
         with os.fdopen(fd, "a", encoding="utf-8") as f:
@@ -569,6 +577,15 @@ def load_inventory(path: Path | None = None) -> dict[str, Device]:
             if not isinstance(zone, str) or not INVENTORY_ZONE_RE.fullmatch(zone):
                 raise NewtonError(f"device {name}: each wan zone must be 1 to 32 characters of [A-Za-z0-9_-]")
         wan_zones = tuple(wan_raw)
+        # the after-change check targets: the router program's own rule
+        # (check_targets_value of newton-router)
+        check_ping = raw.get("check_ping", "1.1.1.1")
+        if (not isinstance(check_ping, str) or not CHECK_PING_RE.fullmatch(check_ping)
+                or not ("." in check_ping or ":" in check_ping)):
+            raise NewtonError(f"device {name}: check_ping must be an IPv4 or IPv6 address")
+        check_name = raw.get("check_name", "openwrt.org")
+        if not isinstance(check_name, str) or not CHECK_NAME_RE.fullmatch(check_name):
+            raise NewtonError(f"device {name}: check_name must be a host name")
 
         def inventory_path(field: str) -> Path | None:
             """setup's rule: an optional path string of [A-Za-z0-9_./-] (or empty = absent)."""
@@ -846,6 +863,7 @@ def load_inventory(path: Path | None = None) -> dict[str, Device]:
             os.path.expanduser(proxy) if proxy else None,
             profile, mgmt_interface, mgmt_zone,
             key_file=key_file, known_hosts=known_hosts, wan_zones=wan_zones,
+            check_ping=check_ping, check_name=check_name,
             experimental_readonly=experimental_readonly,
             vendor_write=vendor_write, lab=lab,
             ad_domain=ad_domain, ad_domain_guid=ad_domain_guid,
@@ -1197,7 +1215,8 @@ def scrub_read_text(
             out_raw = f"<redacted:{fp}>\n" if has_nl else f"<redacted:{fp}>"
     redactor = _redact.redact_text if redact else _no_redaction
     out_san = _envelope.sanitise_text(out_raw, redact=redactor, line_cap=_envelope.FIELD_CAP)
-    err_san = _envelope.sanitise_text(err_raw, redact=redactor, line_cap=_envelope.FIELD_CAP)
+    # stderr is never parsed, so it stays redacted even for the hello
+    err_san = _envelope.sanitise_text(err_raw, redact=_redact.redact_text, line_cap=_envelope.FIELD_CAP)
     return out_san.text, err_san.text, out_san.truncated or err_san.truncated
 
 
@@ -2975,6 +2994,8 @@ class NewtonService:
                     committed_types=committed_types,
                 )
         except ValueError as exc:
+            # the router holds the stage: drop it, or it answers busy for its life
+            self._abort_orphan_stage(device_name, parsed["session_id"])
             raise NewtonError(str(exc)) from exc
         # A static route over a network the router is connected to, or
         # over the address Newton reaches it from, can cut the router
@@ -2997,7 +3018,11 @@ class NewtonService:
         # critical is never waived by a grant: it goes back to the owner
         # in the chat, with the usual words.
         if waived and decision["risk"] == "critical":
+            self._abort_orphan_stage(device_name, parsed["session_id"])
             raise NewtonError(OWNER_CONFIRMATION_HELP)
+        # What depends on the touched sections, read from the router now
+        # (1.6.6).  It never refuses and never raises (design section 4).
+        blast_radius = self._blast_radius(device_name, parsed["diff"], section_facts)
         router_requires = parsed["approval_required"]
         approval = _gate.plan_requires_approval(
             device,
@@ -3031,8 +3056,10 @@ class NewtonService:
             "router_requires_approval": router_requires,
             "router_sections": parsed["sections"],
             "staged_check": parsed["staged_check"],
-            # Not hash-bound: where the pre-change backup is, for the change receipt.
+            # Where the pre-change backup is, for the change receipt and the
+            # recovery card.  Hash-bound together with blast_radius (plan.py).
             "backup_path": parsed["backup_path"],
+            "blast_radius": blast_radius,
         }
         if _recipe is not None:
             # The recipe this plan came from: its id, its version, its
@@ -3048,16 +3075,23 @@ class NewtonService:
         plans = self.state / "plans"
         refusal = _receipts.check_state_write_path(plans, self.state)
         if refusal is not None:
+            # the router staged the change already: abort that stage, or
+            # the router stays busy until the stage expires
+            self._abort_orphan_stage(device_name, parsed["session_id"])
             return {"error": refusal}
-        plans.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(plans, 0o700)
         target = plans / f"{parsed['session_id']}.json"
         # the record holds the raw uci_batch, so it is written the
         # way approve.py writes a record: a fresh mkstemp file (mode 0600
         # from the start, never a fixed name an attacker can plant), an
         # fsync, and an atomic replace into place.  A failure removes the
         # temporary file.
-        descriptor, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=plans)
+        try:
+            plans.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(plans, 0o700)
+            descriptor, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=plans)
+        except BaseException:
+            self._abort_orphan_stage(device_name, parsed["session_id"])
+            raise
         try:
             # the stream owns the descriptor from here on, so every later
             # failure closes it (mkstemp already made the file 0600)
@@ -3072,6 +3106,8 @@ class NewtonService:
                 os.unlink(temporary)
             except OSError:
                 pass
+            # no record, so no approval can ever name this stage: abort it
+            self._abort_orphan_stage(device_name, parsed["session_id"])
             raise
         # Free-form explanation text can carry a secret that redaction cannot see
         # (it only catches ``name=value`` forms), so the audit line carries no
@@ -3102,6 +3138,7 @@ class NewtonService:
             "smaller_alternatives": _consequences.alternatives(uci_batch),
             "diff": _envelope.envelope(f"{device_name}:plan", parsed["diff"]),
             "backup_path": _envelope.envelope(f"{device_name}:plan", parsed["backup_path"]),
+            "blast_radius": _envelope.envelope(f"{device_name}:blast", "\n".join(blast_radius)),
         }
         if approval is not True:
             # only the lab carve-out lets a plan go without approval
@@ -3667,6 +3704,95 @@ class NewtonService:
             owner_confirmed_in_chat=owner_confirmed_in_chat,
         )
         return {**planned, "ad_forward": shown}
+
+    def _abort_orphan_stage(self, device_name: str, session_id: str) -> None:
+        """Abort a stage the plan will not keep; best effort, never raises,
+        so the caller's own refusal or error is what the agent sees (an
+        abort that fails leaves the stage to expire on the router)."""
+        try:
+            self.abort(device_name, session_id)
+        except Exception:  # noqa: BLE001 - the refusal being returned matters more
+            pass
+
+    def _blast_radius(
+        self,
+        device_name: str,
+        diff: str,
+        section_facts: Mapping[tuple[str, str], tuple[str | None, str | None]],
+    ) -> list[str]:
+        """What depends on the sections this plan touches (1.6.6, design 2.1).
+
+        Reads only through ``self.read``, the read lane every other read
+        uses, and never raises: a read that fails is an "unknown" line
+        (design section 4, ruling 4).  Both lanes read the committed
+        config, not the stage (measured in P0).
+        """
+        try:
+            groups = _blast.touched_groups(diff, section_facts)
+            if not any(g.config in _blast.TRACED_CONFIGS for g in groups):
+                return _blast.trace([], _blast.parse_reads({}), "")
+
+            def text(command: str) -> str | None:
+                try:
+                    return _scans.router_text(self.read(device_name, command), "blast radius read")
+                except Exception:
+                    return None
+
+            raw: dict[str, str | None] = {c: text(f"uci show {c}") for c in _blast.TRACED_CONFIGS}
+            raw["interfaces"] = text("ubus call network.interface dump")
+            raw["leases"] = text("cat /tmp/dhcp.leases")
+            why: dict[str, str] = {}
+            device = self.devices.get(device_name)
+            if device is not None and device.access == "no-install":
+                why["wireless_status"] = _blast.NOINSTALL_WIFI_REASON
+            else:
+                raw["wireless_status"] = text("ubus call network.wireless status")
+            read_at = datetime.now().strftime("%H:%M")
+            ifnames = _blast.parse_reads(raw, None, why).ifnames or {}
+            names = {n for part in ifnames.values() for n in part.values() if n}
+            assoclists = {n: text(f"iwinfo {n} assoclist")
+                          for n in sorted(names)[:_blast.NAME_CAP] if _blast.IFNAME_RE.fullmatch(n)}
+            reads = _blast.parse_reads(raw, assoclists, why)
+            def section(config: str, name: str) -> tuple[Any, bool | None]:
+                """The committed section and whether the router holds it (None: Newton cannot tell)."""
+                try:
+                    result = self.read(device_name, f"uci show {config}.{name}")
+                    if result.get("exit_code") == 1:
+                        # both lanes also answer exit 1 with no output for a failed read (no-install: a
+                        # refused or unreached call; installed: the router program's mktemp or /tmp checks,
+                        # a uci parse error), so only uci's exact "Entry not found" proves absence, as the
+                        # router program's own leash read requires
+                        absent = (not _read_text(result.get("stdout"))
+                                  and _read_text(result.get("stderr")).strip() == "uci: Entry not found")
+                        return None, (False if absent else None)
+                    found = _blast.parse_uci_show(_scans.router_text(result, "blast radius read"), config).get(name)
+                except Exception:
+                    return None, None
+                return found, (True if found is not None else None)
+
+            touched = []
+            traced = 0
+            for group in groups:
+                committed, is_new = None, None
+                if group.config in _blast.TRACED_CONFIGS:
+                    traced += 1
+                    if traced <= _blast.SECTION_CAP:
+                        committed, held = section(group.config, group.section)
+                        # a config.name=type line also re-states the type of a section the router holds; only
+                        # one the router says it does not hold is new, and one Newton cannot read is unknown
+                        is_new = group.is_new and held is False
+                touched.append(_blast.make_touched(group, committed, is_new))
+            controller: str | None = None
+            if device is None or device.access != "no-install":
+                # the hello is an ssh read: a no-install plan never reaches ssh (ADR-021)
+                try:
+                    controller = str(_route_guard.controller_from_hello(
+                        _scans.router_text(self.read_hello(device_name), "hello line")))
+                except Exception:
+                    controller = None
+            return _blast.trace(touched, reads, read_at, controller)
+        except Exception:  # noqa: BLE001 - design section 4: the blast radius never blocks a plan
+            return [_blast.TRACE_FAILED]
 
     def _refuse_route_over_connected(
         self,
@@ -5796,7 +5922,8 @@ async def _apply_change_tool(
             "error approval " + outcome.status,
         )
         return _finish(
-            {"error": _redact.redact_text(outcome.message)}, outcome
+            _unredactable() or {"error": _redact.redact_text(outcome.message)},
+            outcome,
         )
     result = await asyncio.to_thread(newton_apply_change, device, session_id, hold)
     if not isinstance(result, dict):

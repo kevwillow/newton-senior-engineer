@@ -267,6 +267,7 @@ def test_plan_persists_complete_hashed_state_and_new_instance_enforces_it(config
         "staged_check": {"fw4": "not-checked", "reason": "no-report", "not_checked": ["dhcp"]},
         "router_sections": ["dhcp skilltest host-reservation skilltest"],
         "backup_path": "/home/user/.local/state/network-agent/backups/Quasar-20261003-205204.tar.gz",
+        "blast_radius": ["What depends on this change: (the test suite's stand-in)"],
     }
     assert saved["plan_hash"] == compute_plan_hash(saved)
     assert planned["approval_required"] is False

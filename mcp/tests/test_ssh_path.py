@@ -529,3 +529,30 @@ def test_server_built_runner_resolves_ssh_and_skips_path_for_get_state(
     argv = fake_popen.calls[0][0]
     assert argv[0] == str(candidate_ssh), argv
     assert os.path.isabs(argv[0]), argv
+
+
+# --- ssh-keyscan follows the same rule (blind review B14, 2026-12-12) --------
+
+
+def test_ssh_keyscan_is_found_at_a_fixed_path_never_through_path(tmp_path, monkeypatch):
+    from newton_mcp import ssh_path
+
+    fixed = tmp_path / "fixed" / "ssh-keyscan"
+    fixed.parent.mkdir()
+    fixed.write_text("#!/bin/sh\n")
+    fixed.chmod(0o755)
+    on_path = tmp_path / "path" / "ssh-keyscan"
+    on_path.parent.mkdir()
+    on_path.write_text("#!/bin/sh\n")
+    on_path.chmod(0o755)
+    monkeypatch.setenv("PATH", str(on_path.parent))
+
+    monkeypatch.setattr(ssh_path, "KEYSCAN_CANDIDATES", (str(fixed),))
+    ssh_path.reset_cache()
+    assert ssh_path.resolve_keyscan() == str(fixed)
+
+    monkeypatch.setattr(ssh_path, "KEYSCAN_CANDIDATES", (str(tmp_path / "missing"),))
+    ssh_path.reset_cache()
+    with pytest.raises(ssh_path.SshNotFound):
+        ssh_path.resolve_keyscan()
+    ssh_path.reset_cache()

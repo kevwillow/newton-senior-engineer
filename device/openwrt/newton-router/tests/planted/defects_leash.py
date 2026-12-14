@@ -15,7 +15,7 @@ MUTANTS = [
     ('L11', 'firewall-type never fires (nat/ipset unknown types pass)', '\t\t\tif (typ != "-" && typ != "defaults" && typ != "zone" && typ != "forwarding" && typ != "rule" && typ != "redirect" && typ != "include") fire("firewall-type", wh)', '\t\t\t0', T),
     ('L13', 'mgmt-config never fires (dropbear/rpcd/uhttpd harmless)', '\t\t\tif (cfg == "dropbear" || cfg == "rpcd" || cfg == "uhttpd") fire("mgmt-config", wh)', '\t\t\t0', T),
     ('L14', 'mgmt-interface never fires', '\t\t\t\tif (typ == "interface" && (st_name[key] == mgif || cm_name[key] == mgif)) fire("mgmt-interface", wh)', '\t\t\t\t0', T),
-    ('L15', 'bridge-member never fires', '\t\t\t\tif (typ == "device" || typ == "bridge-vlan") fire("bridge-member", wh)', '\t\t\t\t0', T),
+    ('L15', 'bridge-member never fires', '\t\t\t\tif (typ == "device" || typ == "bridge-vlan" || typ == "switch" || typ == "switch_vlan" || typ == "switch_port") fire("bridge-member", wh)', '\t\t\t\t0', T),
     ('L16', 'mgmt-route never fires', '\t\t\t\tif ((typ == "route" || typ == "route6") && (((key, "interface") in sv && sv[key, "interface"] == mgif) || ((key, "interface") in cv && cv[key, "interface"] == mgif))) fire("mgmt-route", wh)', '\t\t\t\t0', T),
     ('L17', 'exec-config never fires', '\t\t\tif (cfg == "ucitrack") fire("exec-config", wh)', '\t\t\t0', T),
     ('L18', 'unknown-package never fires', '\t\t\tif (!knownpkg(cfg)) fire("unknown-package", wh)', '\t\t\t0', T),

@@ -149,6 +149,10 @@ e. Choose the access mode with the user. The **no-install** mode is the default 
    belongs to the `newton` account: `sudo -u newton vi /var/lib/newton/devices.toml`), then run
    `sudo -u newton /usr/local/bin/newton-router-setup <name> profile <lab|prod>`; the profile action refuses a value
    the inventory does not hold.
+   After every change the router pings `1.1.1.1` and looks up `openwrt.org` before the change can be kept. On a network
+   that blocks either one, have the user set `check_ping = "<address>"` and `check_name = "<name>"` in the device's
+   table before the install, which writes them to the router; to change them later, run
+   `sudo -u newton /usr/local/bin/newton-router-setup <name> checks` (no-install routers need only the inventory).
    Before you run the install, tell the user what it puts on the router (this is the text the install prints, with the
    sizes of the files it uploads) and that they have to type `yes` to go on. Anything else stops the install with
    "nothing was changed", and the router is not touched:
@@ -157,11 +161,11 @@ e. Choose the access mode with the user. The **no-install** mode is the default 
 What Newton puts on your router
 
 Newton's executable code is a small set of POSIX shell scripts; it also writes the configuration and service entries listed below.
-No package is installed and nothing is compiled: about 235 KB of shell in 6 files.
+No package is installed and nothing is compiled: about 240 KB of shell in 6 files.
 
-  /usr/libexec/newton/newton-router     164 KB  the program Newton talks to
-  /usr/libexec/newton/newton-safe-apply   25 KB  the change helper
-  /usr/libexec/newton-guard              32 KB  the rollback guard
+  /usr/libexec/newton/newton-router     166 KB  the program Newton talks to
+  /usr/libexec/newton/newton-safe-apply   26 KB  the change helper
+  /usr/libexec/newton-guard              33 KB  the rollback guard
   /etc/init.d/newton-guard               525 B  starts the guard at boot
   /usr/libexec/newton/newton-wan-health   12 KB  the dual-WAN health check
   /etc/init.d/newton-wan-health          846 B  starts the health check
@@ -171,7 +175,7 @@ It also writes the device name, the profile and the zones under /etc/newton
 settings in /etc/config/newton_wanhealth, the boot links
 /etc/rc.d/S09newton-guard, /etc/rc.d/S95newton-wan-health and
 /etc/rc.d/K10newton-wan-health, and
-19 lines in /etc/sysupgrade.conf, so a firmware upgrade
+20 lines in /etc/sysupgrade.conf, so a firmware upgrade
 keeps them. The guard service runs at boot; the WAN-health check stays idle
 until you set newton_wanhealth.main.enabled=1 and list the WAN interfaces
 (iface) and the probe targets (target) it watches. Once on, it pings a target
@@ -271,7 +275,7 @@ metered WAN out of `iface`. After changing its settings, run `reload_config` on 
    NOTE no-install: Limit: if the router reboots or its web service restarts while a change waits for confirmation, the change stays.
    NOTE no-install: Limit: whoever steals Newton's router password could take an interface down, restart Wi-Fi, kick a device off, or store files in /etc/luci-uploads, without your approval.
    NOTE no-install: Newton applies only DHCP static leases and DNS entries itself; every other change is a script you approve and run.
-   NOTE installed: Newton puts a program on the router: a small set of shell scripts (6 files, about 235 KB), no packages and no compiled code.
+   NOTE installed: Newton puts a program on the router: a small set of shell scripts (6 files, about 240 KB), no packages and no compiled code.
    NOTE installed: Newton's key can run that program and nothing else, so the agent never gets a root shell.
    NOTE installed: If a Newton change is still waiting for confirmation at boot, the guard puts the last good settings back, so a reboot cannot leave that change stuck.
    NOTE installed: More checks can run, and fewer changes need a script.

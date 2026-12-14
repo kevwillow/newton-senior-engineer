@@ -170,8 +170,10 @@ def test_abort_cleans_rpcd_save_dir(router, row, setup):
         ("", 0),
         ("refused nothing-pending\n", 0),
         ("restored " + SID + " abort\n", 1),
+        # files back but the reload failed
+        ("unreloaded " + SID + " abort\n", 0),
     ],
-    ids=["wrong-sid", "wrong-reason", "empty", "refused", "right-line-exit-1"],
+    ids=["wrong-sid", "wrong-reason", "empty", "refused", "right-line-exit-1", "unreloaded"],
 )
 def test_abort_restore_refuses_wrong_line(router, restore_text, restore_rc):
     """abort_restore accepts only the exact first line `restored <SID>
@@ -473,3 +475,20 @@ def test_abort_of_a_confirmed_last_with_no_txn_refuses(router):
         3, f"refused {SID} confirmed\n", "error already-confirmed\n"
     )
     assert read_last(router) == f"confirmed {SID}\n"
+
+
+
+def test_abort_after_an_unreloaded_deadline_restore_is_never_rolled_back(router):
+    """Row 5 with a failed reload: the guard's tick put the files back but
+    reload_config failed, so the guard says `unreloaded <sid> deadline`.
+    An abort then must not report rolled-back: the running config is
+    unknown."""
+    plan = router.fresh_plan()
+    apply_happy(router, plan)
+    router.write("control/reload-fails", "")
+    router.set_uptime(300)
+    res_tick = router.guard("tick")
+    assert res_tick.rc == 0, (res_tick.rc, res_tick.out, res_tick.err)
+    assert router.guard_status() == f"unreloaded {plan.sid} deadline"
+    res = router.forced(f"abort {plan.sid}", caller="agent-one", timeout=30)
+    assert (res.rc, res.out, res.err) == (1, "", "error inconsistent\n")

@@ -35,7 +35,7 @@ class HelperLab:
     def ubus_calls(self):
         return self.calls.read_text().splitlines()
 
-    def run(self, *cmd, uptime_file=None, session_gone=False):
+    def run(self, *cmd, uptime_file=None, session_gone=False, prelude=""):
         shell = textwrap.dedent(
             f"""\
             ubus() {{
@@ -53,10 +53,12 @@ class HelperLab:
                     command date "$@"
                 fi
             }}
+            umask 022
+            {{prelude}}
             set -- {shlex.join(cmd)}
             . {shlex.quote(str(HELPER))}
             """
-        )
+        ).replace("{prelude}", prelude)
         busybox = shutil.which("busybox")
         assert busybox is not None
         env = os.environ.copy()
@@ -69,6 +71,7 @@ class HelperLab:
             [busybox, "sh", "-c", shell],
             env=env,
             text=True,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=10,
@@ -245,3 +248,126 @@ def test_apply_whose_deadline_record_cannot_be_written_rolls_back_and_fails(lab)
     calls = lab.ubus_calls()
     apply_at = next(i for i, c in enumerate(calls) if "uci apply" in c)
     assert any("uci rollback" in c for c in calls[apply_at:]), calls
+
+
+# --- the transaction lock (blind review B6 and B22, 2026-12-12) ---------------
+#
+# /tmp is shared with every user of the router, and the helper may run
+# without newton-router (which sets umask 077 and holds the program lock):
+# the lock it finds there is checked before anything in it is trusted.
+
+
+def test_the_deadline_record_is_private_whatever_the_callers_umask(lab):
+    """The helper sets umask 077 itself: the files it keeps in the lock
+    (the session id, the deadline) are never readable by another user."""
+    apply_quietly(lab)
+    assert lab.applied_file().stat().st_mode & 0o077 == 0
+
+
+def test_a_lock_that_is_a_symlink_is_refused_and_never_followed(lab, tmp_path):
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "sid").write_text(SID + "\n")
+    lab.lock.rmdir()
+    lab.lock.symlink_to(target)
+
+    res = lab.run("stage")
+
+    assert res.returncode == 1
+    assert "not a directory this user owns" in res.stderr
+    assert lab.lock.is_symlink()
+    assert (target / "sid").read_text() == SID + "\n"
+    assert lab.ubus_calls() == []
+
+
+def test_a_lock_that_is_a_file_is_refused(lab):
+    lab.lock.rmdir()
+    lab.lock.write_text("x")
+
+    res = lab.run("stage")
+
+    assert res.returncode == 1
+    assert "not a directory this user owns" in res.stderr
+    assert lab.lock.read_text() == "x"
+
+
+# BusyBox flock, the router's, takes only -s -x -u -n: no -w.  This fake
+# logs each call and fails -n while the "held" count is above zero.
+BUSYBOX_FLOCK = """
+flock() {
+    printf '%s\\n' "$*" >> "$FLOCK_LOG"
+    case "$1" in -s|-x|-u|-n) ;; *) echo "flock: unrecognized option '$1'" >&2; return 1 ;; esac
+    held=$(cat "$FLOCK_HELD")
+    if [ "$held" -gt 0 ]; then echo $((held - 1)) > "$FLOCK_HELD"; return 1; fi
+    return 0
+}
+"""
+
+
+def run_with_busybox_flock(lab, tmp_path, held):
+    log = tmp_path / "flock.log"
+    log.write_text("")
+    count = tmp_path / "flock.held"
+    count.write_text(f"{held}\n")
+    prelude = f"FLOCK_LOG={shlex.quote(str(log))}; FLOCK_HELD={shlex.quote(str(count))}\n" + BUSYBOX_FLOCK
+    return lab.run("stage", prelude=prelude), log.read_text().splitlines()
+
+
+def test_stage_takes_the_lock_with_busybox_flock(lab, tmp_path):
+    """The router's flock has no -w: stage takes the lock with -n."""
+    res, calls = run_with_busybox_flock(lab, tmp_path, held=0)
+
+    assert "could not take transaction lock" not in res.stderr
+    assert calls == ["-n 9"]
+
+
+def test_stage_waits_for_a_held_lock(lab, tmp_path):
+    """A lock another stage holds is tried again once a second."""
+    res, calls = run_with_busybox_flock(lab, tmp_path, held=2)
+
+    assert "could not take transaction lock" not in res.stderr
+    assert calls == ["-n 9"] * 3
+
+
+def test_a_lock_file_that_is_a_symlink_is_refused(lab, tmp_path):
+    target = tmp_path / "elsewhere"
+    flock_path = Path(str(lab.lock) + ".flock")
+    flock_path.symlink_to(target)
+
+    res, calls = run_with_busybox_flock(lab, tmp_path, held=0)
+
+    assert res.returncode == 1
+    assert "is a symlink" in res.stderr
+    assert not target.exists()
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "planted",
+    ['../../etc/config/network', 'x","ubus_rpc_session":"' + SID, SID[:31], SID.upper()],
+)
+def test_a_session_id_in_the_lock_that_is_not_32_hex_is_never_used(lab, planted):
+    """A stale lock's session id goes into a ubus JSON string and into
+    paths: one that is not 32 lower-case hex digits is ignored."""
+    (lab.lock / "sid").write_text(planted + "\n")
+
+    lab.run("stage")
+
+    assert not any(planted in call for call in lab.ubus_calls())
+
+
+def test_a_stale_lock_with_a_good_session_id_is_still_dropped(lab):
+    (lab.lock / "sid").write_text(SID + "\n")
+
+    lab.run("stage", session_gone=True)
+
+    assert f'call session destroy {{"ubus_rpc_session":"{SID}"}}' in lab.ubus_calls()
+
+
+def test_the_installed_helper_ignores_every_test_path():
+    """At its installed path the helper drops every NEWTON_* test path,
+    not only NEWTON_RPCD_ROOT (blind review B7)."""
+    text = HELPER.read_text()
+    block = text.split('if [ "$0" = /usr/libexec/newton/newton-safe-apply ]; then', 1)[1].split("fi", 1)[0]
+    for name in ("NEWTON_RPCD_ROOT", "NEWTON_LOCK", "NEWTON_UPTIME_FILE", "NEWTON_CONFIG_DIR", "NEWTON_FIREWALL_INIT"):
+        assert name in block

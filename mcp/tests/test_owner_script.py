@@ -638,3 +638,29 @@ def test_a_script_with_the_old_undo_line_still_parses():
     )
     assert old != data
     assert owner_script.parse_script(old.encode()) == APPLY_PLAN
+
+
+@pytest.mark.parametrize(
+    "field,entry",
+    [
+        ("preconditions", ("wireless.wifinet1.key", "plaintext-wifi-key-1")),
+        ("ops", ("set", "wireless.wifinet1.key", "plaintext-wifi-key-1")),
+        ("ops", ("set", "network.wg0peer.preshared_key", "plaintext-psk-1")),
+    ],
+)
+def test_no_script_carries_a_secret_value(field, entry) -> None:
+    """Blind review B3 (2026-12-12): the last gate before a script is
+    written refuses any secret-named option with a value, whatever path
+    built the plan, so no secret is ever put in a script."""
+    plan = ScriptPlan(
+        sid=APPLY_ID,
+        kind="apply",
+        device="lab-r1",
+        window=180,
+        restore_sid=RESTORE_ID,
+        preconditions=(entry,) if field == "preconditions" else APPLY_PLAN.preconditions,
+        ops=(entry,) if field == "ops" else APPLY_PLAN.ops,
+    )
+    with pytest.raises(ScriptError) as caught:
+        owner_script.render_script(plan)
+    assert "plaintext" not in str(caught.value)
