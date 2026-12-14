@@ -89,8 +89,10 @@ def test_hello_idle_with_many_skipped_lines_and_two_names(router):
         ("pending txn-x 99", "pending"),
         ("restored txn-y deadline", "restored"),
         ("failed txn-z lkg-corrupt", "failed"),
+        # passed through as is; owrt-change refuses "failed" and "unreloaded"
+        ("unreloaded txn-y deadline", "unreloaded"),
     ],
-    ids=["idle", "pending", "restored", "failed"],
+    ids=["idle", "pending", "restored", "failed", "unreloaded"],
 )
 def test_hello_first_word_of_first_line(router, first_line, state):
     use_stub_guard(router, status_text=f"{first_line}\nskipped network.bak\n")

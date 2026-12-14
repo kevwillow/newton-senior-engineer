@@ -799,11 +799,31 @@ def test_approve_refuses_when_fingerprint_mismatches(
     )
     assert approve.main([SID]) == 1
     output = capsys.readouterr()
-    assert "wrong approval passphrase for quasar" in output.err
-    assert "approval not created" in output.err
+    assert "wrong approval answer; approval not created" in output.err
     assert not (state / "approvals" / f"{SID}.json").exists()
     # never prints the typed passphrase, the derived K, or the HMAC token
     assert "any-typed-pass" not in output.out + output.err
+
+
+def test_approve_locks_after_three_wrong_passphrases(tmp_path, monkeypatch, capsys):
+    """Blind review B19 (2026-12-12): newton-approve at the terminal counts
+    wrong passphrases like the dialog does; the third locks the device and
+    the next try is refused before the passphrase is asked."""
+    state, _ = write_plan(tmp_path, monkeypatch)
+    write_bad_fingerprint(state, "quasar")
+    monkeypatch.setattr(approve, "_getpass", lambda prompt: "any-typed-pass")
+    for _ in range(3):
+        monkeypatch.setattr(
+            approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n")
+        )
+        assert approve.main([SID]) == 1
+    assert "wrong approval answer; try again in 5 min" in capsys.readouterr().err
+
+    monkeypatch.setattr(approve, "_getpass", lambda prompt: pytest.fail("asked while locked"))
+    monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n"))
+    assert approve.main([SID]) == 1
+    assert "too many wrong answers; try again in 5 min" in capsys.readouterr().err
+    assert not (state / "approvals" / f"{SID}.json").exists()
 
 
 def test_approve_accepts_when_fingerprint_matches(

@@ -1168,7 +1168,7 @@ def test_script_has_no_shell_code_construction_or_uci_writes():
     assert not any("/etc/" in line and not line.startswith("#!") for line in text.splitlines())
 
 
-def _run_init(enabled, busybox):
+def _run_init(enabled, busybox, calls):
     shell = r'''
 CALLS=$1
 ENABLED=$2
@@ -1186,7 +1186,8 @@ procd_add_reload_trigger() { record trigger "$@"; }
 start_service
 service_triggers
 '''
-    calls = INIT.parent / ".wan-health-init-calls"
+    # a per-test file: a shared one next to INIT raced under xdist (one
+    # worker's unlink removed the file another worker was about to read)
     try:
         calls.write_text("")
         # Run the snippet (and the . "$INIT" it sources) under the router
@@ -1205,14 +1206,14 @@ service_triggers
 
 
 @pytest.mark.parametrize("enabled", ["0", "unset", "yes", "01"])
-def test_init_does_not_open_procd_unless_enabled_is_exactly_one(enabled):
-    result, calls = _run_init(enabled, host_busybox_or_skip())
+def test_init_does_not_open_procd_unless_enabled_is_exactly_one(enabled, tmp_path):
+    result, calls = _run_init(enabled, host_busybox_or_skip(), tmp_path / "calls")
     assert result.returncode == 0, result.stdout + result.stderr
     assert calls == ["trigger newton_wanhealth"]
 
 
-def test_init_opens_expected_procd_instance_when_enabled():
-    result, calls = _run_init("1", host_busybox_or_skip())
+def test_init_opens_expected_procd_instance_when_enabled(tmp_path):
+    result, calls = _run_init("1", host_busybox_or_skip(), tmp_path / "calls")
     assert result.returncode == 0, result.stdout + result.stderr
     assert calls == [
         "open",
@@ -1231,13 +1232,13 @@ def test_init_opens_expected_procd_instance_when_enabled():
     assert "/usr/libexec/newton/newton-wan-health restore" in text
 
 
-def test_init_restarts_the_daemon_when_its_config_changes():
+def test_init_restarts_the_daemon_when_its_config_changes(tmp_path):
     # procd's reload trigger re-runs start_service, but procd keeps
     # a running instance whose parameters did not change, and the daemon
     # reads its settings only at start. The instance must name its config
     # file so procd restarts it when the file changes (new targets, a new
     # interval, enabled with no targets at first).
-    result, calls = _run_init("1", host_busybox_or_skip())
+    result, calls = _run_init("1", host_busybox_or_skip(), tmp_path / "calls")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "set file /etc/config/newton_wanhealth" in calls
     assert calls.index("set file /etc/config/newton_wanhealth") < calls.index("close")

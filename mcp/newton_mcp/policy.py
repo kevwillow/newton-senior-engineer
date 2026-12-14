@@ -99,6 +99,23 @@ MGMT_ZONE_FAILSAFE_OPTIONS = (
 )
 STAGING_VERBS = ("set", "add", "add_list", "del_list", "delete", "rename", "reorder")
 PROD_REASON = "profile 'prod': every write requires approval"
+
+#: The reason codes (the word before ``: `` in a reason) of a change that
+#: can cut the owner off from the router: the management interface, zone,
+#: config and routes, a forwarding of the management zone, a bridge, VLAN
+#: or switch section, and a section Newton cannot identify or parse.  A
+#: plan with one of them gets the recovery card on the approval screen
+#: (1.6.6); the card informs and refuses nothing.
+LOCKOUT_REASON_CODES = frozenset({
+    "mgmt-interface",
+    "mgmt-zone",
+    "mgmt-config",
+    "mgmt-route",
+    "forwarding-mgmt",
+    "bridge-member",
+    "section-unidentified",
+    "unparsed-change",
+})
 RISK_CRITICAL = "critical"
 RISK_LOW = "low"
 

@@ -351,6 +351,7 @@ def _finish(
     keep_prompt=None,
     confirm_token: str | None = TOKEN,
     backup: Any = None,
+    device: Any = None,
 ) -> Verdict:
     if now is None:
         clock: Any = time.time
@@ -363,7 +364,7 @@ def _finish(
     advance = getattr(clock, "advance", None)
     sleep = advance if callable(advance) else _no_sleep
     return owner_verify.finish(
-        _device(tmp_path),
+        _device(tmp_path) if device is None else device,
         record if record is not None else _record(),
         _backup() if backup is None else backup,
         run if run is not None else _run(),
@@ -385,6 +386,21 @@ def test_every_check_passing_confirms_the_change(tmp_path: Path) -> None:
     assert router.confirms == 1
     for name in ("reachable", "pending", "expected", "nothing-else", "acls"):
         assert name in verdict.checks
+
+
+def test_the_internet_check_runs_the_device_targets(tmp_path: Path) -> None:
+    """Blind review B28 (2026-12-12): the device's check_ping and
+    check_name, at the longest the inventory allows, reach the router as
+    the internet probes, and the defaults do not."""
+    router = FakeRouter(AFTER)
+    name = "a" * 99 + "b"
+    device = _device(tmp_path, check_ping="2606:4700:4700::1111", check_name=name)
+    verdict = _finish(tmp_path, router, device=device)
+    assert verdict.state == owner_verify.CONFIRMED
+    params = [args.get("params", []) for obj, fn, args in router.calls if (obj, fn) == ("file", "exec")]
+    assert any("2606:4700:4700::1111" in p for p in params), params
+    assert any(p and p[0] == name for p in params), params
+    assert not any("1.1.1.1" in p or "openwrt.org" in p for p in params), params
 
 
 def test_the_confirm_runs_in_a_fresh_session(tmp_path: Path) -> None:

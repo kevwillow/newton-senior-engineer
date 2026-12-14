@@ -10,11 +10,12 @@ tested without a router:
     change back into the applying session as staged, and an apply from
     that session would re-apply it.  The user cannot ``uci revert`` it
     nor destroy the session, so it is left to expire;
-  * after a lost response, it opens a fresh session and reads the live
-    values.  It confirms only when it can prove the pending change is
-    its own (the values equal the staged ones, inside its window).
-    Otherwise it does not confirm, reports "unknown", and waits for the
-    window to pass;
+  * it confirms only a change whose apply the router answered with
+    success, and only while the values equal the staged ones inside its
+    window.  After a lost or refused apply it reads the live values to
+    say what happened, but never confirms: the router's confirm covers
+    whatever change is pending, and one with the same values could be
+    another user's, so the window is left to pass;
   * it never infers a rollback from elapsed time alone: it reads the
     values back.
 
@@ -482,6 +483,9 @@ class RpcdTransaction:
         self._now = now
         self._prior: dict[tuple[str, str, str | None], Any] = {}
         self._prior_types: dict[tuple[str, str], Any] = {}
+        # True only after an apply the router answered with success: only
+        # that change is provably Newton's to confirm (blind review B1)
+        self._answered = False
 
     # -- the plumbing --------------------------------------------------------
 
@@ -570,6 +574,7 @@ class RpcdTransaction:
         if creds is not None:
             self.credentials = creds
         creds = self.credentials
+        self._answered = False
         try:
             session = self._open(creds, window_s + 60)
         except RpcdError as exc:
@@ -627,7 +632,8 @@ class RpcdTransaction:
                     return ApplyResult(NOT_SENT, reason=_not_sent(exc))
                 # The answer was lost.  The change may or may not have
                 # been applied, so the values are read back in a fresh
-                # session before anything is confirmed.
+                # session to report what happened; confirm() refuses a
+                # change whose apply was never answered.
                 try:
                     verdict = self.resolve(ops, deadline)
                 except RpcdError as err:
@@ -647,6 +653,7 @@ class RpcdTransaction:
                     reason="the answer to the apply was lost",
                     resolve=verdict,
                 )
+            self._answered = True
             return ApplyResult(
                 APPLIED_PENDING,
                 deadline=deadline,
@@ -756,6 +763,17 @@ class RpcdTransaction:
             return ConfirmResult(
                 REFUSED,
                 reason="the safety checks did not pass: nothing was confirmed",
+            )
+        if not self._answered:
+            # The router's confirm covers whatever change is pending.
+            # After a lost or refused apply, a pending change with the
+            # same values could be another user's: it is never confirmed.
+            return ConfirmResult(
+                REFUSED,
+                reason=(
+                    "the router never answered the apply, so Newton cannot "
+                    "prove the pending change is its own: nothing was confirmed"
+                ),
             )
         try:
             session = self._open(creds or self.credentials, READ_TIMEOUT_S)

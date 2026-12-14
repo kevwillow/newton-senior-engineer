@@ -13,9 +13,9 @@ router's own web API, with the same rules the installed apply has:
   * the router is read again: a router that changed since the plan is
     refused, and nothing is applied;
   * the change is staged and applied in one session; a busy or refused
-    router is a plain message and nothing is applied; a lost answer is
-    resolved by reading the values back, and only a change that is
-    provably ours is confirmed;
+    router is a plain message and nothing is applied; a lost answer, or
+    a refusal after part of the apply landed, is read back to say what
+    happened and is never confirmed (blind review B1);
   * every mandatory check of every class runs, and then the plan's
     claims: a check that failed or could not run gives no confirm;
   * only a CONFIRMED change is a success; anything else is read back
@@ -438,10 +438,16 @@ def test_the_status_of_a_refused_apply_says_why(
     assert status["notes"] == answer["notes"], (status, answer)
 
 
-def test_a_lost_answer_is_resolved_and_confirmed_when_it_is_ours(
+def test_a_lost_answer_is_never_confirmed_even_when_the_values_match(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """The answer was lost, but the values prove the change is ours."""
+    """The answer was lost: matching values do not prove the change is ours.
+
+    Blind review B1 (2026-12-12): the router's confirm is
+    global, so a pending change with the same values could be another
+    user's (for example a LuCI apply).  Newton never confirms after a lost
+    or refused apply; the router's own timer rolls the change back.
+    """
     router, clock = _setup(tmp_path, monkeypatch)
     plan = _plan(tmp_path, monkeypatch)
     sid = plan["session_id"]
@@ -451,9 +457,33 @@ def test_a_lost_answer_is_resolved_and_confirmed_when_it_is_ours(
 
     result = _apply(tmp_path, monkeypatch, router, clock, sid)
 
-    assert result["result"] == "confirmed", result
-    assert router.count("uci", "confirm") == 1
+    assert router.count("uci", "confirm") == 0, router.calls
+    assert result["result"] == "rolled_back", result
+    assert any("cannot prove" in note for note in result["notes"]), result
 
+
+
+def test_a_refused_apply_that_landed_is_never_confirmed_and_says_refused(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Blind review B1: a refused apply is not a lost answer.  The values
+    landed, but the router refused: Newton does not confirm, and the notes
+    say the router refused, never that the answer was lost."""
+    router, clock = _setup(tmp_path, monkeypatch)
+    plan = _plan(tmp_path, monkeypatch)
+    sid = plan["session_id"]
+    state = _state(tmp_path)
+    _approve(state, sid, _record(state, sid))
+    router.apply_code = 2
+    router.apply_code_applies = True
+
+    result = _apply(tmp_path, monkeypatch, router, clock, sid)
+
+    assert router.count("uci", "confirm") == 0, router.calls
+    assert result["result"] == "rolled_back", result
+    assert any("refused the apply" in note for note in result["notes"]), result
+    assert not any("was lost" in note for note in result["notes"]), result
+    assert not any("rolls it back" in note for note in result["notes"]), result
 
 def test_a_lost_answer_that_applied_nothing_is_never_confirmed(
     tmp_path: Path, monkeypatch

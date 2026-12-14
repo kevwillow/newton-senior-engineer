@@ -5,7 +5,7 @@
 # usage:
 #   newton-router-setup [--password-file FILE] [--admin plain-key|password] [--plain-key FILE] DEVICE ACTION [ARGS]
 #   ACTION: check | install | approval-key [--passphrase-file FILE] | swap-key [--new-key] [--remove-plain-key] [LABEL] | add-key [--new-key] LABEL ROLE | revoke LABEL
-#           | profile lab|prod | upgrade | rollback | uninstall | lab-snapshot [--new-key] [--labels L1,L2] [--gates-cmd CMD | --skip-gates]
+#           | profile lab|prod | checks | upgrade | rollback | uninstall | lab-snapshot [--new-key] [--labels L1,L2] [--gates-cmd CMD | --skip-gates]
 #           | console TEXT | console --clear
 #
 # Notes on behaviour that the code alone does not explain:
@@ -92,6 +92,8 @@ DEV_PROFILE=prod
 DEV_MGMT_IFACE=lan
 DEV_MGMT_ZONE=lan
 DEV_WAN_ZONES=wan
+DEV_CHECK_PING=1.1.1.1
+DEV_CHECK_NAME=openwrt.org
 DEV_KEY_FILE=''
 DEV_KNOWN_HOSTS=''
 # the no-install mode: the access mode of the device, the
@@ -136,7 +138,7 @@ NEW_LINE=''
 SWAP_APPENDED=0
 
 # set by refuse_if_busy: 1 when the first line of the guard status is
-# `idle` or starts with `restored ` (no change in flight; 0 also when the
+# `idle` or starts with `restored ` or `unreloaded ` (no change in flight; 0 also when the
 # guard is not installed), so the upgrade step can choose whether to also
 # upload guard and init; GUARD_STATUS holds that first line
 GUARD_IDLE=0
@@ -170,7 +172,7 @@ print_usage() {
 	cat <<'EOF'
 newton-router-setup [--password-file FILE] [--admin plain-key|password] [--plain-key FILE] DEVICE ACTION [ARGS]
 ACTION: check | install | no-install | offer-installed | approval-key [--passphrase-file FILE] | swap-key [--new-key] [--remove-plain-key] [LABEL] | add-key [--new-key] LABEL ROLE | revoke LABEL
-        | profile lab|prod | upgrade | rollback | uninstall | lab-snapshot [--new-key] [--labels L1,L2] [--gates-cmd CMD | --skip-gates]
+        | profile lab|prod | checks | upgrade | rollback | uninstall | lab-snapshot [--new-key] [--labels L1,L2] [--gates-cmd CMD | --skip-gates]
         | owner-run SID [--print] | owner-finish SID
         | console TEXT | console --clear
 rollback puts the router program from before the last upgrade back; Newton
@@ -384,6 +386,14 @@ info() {
 }
 
 # Contract: note TEXT... -- prints "NOTE TEXT" on stdout; exit status 0.
+# router_text TEXT: text that came from the router, safe for the owner's
+# terminal: every control character (escape sequences, carriage returns,
+# bells) becomes a space, so the router cannot rewrite the screen.
+router_text() {
+	local LC_ALL=C
+	printf '%s' "${1//[[:cntrl:]]/ }"
+}
+
 note() {
 	printf 'NOTE %s\n' "$*"
 }
@@ -564,7 +574,7 @@ parse_args() {
 	ACTION="$1"
 	shift
 	case "$ACTION" in
-		check|install|no-install|offer-installed|upgrade|rollback|uninstall)
+		check|install|no-install|offer-installed|upgrade|rollback|uninstall|checks)
 			[[ $# -eq 0 ]] || usage_error "$ACTION takes no arguments"
 			;;
 		approval-key)
@@ -849,6 +859,16 @@ if not isinstance(wan, list) or not 1 <= len(wan) <= 4:
     err("bad wan_zones for {}".format(dev))
 wan = [zone(item, "wan zone") for item in wan]
 
+# the after-change check targets: the router program's own rule
+# (check_targets_value): an IPv4 or IPv6 address, and a host name
+check_ping = entry.get("check_ping", "1.1.1.1")
+if (not isinstance(check_ping, str) or not re.fullmatch(r"[0-9A-Fa-f][0-9A-Fa-f.:]{1,44}", check_ping)
+        or not ("." in check_ping or ":" in check_ping)):
+    err("bad check_ping for {}".format(dev))
+check_name = entry.get("check_name", "openwrt.org")
+if not isinstance(check_name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,99}", check_name):
+    err("bad check_name for {}".format(dev))
+
 path_re = re.compile(r"[A-Za-z0-9_./-]+")
 
 def pathval(name):
@@ -929,6 +949,8 @@ print("profile=" + profile)
 print("mgmt_iface=" + mgmt_iface)
 print("mgmt_zone=" + mgmt_zone)
 print("wan_zones=" + ",".join(wan))
+print("check_ping=" + check_ping)
+print("check_name=" + check_name)
 print("key_file=" + key_file)
 print("known_hosts=" + known_hosts)
 print("platform=" + platform)
@@ -956,6 +978,8 @@ PYEOF
 			mgmt_iface) DEV_MGMT_IFACE="$val" ;;
 			mgmt_zone) DEV_MGMT_ZONE="$val" ;;
 			wan_zones) DEV_WAN_ZONES="$val" ;;
+			check_ping) DEV_CHECK_PING="$val" ;;
+			check_name) DEV_CHECK_NAME="$val" ;;
 			key_file) DEV_KEY_FILE="$val" ;;
 			known_hosts) DEV_KNOWN_HOSTS="$val" ;;
 			platform) DEV_PLATFORM="$val" ;;
@@ -1128,6 +1152,13 @@ validate_action_args() {
 			;;
 	esac
 	case "$ACTION" in
+		checks)
+			# validate_action_args runs before the password prompt
+			if [[ "$DEV_ACCESS" == "no-install" ]]; then
+				STATE_NOTE='router unchanged'
+				stopped "this device uses no-install access: Newton reads check_ping and check_name from ${INVENTORY} on every check; nothing is written to the router"
+			fi
+			;;
 		profile)
 			# the controller refuses a router whose profile differs
 			# from the inventory's, so the inventory changes first
@@ -2746,6 +2777,27 @@ action_profile() {
 	done_line
 }
 
+# Contract: action_checks -- writes the inventory's after-change check
+# targets (check_ping, check_name; defaults 1.1.1.1 and openwrt.org) to
+# ${R_NEWTON_DIR}/checks, mode 600, through put_text, as install does; the
+# router program reads its own copy, so the agent cannot change the check
+# that decides whether a change is kept.  `PASS checks set to ...` or
+# `PASS checks already ...`; a failed put_text stops with the router
+# unchanged; ends with done_line.  A no-install device has no router
+# program (validate_action_args stops it): Newton reads the two keys from
+# the inventory there.
+action_checks() {
+	require_known_hosts
+	put_text "${R_NEWTON_DIR}/checks" 600 <<<"$(checks_text)" \
+		|| { STATE_NOTE='router unchanged'; stopped "cannot write the checks file"; }
+	if [[ $PUT_CHANGED -eq 1 ]]; then
+		pass "checks set to ping ${DEV_CHECK_PING}, name ${DEV_CHECK_NAME}"
+	else
+		pass "checks already ping ${DEV_CHECK_PING}, name ${DEV_CHECK_NAME}"
+	fi
+	done_line
+}
+
 # Contract: action_upgrade -- the upgrade action (design
 # 8.5): requires known_hosts (no extra admin prompt: the parent shell
 # prefetches the password on the password lane); the six steps of 3.7
@@ -2783,7 +2835,7 @@ action_upgrade() {
 	refuse_if_busy upgrade || stopped "upgrade step 2 failed"
 	pass "upgrade step 2: router not busy"
 	# step 3: upload program + helper always, guard + init only when no
-	# change is in flight (idle or restored)
+	# change is in flight (idle, restored or unreloaded)
 	upgrade_rows=("${CODE_FILES[0]}" "${CODE_FILES[1]}")
 	if [[ $GUARD_IDLE -eq 1 ]]; then
 		upgrade_rows+=("${CODE_FILES[2]}" "${CODE_FILES[3]}")
@@ -2916,8 +2968,8 @@ action_upgrade() {
 		stopped "upgrade extras 4 failed"
 	fi
 	pass "upgrade extras 4: wan-health settings section present"
-	# A guard that was not replaced (its status was neither idle nor
-	# restored) must still match this Newton's guard: the change script
+	# A guard that was not replaced (its status was not idle, restored
+	# or unreloaded) must still match this Newton's guard: the change script
 	# refuses a router whose guard differs and names upgrade as the way
 	# out, and upgrade would skip the guard again.  So it stops here,
 	# naming the status and the owner's recover step; everything else is
@@ -3338,11 +3390,11 @@ EOF
 
 # Contract: uninstall_config -- ONE rsh_admin call (fixed text, ${RR} on
 # every location, </dev/null) that runs `rm -f` on device-id, profile,
-# zones and approve.key under ${RR}/etc/newton; /etc/newton/lkg and
+# zones, checks and approve.key under ${RR}/etc/newton; /etc/newton/lkg and
 # /etc/newton/quarantine are never touched and no directory is removed;
 # the exit status is the call's.
 uninstall_config() {
-	rsh_admin "rm -f '${RR}/etc/newton/device-id' '${RR}/etc/newton/profile' '${RR}/etc/newton/zones' '${RR}/etc/newton/approve.key'" </dev/null 2>/dev/null
+	rsh_admin "rm -f '${RR}/etc/newton/device-id' '${RR}/etc/newton/profile' '${RR}/etc/newton/zones' '${RR}/etc/newton/checks' '${RR}/etc/newton/approve.key'" </dev/null 2>/dev/null
 }
 
 # Contract: action_uninstall -- the uninstall action (design 8.7): require_known_hosts, then (1) one uninstall_check_guard
@@ -4036,7 +4088,7 @@ EXTRA_FILES=(
 )
 
 # The lines install and upgrade append to /etc/sysupgrade.conf when missing
-# (design 2.3, R9b+c): the eight code/config paths, the four WAN-health ones
+# (design 2.3, R9b+c): the nine code/config paths, the four WAN-health ones
 # (the rc.d start and stop symlinks the init's `enable` creates on install,
 # the wan-health script and its init), the approval key, which a
 # firmware upgrade used to lose, and the guard's state (the pending change,
@@ -4059,6 +4111,7 @@ SYSUPGRADE_LINES=(
 	"${R_NEWTON_DIR}/device-id"
 	"${R_NEWTON_DIR}/profile"
 	"${R_NEWTON_DIR}/zones"
+	"${R_NEWTON_DIR}/checks"
 	"${R_NEWTON_DIR}/approve.key"
 	"${R_NEWTON_DIR}/pending"
 	"${R_NEWTON_DIR}/failed"
@@ -4909,6 +4962,7 @@ check_lines() {
 		case "$guard" in
 			idle) pass "guard idle" ;;
 			restored*) info "guard ${guard}" ;;
+			unreloaded*) warn "guard ${guard}: reboot the router (the boot loads the restored files)" ;;
 			*) fail "guard ${guard}"; fails=1 ;;
 		esac
 	fi
@@ -4960,7 +5014,7 @@ install_check_sources() {
 # in the same call (only its first line: the guard adds a `skipped ...`
 # line for /etc/config entries it cannot name); GUARD_STATUS is set to
 # that line and GUARD_IDLE to 1 when it is `idle` or starts with
-# `restored ` (no change in flight), 0 otherwise (also 0 when the guard
+# `restored ` or `unreloaded ` (no change in flight), 0 otherwise (also 0 when the guard
 # is not installed). A refusal prints
 # WARN "<mode> refused: <reason>", STATE_NOTE 'router unchanged' and
 # stopped "<mode> refused: the router is busy" (exit 1); returns 0
@@ -5001,7 +5055,7 @@ EOF
 	done <<<"$out"
 	GUARD_STATUS="$guard_status"
 	case "$guard_status" in
-		idle | restored\ *) GUARD_IDLE=1 ;;
+		idle | restored\ * | unreloaded\ *) GUARD_IDLE=1 ;;
 		*) GUARD_IDLE=0 ;;
 	esac
 	if [[ -n "$why" ]]; then
@@ -5195,7 +5249,7 @@ install_wan_health_verify() {
 # Contract: install_guard_enable -- step 4 of 3.2: runs `${RR}/etc/
 # init.d/newton-guard enable`, then reads `${RR}${R_GUARD} status` and
 # returns 0 only when its first line is `idle` or starts with
-# `restored `; the exit
+# `restored ` or `unreloaded `; the exit
 # status is the failing call's or 1 on a bad status.
 install_guard_enable() {
 	local status
@@ -5204,7 +5258,7 @@ install_guard_enable() {
 	# only the first line is the status (a `skipped ...` line may follow)
 	status="${status%%$'\n'*}"
 	case "$status" in
-		idle|restored\ *) return 0 ;;
+		idle|restored\ *|unreloaded\ *) return 0 ;;
 		*) return 1 ;;
 	esac
 }
@@ -5224,14 +5278,22 @@ zones_text() {
 	done
 }
 
-# Contract: install_config_files -- step 5 of 3.2: writes the three
-# design 2.1 config files through put_text with mode 600: device-id
-# (DEVICE), profile (DEV_PROFILE) and zones (zones_text); returns 0 or
-# the failing put_text's 1.
+# checks_text: the after-change check targets from the inventory
+# (check_ping, check_name), one `key value` line each, as the router
+# program's check_targets_value reads them.
+checks_text() {
+	printf 'ping %s\nname %s\n' "$DEV_CHECK_PING" "$DEV_CHECK_NAME"
+}
+
+# Contract: install_config_files -- step 5 of 3.2: writes the four
+# config files through put_text with mode 600: device-id (DEVICE),
+# profile (DEV_PROFILE), zones (zones_text) and checks (checks_text);
+# returns 0 or the failing put_text's 1.
 install_config_files() {
 	printf '%s\n' "$DEVICE" | put_text "${R_NEWTON_DIR}/device-id" 600 || return 1
 	printf '%s\n' "$DEV_PROFILE" | put_text "${R_NEWTON_DIR}/profile" 600 || return 1
 	zones_text | put_text "${R_NEWTON_DIR}/zones" 600 || return 1
+	checks_text | put_text "${R_NEWTON_DIR}/checks" 600 || return 1
 }
 
 # Contract: install_sysupgrade -- step 6 of 3.2: appends only the
@@ -7186,7 +7248,7 @@ access_modes_notes() {
 	note "no-install: Limit: if the router reboots or its web service restarts while a change waits for confirmation, the change stays."
 	note "no-install: Limit: whoever steals Newton's router password could take an interface down, restart Wi-Fi, kick a device off, or store files in /etc/luci-uploads, without your approval."
 	note "no-install: Newton applies only DHCP static leases and DNS entries itself; every other change is a script you approve and run."
-	note "installed: Newton puts a program on the router: a small set of shell scripts (6 files, about 235 KB), no packages and no compiled code."
+	note "installed: Newton puts a program on the router: a small set of shell scripts (6 files, about 240 KB), no packages and no compiled code."
 	note "installed: Newton's key can run that program and nothing else, so the agent never gets a root shell."
 	note "installed: If a Newton change is still waiting for confirmation at boot, the guard puts the last good settings back, so a reboot cannot leave that change stuck."
 	note "installed: More checks can run, and fewer changes need a script."
@@ -7638,7 +7700,7 @@ action_owner_run() {
 			NEWTON-NOTE:*)
 				# the router has an empty leftover of a refused change:
 				# it does not block Newton, and nothing removes it
-				note "${line#NEWTON-NOTE: }"
+				note "$(router_text "${line#NEWTON-NOTE: }")"
 				;;
 			NEWTON-APPLIED*)
 				window="${line#*window=}"
@@ -7666,9 +7728,9 @@ action_owner_run() {
 					# router.  It is the only stop that proves
 					# that: every other stop of the script comes
 					# after the applying line.
-					stopped_before="${line#NEWTON-STOP: }"
+					stopped_before=$(router_text "${line#NEWTON-STOP: }")
 				fi
-				printf '%s\n' "${line#NEWTON-STOP: }"
+				printf '%s\n' "$(router_text "${line#NEWTON-STOP: }")"
 				;;
 		esac
 	done <"$fifo"

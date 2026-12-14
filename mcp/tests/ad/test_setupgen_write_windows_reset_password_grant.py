@@ -378,8 +378,10 @@ def test_the_guard_runs_after_account_creation(windows_script: str) -> None:
     # The guard reads the rules of the objects and it grants nothing.
     # The rules of the location are read with the inherited ones, and
     # the rules of the objects below it are the explicit ones.
-    assert "GetAccessRules($true, $false" in windows_script
-    assert "GetAccessRules($false, $true" in windows_script
+    # GetAccessRules is (includeExplicit, includeInherited, type).
+    assert "$location.nTSecurityDescriptor.GetAccessRules($true, $true," in windows_script
+    assert "$object.nTSecurityDescriptor.GetAccessRules($true, $false," in windows_script
+    assert "GetAccessRules($false," not in windows_script
     call = windows_script.index("Test-NoResetPasswordRight", windows_script.index("Step 1:"))
     assert windows_script.index("Step 1:") < call < windows_script.index("Step 2:")
 

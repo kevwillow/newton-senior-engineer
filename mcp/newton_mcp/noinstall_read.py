@@ -29,10 +29,12 @@ What is SYNTHESISED (the lab did not measure it):
     section name is the name the answer carries (for an anonymous
     section, the router's own ``cfgXXXXXX`` name).
   * the DHCP lease file.  The web API answers with the fields of a
-    lease; Newton prints them in dnsmasq's lease-file order
-    (``expires mac ip hostname clientid``) with ``*`` for a field the
-    answer does not carry.  The lab's router had no leases, so the
-    answer's own field names are a guess.
+    lease (``expires macaddr ipaddr hostname``, measured with a lease
+    present on Pulsar 2026-12-12); Newton prints them in dnsmasq's
+    lease-file order (``expires mac ip hostname clientid``), the MAC in
+    lower case, with ``*`` for a field the answer does not carry (it
+    never carries a client id).  ``expires`` is the seconds left, not the
+    lease file's epoch.
 """
 
 from __future__ import annotations
@@ -274,10 +276,13 @@ def _render_leases(answer: Any) -> tuple[str, str, int]:
             if not isinstance(lease, Mapping):
                 continue
             fields = []
-            for field in ("expires", "mac", "ip", "hostname", "clientid"):
+            # the measured field names (Pulsar, 2026-12-12); the answer carries no client id
+            for field in ("expires", "macaddr", "ipaddr", "hostname", "clientid"):
                 value = lease.get(field)
                 if value is None or value == "":
                     fields.append("*")
+                elif field == "macaddr":
+                    fields.append(str(value).lower())  # the lease file's case; the answer's is upper
                 else:
                     fields.append(str(value))
             lines.append(" ".join(fields))

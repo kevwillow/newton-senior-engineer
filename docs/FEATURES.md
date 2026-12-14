@@ -13,11 +13,11 @@ prints the same text on your terminal before it asks you to agree:
 What Newton puts on your router
 
 Newton's executable code is a small set of POSIX shell scripts; it also writes the configuration and service entries listed below.
-No package is installed and nothing is compiled: about 235 KB of shell in 6 files.
+No package is installed and nothing is compiled: about 240 KB of shell in 6 files.
 
-  /usr/libexec/newton/newton-router     164 KB  the program Newton talks to
-  /usr/libexec/newton/newton-safe-apply   25 KB  the change helper
-  /usr/libexec/newton-guard              32 KB  the rollback guard
+  /usr/libexec/newton/newton-router     166 KB  the program Newton talks to
+  /usr/libexec/newton/newton-safe-apply   26 KB  the change helper
+  /usr/libexec/newton-guard              33 KB  the rollback guard
   /etc/init.d/newton-guard               525 B  starts the guard at boot
   /usr/libexec/newton/newton-wan-health   12 KB  the dual-WAN health check
   /etc/init.d/newton-wan-health          846 B  starts the health check
@@ -27,7 +27,7 @@ It also writes the device name, the profile and the zones under /etc/newton
 settings in /etc/config/newton_wanhealth, the boot links
 /etc/rc.d/S09newton-guard, /etc/rc.d/S95newton-wan-health and
 /etc/rc.d/K10newton-wan-health, and
-19 lines in /etc/sysupgrade.conf, so a firmware upgrade
+20 lines in /etc/sysupgrade.conf, so a firmware upgrade
 keeps them. The guard service runs at boot; the WAN-health check stays idle
 until you set newton_wanhealth.main.enabled=1 and list the WAN interfaces
 (iface) and the probe targets (target) it watches. Once on, it pings a target
@@ -95,7 +95,7 @@ restart demotes that WAN again in its first round.
 
 Everything Newton does, in one list.
 
-- ✓ = in the current release, 1.6.5.
+- ✓ = in the current release, 1.6.6.
 
 A ✓ line says so when the feature works in one mode only, was run only in the virtual lab, or is covered by tests
 with no recorded run on a real router.
@@ -127,12 +127,13 @@ with no recorded run on a real router.
 **Approvals you control**
 - ✓ An approval dialog in Claude Code, asking for your passphrase, or for an authenticator code (TOTP) once you add one with `newton-enrol totp`.
 - ✓ `newton-approve` in a terminal, as the fallback for any client without dialogs: you type `approve` and the first 8 characters of the plan id, then your passphrase.
+- ✓ The blast radius (1.6.6): every OpenWrt plan lists what depends on the sections it touches (interfaces, VLANs, Wi-Fi networks with the stations connected now on an installed router, DHCP leases, firewall zones) and whether Newton's own connection is on an interface the change reaches, read from the router at plan time and bound by the plan hash. A read that fails says "unknown", never "nothing". The approval screen shows the list, and a plan with a lockout risk code also gets a recovery card: what can be lost, the undo deadline, the backup when the plan binds one, what to do if the router stops answering, and your console note. Both inform only: they never block a plan. See `references/blast-radius.md`.
 - ✓ HIGH changes (management access, internet exposure, options that run commands) need a second typed confirmation, `<device> HIGH`, in the dialog every time. OpenWrt changes are either HIGH or not; there is no LOW/MEDIUM scale. The `newton-approve` terminal fallback does not ask the second question for router changes.
 - ✓ A first-approval warning per device, shown in the approval dialog or in the terminal until your first approval on that device succeeds.
 - ✓ Scoped grants: "allow these kinds of change on this router for the next 1, 4 or 8 hours". A grant covers four kinds of change only: DHCP reservations, DNS settings, the router's name, and the Wi-Fi name and password. It never covers a HIGH change, a change the leash always asks about, or an owner script. It ends early on any result other than CONFIRMED, or when you end it (`newton_grant_off` or `newton-enrol grant-off`); a result made inside a grant says so. Covered by tests.
 - ✓ A loud result after every change: `NEWTON RESULT: CONFIRMED / ROLLED BACK / UNKNOWN / NOT APPLIED`.
 - ✓ The dialog stops waiting after about three minutes (180 s) and tells you how to approve from a terminal.
-- ✓ Three wrong approval answers in the approval dialog lock approvals on that device for 5 minutes, doubling up to 24 hours; the terminal `newton-approve <session_id>` fallback for a router change counts no wrong answers and does not check the lock. An answer given in the dialog in under 1.5 s is rejected; the terminal fallback has no minimum time.
+- ✓ Three wrong approval answers lock approvals on that device for 5 minutes, doubling up to 24 hours; the dialog and the terminal `newton-approve` (changes and scans) count toward the same lock. An answer given in the dialog in under 1.5 s is rejected; the terminal fallback has no minimum time.
 - ✓ A reminder to clear your screen after typing a passphrase.
 - ✓ Approval tokens expire and are single-use; the Newton host enforces the single use. Each one is bound to the exact change and the router's current config, and an approval lasts at most 30 minutes. On an installed OpenWrt router set to the prod profile (the default), or for a change Newton always asks about, the router program checks it again (its expiry and the length of its window); on a router set to lab, in the no-install mode and on VyOS, RouterOS and Junos only the Newton host checks it.
 - ✓ The leash: changes to Newton's own access, the management network, internet exposure, or options that run commands always need approval. On an installed router it runs in the router program (22 rules); in the no-install mode it is the Newton host's policy only.
@@ -243,7 +244,7 @@ The wrapper takes **probe lists**, not a free-form shell check: lists of 19 fixe
   the full dialog.
 - No dialog in your client, or you walked away? After about three minutes (180 s) Newton stops waiting and tells you how to
   approve from your terminal with `newton-approve`.
-- Three wrong answers in the approval dialog lock approvals on that device for 5 minutes, doubling each time up to 24 hours; the terminal `newton-approve <session_id>` fallback for a router change counts no wrong answers and does not check the lock.
+- Three wrong answers lock approvals on that device for 5 minutes, doubling each time up to 24 hours; the dialog and the terminal `newton-approve` (changes and scans) count toward the same lock.
 - Active Directory changes are approved only in a terminal, with
   `sudo -u newton /usr/local/bin/newton-approve ad-change <plan_id>` and your passphrase; see [Active Directory](#active-directory).
 
@@ -309,7 +310,7 @@ references/               on-demand OpenWrt, nftables and networking-concepts do
 
 ## Release history
 
-**Released: 1.6.5.** OpenWrt in the installed and no-install modes (plus experimental VyOS, MikroTik and Junos), the
+**Released: 1.6.6.** OpenWrt in the installed and no-install modes (plus experimental VyOS, MikroTik and Junos), the
 one-line setup, in-client approvals, undo after confirm, client-side checks and receipts. 1.1 added the no-install
 mode: Newton puts nothing on the router but one limited web-interface user, applies DHCP reservations and DNS entries
 under OpenWrt's own undo timer, and hands every other change to you as a script you approve and run. 1.4.0 adds the

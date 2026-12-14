@@ -273,7 +273,13 @@ status_line() {
 		L_TXN=-
 		L_REASON=unknown
 		IFS=' ' read -r L_TXN L_REASON _ < "$NG/last_revert" || :
-		echo "restored $L_TXN $L_REASON"
+		U_TXN=
+		[ -f "$NG/unreloaded" ] && { IFS=' ' read -r U_TXN _ < "$NG/unreloaded" || :; }
+		if [ -n "$U_TXN" ] && [ "$U_TXN" = "$L_TXN" ]; then
+			echo "unreloaded $L_TXN $L_REASON"
+		else
+			echo "restored $L_TXN $L_REASON"
+		fi
 		return
 	fi
 	echo "idle"
@@ -576,7 +582,7 @@ clear_failure_state() {
 
 restore_core() {
 	local reason="$1" reload_mode="$2" dir manifest hash name extra source dest actual
-	local changed=0 quarantined=0 entry txn source_mode source_uid source_gid
+	local changed=0 quarantined=0 entry txn source_mode source_uid source_gid done_word
 	if ! read_pending; then
 		fail_restore - pending-corrupt
 		return 1
@@ -675,11 +681,27 @@ restore_core() {
 			return 1
 		}
 	done < "$manifest"
+	# A failed reload leaves the files restored but the running config
+	# unknown: the restore then says "unreloaded", never "restored", and the
+	# unreloaded marker keeps saying so until the next arm, a boot, or a restore whose
+	# reload works.  The marker is written before last_revert, so a crash in
+	# between never leaves a "restored" line for this txn.
+	done_word=restored
 	if [ "$reload_mode" = reload ]; then
 		if ! "$RELOAD" >/dev/null 2>&1; then
 			log_event warning "reload failed txn=$txn"
+			done_word=unreloaded
 		fi
 		crash_point
+	fi
+	if [ "$done_word" = unreloaded ]; then
+		if ! atomic_write unreloaded "$txn"; then
+			restore_io_failure "$txn"
+			return 1
+		fi
+	elif ! rm -f "$NG/unreloaded"; then
+		restore_io_failure "$txn"
+		return 1
 	fi
 	if ! atomic_write last_revert "$txn $reason"; then
 		restore_io_failure "$txn"
@@ -703,7 +725,7 @@ restore_core() {
 	if [ "$quarantined" -gt 0 ]; then
 		log_event warning "quarantined txn=$txn entries=$quarantined dir=/etc/newton/quarantine/$txn (kept until the owner removes it)"
 	fi
-	echo "restored $txn $reason"
+	echo "$done_word $txn $reason"
 	return 0
 }
 
@@ -970,7 +992,11 @@ arm_cmd() {
 		fi
 		attempt=2
 	done
-	rm -f "$NG/last_revert" "$NG/boot_attempts" "$NG/restore_attempts"
+	# last_revert goes before its unreloaded marker, so a cut power between the two never leaves a
+	# last_revert that status would read as restored
+	rm -f "$NG/last_revert"
+	crash_point
+	rm -f "$NG/unreloaded" "$NG/boot_attempts" "$NG/restore_attempts"
 	crash_point
 	uptime_read
 	boot_id_read
@@ -1090,6 +1116,11 @@ boot_cmd() {
 	if [ ! -f "$NG/pending" ]; then
 		if [ -f "$NG/failed" ] || [ -f "$NG/boot_attempts" ] || [ -f "$NG/restore_attempts" ]; then
 			clear_failure_state boot
+		fi
+		# a restore whose reload failed left the running config unknown;
+		# the boot loaded the restored files, so it is known again
+		if [ -f "$NG/unreloaded" ]; then
+			rm -f "$NG/unreloaded" && log_event info "boot loaded the restored files; unreloaded cleared"
 		fi
 		for TMP_ENTRY in "$CFG"/.newton-tmp.*; do
 			[ -e "$TMP_ENTRY" ] || continue

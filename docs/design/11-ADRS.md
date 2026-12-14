@@ -333,8 +333,9 @@ itself (the sudoers rule), so a process can answer its own elicitation. A bare A
    routers now relies on the device name in the dialog's title line on the first approval too.)
 5. Wrong answers are counted in a file under the newton state directory (3 misses lock 5 min, doubling to 24 h), so
    relaunching the server does not reset them. An answer that arrives in under 1.5 s is treated as automatic, not as a person.
-6. Any client that cannot show the dialog, cancels at once, answers too fast, or is locked falls back to `newton-approve`,
-   which is unchanged. The token, plan hash, expiry clamp, single use and the router's check are the same as before.
+6. Any client that cannot show the dialog, cancels at once or answers too fast falls back to `newton-approve`,
+   which was unchanged until the amendment that follows. (Amended 2026-12-12 after a blind review: `newton-approve` counts wrong answers and honours the
+   same lock, so a locked device stays locked at the terminal too.) The token, plan hash, expiry clamp, single use and the router's check are the same as before.
 7. The lab carve-out stays (ADR-018 item 6).
 8. Scoped grants (the owner allows named kinds of change on a device until a time, opened with the secret, ended by any
    non-CONFIRMED result) and the `NEWTON RESULT` notice extend this ADR. A plan inside a live grant skips

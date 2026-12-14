@@ -85,6 +85,11 @@ sc_("rename a non-mgmt interface", [("renamesec", "network", "guest", "guest2")]
 sc_("rename custom mgmt interface", [("renamesec", "network", "guest", "guest2")], ["mgmt-interface"], zones={"mgmt-interface": "guest", "mgmt-zone": "lan", "wan-zone": ["wan"]})
 sc_("bridge ports", [("addlist", "network", "@device[0]", "ports", "lan3")], ["bridge-member"])
 sc_("new bridge-vlan", [("newsec", "network", S("bridge-vlan", None, device="br-lan", vlan="10"), "vlan10")], ["bridge-member"])
+# swconfig layer 2 (routers without DSA): the host's policy counts it as management since the G7 fix,
+# and the router's own leash must agree (blind review B10)
+sc_("new switch_vlan", [("newsec", "network", S("switch_vlan", None, device="switch0", vlan="10", ports="0t 3"), "sv10")], ["bridge-member"])
+sc_("new switch_port", [("newsec", "network", S("switch_port", None, device="switch0", port="3", pvid="10"), "sp3")], ["bridge-member"])
+sc_("new switch", [("newsec", "network", S("switch", None, name="switch0", reset="1", enable_vlan="1"), "sw0")], ["bridge-member"])
 sc_("lan zone input", [("set", "firewall", "@zone[0]", "input", "ACCEPT")], ["mgmt-zone"])
 sc_("lan zone forward", [("set", "firewall", "@zone[0]", "forward", "REJECT")], ["mgmt-zone"])
 sc_("lan zone network", [("addlist", "firewall", "@zone[0]", "network", "guest")], ["mgmt-zone"])

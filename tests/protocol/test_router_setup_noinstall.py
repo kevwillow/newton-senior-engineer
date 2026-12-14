@@ -76,7 +76,7 @@ CLOSING_NOTES = [
     "NOTE no-install: Newton applies only DHCP static leases and DNS "
     "entries itself; every other change is a script you approve and run.",
     "NOTE installed: Newton puts a program on the router: a small set of "
-    "shell scripts (6 files, about 235 KB), no packages and no compiled "
+    "shell scripts (6 files, about 240 KB), no packages and no compiled "
     "code.",
     "NOTE installed: Newton's key can run that program and nothing else, "
     "so the agent never gets a root shell.",
@@ -1792,3 +1792,24 @@ def test_installed_device_default_stays_the_plain_key(setup_env):
     set_inventory(env, auth="key")
     r = env.run("r1", "check", typed=())
     assert admin_lanes(r) and set(admin_lanes(r)) == {"key"}, r.out + r.err
+
+
+def test_the_checks_action_on_a_no_install_device_writes_nothing(setup_env):
+    """Blind review B28 (2026-12-12): a no-install router has no router
+    program to read a checks file; Newton reads check_ping and check_name
+    from the inventory there, so the action stops before any router
+    contact and before the password is asked."""
+    env = setup_env
+    fake_home(env)
+    set_inventory(env, ['access = "no-install"',
+                        'rpcd_password_file = "%s"'
+                        % (env.keys_dir / "r1.rpcd"),
+                        'https_spki = "%s"' % PIN], auth="password")
+    before = env.router.snapshot()
+    r = env.run("r1", "checks", typed=())
+    assert r.rc == 1, r.out + r.err
+    assert r.out.splitlines()[-1].startswith(
+        "STOPPED checks r1: this device uses no-install access: Newton reads "
+        "check_ping and check_name from ")
+    assert env.router.snapshot() == before
+    assert r.calls == []

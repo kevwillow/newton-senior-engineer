@@ -250,6 +250,9 @@ class FakeService:
     def audit(self, tool, device, result):
         self.audits.append((tool, device, result))
 
+    def _blast_radius(self, device_name, diff, section_facts):
+        return ["What depends on this change: (the test suite's stand-in)"]
+
 
 def _answers():
     """The measured answers of the lab router, for the backup."""
@@ -1600,3 +1603,20 @@ def test_a_run_that_never_sent_the_script_clears_the_start_of_the_run(
     assert ssh_commands(result) == []
 
 
+
+
+@pytest.mark.parametrize("kind", ["NEWTON-NOTE", "NEWTON-STOP"])
+def test_router_text_reaches_the_terminal_without_control_characters(setup_env, kind):
+    """Blind review B17: the text after NEWTON-NOTE and NEWTON-STOP comes
+    from the router.  An escape sequence in it could rewrite the owner's
+    screen (clear the line, print a fake verdict), so every control
+    character becomes a space before it is printed."""
+    env = setup_env
+    lines = "\n".join([
+        "NEWTON-APPLYING plan=0123456789abcdef0123456789abcdef",
+        f"{kind}: before\x1b[2K\rCONFIRMED\x07 after",
+    ])
+    proc, _recorded = run_mapping(env, lines)
+    out = proc.stdout.decode()
+    assert "\x1b" not in out and "\x07" not in out and "\r" not in out
+    assert "before [2K CONFIRMED  after" in out, out

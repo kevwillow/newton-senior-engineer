@@ -187,6 +187,68 @@ def test_plan_refuses_group_writable_state_dir(configured, monkeypatch):
     assert not (state / "plans").exists()
 
 
+def test_plan_refused_by_its_state_dir_aborts_the_stage(configured, monkeypatch):
+    """The refusal comes after the router staged the change: the plan aborts
+    that stage, so the router is not left busy until the stage expires."""
+    hostile_state_with_key(configured, monkeypatch)
+    calls = []
+
+    def run_script(self, device, *args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(list(args), 0, PLAN_STDOUT, "")
+
+    monkeypatch.setattr(server.NewtonService, "run_script", run_script)
+    result = server.newton_plan_change(
+        "quasar", "set dhcp.skilltest=host", **explained("set dhcp.skilltest=host")
+    )
+    assert UNSAFE in str(result.get("error")), result
+    assert any(c[0] == "abort" and c[-1] == SID for c in calls), calls
+
+
+def test_plan_whose_record_write_fails_aborts_the_stage(configured, monkeypatch):
+    """A plan record that cannot be written leaves no approval that could
+    name the stage: the plan aborts it and the write error still surfaces."""
+    calls = []
+
+    def run_script(self, device, *args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(list(args), 0, PLAN_STDOUT, "")
+
+    def replace(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(server.NewtonService, "run_script", run_script)
+    monkeypatch.setattr(server.os, "replace", replace)
+    result = server.newton_plan_change(
+        "quasar", "set dhcp.skilltest=host", **explained("set dhcp.skilltest=host")
+    )
+    assert "error" in result, result
+    assert any(c[0] == "abort" and c[-1] == SID for c in calls), calls
+
+
+def test_plan_whose_plans_dir_cannot_be_made_aborts_the_stage(configured, monkeypatch):
+    calls = []
+
+    def run_script(self, device, *args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(list(args), 0, PLAN_STDOUT, "")
+
+    real_mkdir = Path.mkdir
+
+    def mkdir(self, *a, **k):
+        if self.name == "plans":
+            raise OSError("read-only file system")
+        return real_mkdir(self, *a, **k)
+
+    monkeypatch.setattr(server.NewtonService, "run_script", run_script)
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    result = server.newton_plan_change(
+        "quasar", "set dhcp.skilltest=host", **explained("set dhcp.skilltest=host")
+    )
+    assert "error" in result, result
+    assert any(c[0] == "abort" and c[-1] == SID for c in calls), calls
+
+
 def test_consume_approval_refuses_group_writable_state_dir(configured, monkeypatch):
     """consume_approval refuses before creating state/approvals."""
     state = hostile_state_with_key(configured, monkeypatch)
@@ -242,3 +304,57 @@ def test_sticky_state_dir_parent_is_accepted(tmp_path, monkeypatch):
     server.write_audit("newton_read", "quasar", "ok")
     assert (state / "mcp-audit.log").exists()
     assert stat.S_IMODE(state.stat().st_mode) == 0o700
+
+def _staging_calls(monkeypatch):
+    calls = []
+
+    def run_script(self, device, *args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(list(args), 0, PLAN_STDOUT, "")
+
+    monkeypatch.setattr(server.NewtonService, "run_script", run_script)
+    return calls
+
+
+def test_plan_whose_classify_fails_aborts_the_stage(configured, monkeypatch):
+    calls = _staging_calls(monkeypatch)
+
+    def classify(*a, **k):
+        raise ValueError("cannot classify")
+
+    monkeypatch.setattr(server, "classify", classify)
+    result = server.newton_plan_change(
+        "quasar", "set dhcp.skilltest=host", **explained("set dhcp.skilltest=host")
+    )
+    assert "error" in result, result
+    assert any(c[0] == "abort" and c[-1] == SID for c in calls), calls
+
+
+def test_a_grant_waived_critical_plan_aborts_the_stage(configured, monkeypatch):
+    calls = _staging_calls(monkeypatch)
+    monkeypatch.setattr(server, "_grant_waives_chat", lambda *a, **k: True)
+    monkeypatch.setattr(
+        server, "classify",
+        lambda *a, **k: {"risk": "critical", "requires_approval": True, "reasons": ["mgmt-zone: x"]},
+    )
+    result = server.newton_plan_change(
+        "quasar", "set dhcp.skilltest=host", **explained("set dhcp.skilltest=host")
+    )
+    assert "error" in result, result
+    assert any(c[0] == "abort" and c[-1] == SID for c in calls), calls
+
+
+def test_an_abort_that_raises_does_not_hide_the_refusal(configured, monkeypatch):
+    """The abort of an orphan stage is best effort: when it raises, the
+    owner still sees the state-dir refusal, not the abort's failure."""
+    hostile_state_with_key(configured, monkeypatch)
+    _staging_calls(monkeypatch)
+
+    def abort(self, *a, **k):
+        raise RuntimeError("router gone")
+
+    monkeypatch.setattr(server.NewtonService, "abort", abort)
+    result = server.newton_plan_change(
+        "quasar", "set dhcp.skilltest=host", **explained("set dhcp.skilltest=host")
+    )
+    assert UNSAFE in str(result.get("error")), result

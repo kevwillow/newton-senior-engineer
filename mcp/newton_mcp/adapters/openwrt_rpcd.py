@@ -419,9 +419,15 @@ class RpcdClient:
         self._next_id = 0
 
     @property
+    def authority(self) -> str:
+        """``host:port``, with an IPv6 literal in brackets (RFC 3986 3.2.2)."""
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        return f"{host}:{self.port}"
+
+    @property
     def url(self) -> str:
         """The endpoint.  There is no way to ask for plain HTTP."""
-        return f"https://{self.host}:{self.port}/ubus"
+        return f"https://{self.authority}/ubus"
 
     # -- the public calls ----------------------------------------------------
 
@@ -495,7 +501,7 @@ class RpcdClient:
                 "params": [session_id, obj, fn, dict(args or {})],
             }
         ).encode("utf-8")
-        host_header = f"{self.host}:{self.port}".encode("ascii")
+        host_header = self.authority.encode("ascii")
         request = (
             b"POST /ubus HTTP/1.1\r\n"
             b"Host: " + host_header + b"\r\n"

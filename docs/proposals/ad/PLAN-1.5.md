@@ -2,7 +2,7 @@
 
 **Goal:** Newton builds a hardened one- or two-DC Windows Server 2025 forest from one approved plan, with a fresh
 owner yes and a read-back checkpoint before each irreversible stage. Design: `DESIGN-1.5.md` revision 2 (approved in
-revision 1; revision 2 answers `REVIEW-1.5.md`; stage 7 is option B, the maintainer, 2026-11-11).
+revision 1; revision 2 answers a cold review kept out of the repository; stage 7 is option B, the maintainer, 2026-11-11).
 
 ## Constraints
 
@@ -48,7 +48,6 @@ revision 1; revision 2 answers `REVIEW-1.5.md`; stage 7 is option B, the maintai
 | `mcp/newton_mcp/server.py` | MCP tools `newton_ad_build_plan`, `newton_ad_build_run`, `newton_ad_build_status` |
 | `mcp/tests/ad/build/` | every test below |
 | `docs/proposals/ad/MEASURED-1.5.md` | task 0 measurements, the bytes the fakes are pinned to |
-| `docs/proposals/ad/REVIEW-1.5.md` | the cold review and what each finding changed |
 
 ## Tasks
 

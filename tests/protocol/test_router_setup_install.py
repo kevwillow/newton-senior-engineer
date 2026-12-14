@@ -32,7 +32,7 @@ CODE_FILES = [
 	("device/openwrt/newton-guard/newton-guard.init", INIT),
 ]
 
-# design 2.3 (R9b+c): the nineteen lines in order -- the eight code/config
+# design 2.3 (R9b+c): the twenty lines in order -- the nine code/config
 # lines, the four WAN-health lines (the rc.d start and stop symlinks the
 # init's `enable` creates, the wan-health script and its init) and the
 # approval key (a firmware upgrade used to lose it), then the guard's
@@ -53,6 +53,7 @@ SYSUPGRADE_LINES = [
 	"/etc/newton/device-id",
 	"/etc/newton/profile",
 	"/etc/newton/zones",
+	"/etc/newton/checks",
 	"/etc/newton/approve.key",
 	"/etc/newton/pending",
 	"/etc/newton/failed",
@@ -260,6 +261,8 @@ def test_install_refused_when_busy(setup_env):
 		assert "NOTE state: router unchanged" in r.out.splitlines()
 		assert env.router.snapshot() == before
 	env.router.write("etc/newton/guard-state", "restored t1 boot\n")
+	assert run_install(env).rc == 0
+	env.router.write("etc/newton/guard-state", "unreloaded t1 manual\n")
 	assert run_install(env).rc == 0
 	assert state_notes(run_install(env)) == []
 

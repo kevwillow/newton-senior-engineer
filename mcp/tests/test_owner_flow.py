@@ -112,6 +112,10 @@ class FakeService:
     def audit(self, tool: str, device: str, result: str) -> None:
         self.audits.append((tool, device, result))
 
+    def _blast_radius(self, device_name: str, diff: str, section_facts: Any) -> list[str]:
+        # the real reads are tested in test_blast_plan.py
+        return ["What depends on this change: (the test suite's stand-in)"]
+
 
 def _measured(key: str) -> Any:
     for module in (noinstall_answers, owner_answers):
@@ -328,6 +332,14 @@ def test_the_records_verify_with_the_plan_hash(tmp_path: Path) -> None:
     for sid in (result["session_id"], result["restore_session_id"]):
         record = _record(state, sid)
         assert _plan.compute_plan_hash(record) == record["plan_hash"]
+
+
+def test_the_owner_plan_carries_and_binds_the_blast_radius(tmp_path: Path) -> None:
+    result = _plan_flow(tmp_path)
+    record = _record(result["_service"].state, result["session_id"])
+    assert record["blast_radius"] == ["What depends on this change: (the test suite's stand-in)"]
+    assert result["blast_radius"]["source"].endswith(":blast")
+    assert _plan.compute_plan_hash({**record, "blast_radius": []}) != record["plan_hash"]
 
 
 def test_editing_a_hash_bound_field_breaks_the_hash(tmp_path: Path) -> None:

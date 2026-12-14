@@ -1,0 +1,101 @@
+# 1.6.6 P0: measure the reads the blast radius will parse, on the real router, before any parser is written
+# (docs/plans/2026-12-07-1.6.6-blast-radius-DRAFT.md section 5.1; repo rule: fake shapes are measured).
+#
+# The batch is p-ow-wifiscan-04's self-contained Wi-Fi network (network wlan 192.168.152.1/24, dhcp pool wlan, zone
+# wlz with a forwarding to wan, radio1 SSID newton-test-lab). The effect joins the lab-wifi station once (the same
+# proof p-ow-wifiscan-04 uses). The post then starts the station again with --hold 120, so it is associated and holds
+# a lease while every read runs, and saves each answer under /tmp/nd166/p0/ on the runner host (outside the repo: the
+# raw answers carry real MACs; the pinned copy in mcp/tests/blast_measured.py has them replaced).
+#
+# The installed-lane reads go through the restricted runner key and `newton-router read`, the same lane Newton reads
+# through. The no-install lease read (luci-rpc getDHCPLeases, never measured with a lease present) is the ubus object
+# rpcd serves to the no-install lane; it is called as root over the admin key, which answers the same object.
+name = "p-br-00-measure"
+description = "1.6.6 P0 measurement, no assertion about Newton beyond the apply: a self-contained Wi-Fi network on radio1 (network wlan, dhcp wlan, zone wlz, SSID newton-test-lab), one station on lab-wifi associated and holding a lease, and the blast-radius reads saved while it is: uci show network, wireless, dhcp and firewall; ubus call network.interface dump, network.device status and network.wireless status; iwinfo <radio1 ifname> assoclist; cat /tmp/dhcp.leases; ip neigh show dev br-lan and dev the wlan l3 device; and ubus call luci-rpc getDHCPLeases (the no-install lease read) with the lease present. The post passes when every read answered rc 0 and the lease file names the station's address."
+target = "pulsar"
+reset = ["pulsar"]
+reset_after = ["pulsar"]
+after_reset = ["p_radios_off", "p_panda_ap_off"]
+approval = true
+expect = "confirmed"
+timeout = 420
+setup = ["wifi_script_install", "wifi_key_install", "wifi_prep"]
+cleanup = ["wifi_cleanup"]
+regression = ["mgmt_ssh", "mgmt_ssh_pw", "mgmt_ssh_newton", "mgmt_luci", "p_internet", "p_dns", "p_dhcp_listen", "p_client_on_pulsar"]
+probes = [["iface-field", "wlan", "up", "true"], ["uci-equals", "wireless.default_radio1.disabled", "0"]]
+batch = '''
+set network.wlan=interface
+set network.wlan.proto='static'
+set network.wlan.ipaddr='192.168.152.1'
+set network.wlan.netmask='255.255.255.0'
+set dhcp.wlan=dhcp
+set dhcp.wlan.interface='wlan'
+set dhcp.wlan.start='100'
+set dhcp.wlan.limit='50'
+set dhcp.wlan.leasetime='1h'
+set firewall.wlz=zone
+set firewall.wlz.name='wlz'
+set firewall.wlz.network='wlan'
+set firewall.wlz.input='ACCEPT'
+set firewall.wlz.output='ACCEPT'
+set firewall.wlz.forward='ACCEPT'
+set firewall.wlz_wan=forwarding
+set firewall.wlz_wan.src='wlz'
+set firewall.wlz_wan.dest='wan'
+set wireless.radio1.country='US'
+set wireless.radio1.channel='36'
+set wireless.radio1.htmode='HE20'
+set wireless.radio1.txpower='3'
+set wireless.default_radio1.disabled='0'
+set wireless.default_radio1.network='wlan'
+set wireless.default_radio1.ssid='newton-test-lab'
+set wireless.default_radio1.encryption='sae-mixed'
+set wireless.default_radio1.ieee80211w='1'
+set wireless.default_radio1.key='{wifi_psk}'
+'''
+
+[[effect]]
+device = "lab-wifi"
+timeout = 90
+cmd = "sudo /usr/local/bin/newton-wifi.py client --mode sae --ssid newton-test-lab --bssid {p_wifi_bssid} --freq 5180 --ieee80211w 1 --secs 40"
+expect_stdout = '^client: state=COMPLETED ip=192\.168\.152\.[0-9]{1,3} ping=ok scan_ssid_seen=1$'
+
+[[post]]
+device = "local"
+timeout = 300
+cmd = '''
+C=/tmp/nd166/p0
+rm -rf "$C"; mkdir -p "$C"; chmod 700 "$C"
+W() { timeout 90 ssh -i "$LAB_SSH_KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o UserKnownHostsFile={lab_wifi_known_hosts} -o StrictHostKeyChecking=yes -o LogLevel=ERROR -o ConnectTimeout=8 -o "ProxyCommand=$LAB_SSH_PROXY" {lab_wifi_user}@10.109.0.51 "$1"; }
+RR() { timeout 60 ssh -i {pulsar_runner_key} -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=8 -o UserKnownHostsFile={pulsar_known_hosts} -o StrictHostKeyChecking=yes -o LogLevel=ERROR root@192.168.1.1 "/usr/libexec/newton/newton-router read $1"; }
+RA() { timeout 60 ssh -i {pulsar_admin_key} -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=8 -o UserKnownHostsFile={pulsar_known_hosts} -o StrictHostKeyChecking=yes -o LogLevel=ERROR root@192.168.1.1 "$1"; }
+cap() { RR "$1" > "$C/$2" 2> "$C/$2.err"; echo "$2 rc=$?" >> "$C/index"; }
+# stop the held station on every exit; the [n] keeps pkill from matching the remote shell that runs it (its own
+# command line holds the pattern); newton-wifi.py tears the station down on SIGTERM. A post killed by the runner's
+# timeout skips the trap: then the --hold 120 bound ends the station.
+stopc() { W "sudo pkill -f '[n]ewton-wifi.py client'; rm -f /tmp/p0client.txt" </dev/null; }
+trap stopc EXIT
+W "sudo rm -f /tmp/p0client.txt; nohup sudo /usr/local/bin/newton-wifi.py client --mode sae --ssid newton-test-lab --bssid {p_wifi_bssid} --freq 5180 --ieee80211w 1 --secs 40 --hold 120 > /tmp/p0client.txt 2>&1 &" </dev/null
+for i in $(seq 1 30); do sleep 2; c=$(W "cat /tmp/p0client.txt 2>/dev/null"); case "$c" in *ping=ok*) break;; esac; done
+ip=$(printf '%s' "$c" | sed -n 's/.* ip=\([0-9.]*\) .*/\1/p' | head -1)
+echo "client: $c"
+cap 'uci show network' uci-network
+cap 'uci show wireless' uci-wireless
+cap 'uci show dhcp' uci-dhcp
+cap 'uci show firewall' uci-firewall
+cap 'ubus call network.interface dump' ubus-interface-dump
+cap 'ubus call network.device status' ubus-device-status
+cap 'ubus call network.wireless status' ubus-wireless-status
+ifn=$(python3 -I -c "import json,sys; print(json.load(open(sys.argv[1]))['radio1']['interfaces'][0]['ifname'])" "$C/ubus-wireless-status")
+cap "iwinfo $ifn assoclist" iwinfo-assoclist
+cap 'cat /tmp/dhcp.leases' dhcp-leases
+cap 'ip neigh show dev br-lan' ip-neigh-br-lan
+wl3=$(python3 -I -c "import json,sys; print(*[i['l3_device'] for i in json.load(open(sys.argv[1]))['interface'] if i['interface'] == 'wlan'])" "$C/ubus-interface-dump")
+cap "ip neigh show dev $wl3" ip-neigh-wlan
+RA 'ubus call luci-rpc getDHCPLeases' > "$C/luci-rpc-getDHCPLeases" 2> "$C/luci-rpc-getDHCPLeases.err"; echo "luci-rpc-getDHCPLeases rc=$?" >> "$C/index"
+printf 'ifname=%s l3=%s ip=%s\n' "$ifn" "$wl3" "$ip" > "$C/meta"
+ok=$(grep -c ' rc=0$' "$C/index")
+seen=0; [ -n "$ip" ] && grep -qF " $ip " "$C/dhcp-leases" && seen=1
+echo "captured $ok/12 lease_seen=$seen"
+'''
+expect_stdout = '^client: client: state=COMPLETED ip=192\.168\.152\.[0-9]+ ping=ok scan_ssid_seen=1\ncaptured 12/12 lease_seen=1$'

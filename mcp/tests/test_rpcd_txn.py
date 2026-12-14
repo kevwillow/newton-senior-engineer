@@ -9,8 +9,9 @@ checked here without a router:
   * stage and apply in one retained session; the session is spent after
     the apply (a rollback puts the change back into that session as
     staged, and an apply from it would re-apply it);
-  * after a lost answer, read the values back in a fresh session and
-    confirm only when the pending change is provably ours;
+  * after a lost answer, read the values back in a fresh session to
+    report what happened, and never confirm: only an answered apply is
+    confirmed;
   * never infer a rollback from elapsed time alone.
 """
 
@@ -496,6 +497,28 @@ def test_a_lost_answer_that_is_not_ours_is_not_applied(engine, router) -> None:
     assert result.resolve == txn.NOT_APPLIED
 
 
+
+def test_a_lost_answer_is_never_confirmed_even_when_the_values_match(engine, router) -> None:
+    """Blind review B1 (2026-12-12): the router's confirm is
+    global, so after a lost or refused apply a pending change with the same
+    values could be another user's.  The engine itself refuses the confirm."""
+    router.lose_apply_answer = True
+    result = engine.apply(_ops(), 30, CREDENTIALS)
+    assert result.state == txn.LOST
+
+    verdict = engine.confirm(_ops(), result.deadline, True, CREDENTIALS)
+
+    assert verdict.state == txn.REFUSED, verdict
+    assert not router.calls_to("confirm")
+
+
+def test_a_confirm_without_an_answered_apply_is_refused(engine, router) -> None:
+    router.live[("dhcp", "lab", "limit")] = "77"
+    router.pending = True
+    verdict = engine.confirm(_ops(), time.time() + 60, True, CREDENTIALS)
+    assert verdict.state == txn.REFUSED, verdict
+    assert not router.calls_to("confirm")
+
 def test_apply_refuses_an_unbounded_window(engine, router) -> None:
     with pytest.raises(txn.RpcdTxnError):
         engine.apply(_ops(), 0, CREDENTIALS)
@@ -570,6 +593,7 @@ def test_confirm_refuses_when_the_checks_failed(engine, router) -> None:
 def test_confirm_refuses_when_the_change_is_not_ours(engine, router) -> None:
     router.live[("dhcp", "lab", "limit")] = "88"
     router.pending = True
+    engine._answered = True  # past the answered-apply check: test the "ours" check
     result = engine.confirm(_ops(), time.time() + 60, True)
 
     assert result.state == txn.REFUSED
@@ -577,10 +601,10 @@ def test_confirm_refuses_when_the_change_is_not_ours(engine, router) -> None:
 
 
 def test_confirm_reports_nothing_pending(engine, router) -> None:
-    router.live[("dhcp", "lab", "limit")] = "77"
-    router.pending = True
+    applied = engine.apply(_ops(), 30, CREDENTIALS)
+    assert applied.state == txn.APPLIED_PENDING
     router.confirm_code = 5
-    result = engine.confirm(_ops(), time.time() + 60, True)
+    result = engine.confirm(_ops(), applied.deadline, True)
 
     assert result.state == txn.NOTHING_PENDING
 
@@ -774,6 +798,7 @@ def test_a_section_of_another_type_is_never_confirmed(engine, router) -> None:
     router.sections[("firewall", "newtonprobe")] = ("zone", {"enabled": "0"})
     router.live[("firewall", "newtonprobe", "enabled")] = "0"
     router.pending = True
+    engine._answered = True  # past the answered-apply check: test the "ours" check
     result = engine.confirm(ops, time.time() + 60, True)
 
     assert result.state == txn.REFUSED

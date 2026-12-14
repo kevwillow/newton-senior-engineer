@@ -56,6 +56,23 @@ def resolve_ssh() -> str:
     )
 
 
+#: ssh-keyscan follows the same rule as ssh.
+KEYSCAN_CANDIDATES: tuple[str, ...] = ("/usr/bin/ssh-keyscan", "/bin/ssh-keyscan")
+
+
+@functools.cache
+def resolve_keyscan() -> str:
+    """Return the first ``KEYSCAN_CANDIDATES`` entry that is an executable regular file."""
+    for candidate in KEYSCAN_CANDIDATES:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    raise SshNotFound(
+        "ssh-keyscan not found in /usr/bin/ssh-keyscan or /bin/ssh-keyscan; "
+        "refusing to look it up through PATH"
+    )
+
+
 def reset_cache() -> None:
-    """Drop the cached resolution so the next call re-scans the candidates."""
+    """Drop the cached resolutions so the next call re-scans the candidates."""
     resolve_ssh.cache_clear()
+    resolve_keyscan.cache_clear()

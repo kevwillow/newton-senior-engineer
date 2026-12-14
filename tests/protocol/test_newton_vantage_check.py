@@ -1219,3 +1219,31 @@ def test_vc19_blocked_public_resolver_inside_the_targets_uses_any_port(tmp_path)
 
     assert result.stdout == "RESULT PASS refused\n"
     assert "bash" in names
+
+
+# --- the DHCP option parser (blind review B15, 2026-12-12) -------------------
+
+
+def _opts_of():
+    """The probe's own option parser, taken from the script's Python block."""
+    text = (Path(__file__).resolve().parents[2] / "scripts" / "newton-vantage-check").read_text()
+    source = "def opts_of" + text.split("def opts_of", 1)[1].split("\nmac = ", 1)[0]
+    scope: dict = {}
+    exec(source, scope)
+    return scope["opts_of"]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [b"\x35", b"\x35\x05\x02", b"\x01\x04\xff\xff\xff\x00\x35"],
+)
+def test_vc06_a_truncated_dhcp_option_ends_the_parse_and_never_raises(options):
+    """A LAN host can send any bytes: a truncated option is the end of the
+    options, not an IndexError that turns the check into no-offer."""
+    parsed = _opts_of()(options)
+    # a cut-off message type is dropped, never read as an OFFER (b"\x02")
+    assert 53 not in parsed
+
+
+def test_vc06_whole_options_still_parse():
+    assert _opts_of()(b"\x35\x01\x02\x36\x04\xc0\x00\x02\x01\xff") == {53: b"\x02", 54: b"\xc0\x00\x02\x01"}

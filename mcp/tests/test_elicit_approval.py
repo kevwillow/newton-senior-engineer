@@ -395,9 +395,9 @@ def test_a_locked_device_is_locked_without_elicit(clock):
     assert outcome.status == "locked"
     assert "too many wrong answers" in outcome.message
     assert "5 min" in outcome.message
-    assert outcome.message.endswith(
-        f"sudo -u newton /usr/local/bin/newton-approve {SID}"
-    )
+    # the terminal honours the same lock (blind review B19): a locked
+    # owner is never sent to newton-approve
+    assert "newton-approve" not in outcome.message
     assert ctx.messages == []
 
 
@@ -704,6 +704,7 @@ def test_the_answer_at_once_that_locks_the_dialog_names_the_wait(clock):
 
     assert "counted as a wrong answer" in outcome.message, outcome.message
     assert "try again in 5 min" in outcome.message, outcome.message
+    assert "newton-approve" not in outcome.message, outcome.message
 
 
 def test_first_approval_warning_is_present_only_before_the_ack(clock):
@@ -1367,3 +1368,22 @@ def test_the_clear_notice_names_a_working_command_and_no_product():
     notice = elicit_approval.CLEAR_NOTICE
     assert "clear && printf '\\e[3J'" in notice
     assert "Termius" not in notice
+
+
+def test_an_approval_refusal_with_an_unsafe_state_dir_is_a_clean_error(
+    configured_newton, monkeypatch
+):
+    """Blind review B31: every other answer goes through _unredactable();
+    the approval refusal did not, so an unusable redaction key raised."""
+    async def collect(ctx, device, session_id):
+        return elicit_approval.Outcome("declined", "the owner declined")
+
+    def no_key():
+        raise RuntimeError("the state directory is a symlink")
+
+    monkeypatch.setattr(server.elicit_approval, "collect_approval", collect)
+    monkeypatch.setattr(server._redact, "get_key", no_key)
+
+    result = asyncio.run(server._apply_change_tool(DEVICE, SID, object()))
+
+    assert result["error"].startswith("state directory unsafe:")

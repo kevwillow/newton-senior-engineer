@@ -435,8 +435,12 @@ def test_the_roadmap_plans_hosts_and_the_persona_before_more_vendors() -> None:
     recipe_rows = [row for row in released.splitlines() if row.startswith("| 1.6.1 |")]
     assert len(recipe_rows) == 1, released
     assert "dashboard" not in recipe_rows[0]
-    for needle in ("blast radius", "recovery card", "network map"):
-        assert any(needle in row for row in rows), needle
+    # the blast radius and the recovery card shipped in 1.6.6 (a released row now)
+    shipped = [row for row in released.splitlines() if row.startswith("| 1.6.6 |")]
+    assert len(shipped) == 1, released
+    for needle in ("blast radius", "recovery card"):
+        assert needle in shipped[0], needle
+    assert any("network map" in row for row in rows), rows
     backlog = rows[index("| Backlog |")]
     for needle in ("read-only local dashboard", "policy engine", "maintenance windows"):
         assert needle in backlog, needle

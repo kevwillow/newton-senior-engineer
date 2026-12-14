@@ -28,7 +28,9 @@ The final command prints exactly `idle`.
   file that stops being a regular non-symlink file, or a copy whose hash
   diverges, while it is being copied.
 - `confirm TXN` prints `confirmed <txn>`.
-- `restore REASON` prints `restored <txn> <reason>` or `nothing-pending`.
+- `restore REASON` prints `restored <txn> <reason>` or `nothing-pending`; when the files are back but
+  `reload_config` failed it prints `unreloaded <txn> <reason>` instead, and `status` keeps saying so until the
+  next `arm`, a `boot` (which loads the restored files) or a restore whose reload works.
 - `recover` and `recover restore TXN` are operator-only commands for the
   console; the caller protocol never runs them. They clear a guard that no
   longer moves on its own: a corrupt `pending` (restore fails with
@@ -64,7 +66,7 @@ The final command prints exactly `idle`.
   restore step failed with an I/O error and will be retried; `n` is the
   failed attempt number. `restore` and `tick` exit 1, `boot` exits 0.
 - `status` prints `idle`, `pending <txn> <seconds_left>`,
-  `restored <txn> <reason>`, or `failed <txn> <why>`. If non-hidden entries
+  `restored <txn> <reason>`, `unreloaded <txn> <reason>`, or `failed <txn> <why>`. If non-hidden entries
   whose names are not UCI package names exist, it then prints
   `skipped <escaped_name> ...`; bytes outside `[A-Za-z0-9._-]` use `\xHH`
   escapes with lowercase hex.

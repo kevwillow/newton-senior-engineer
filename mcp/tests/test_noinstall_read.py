@@ -24,6 +24,7 @@ import newton_mcp.envelope as _envelope
 import newton_mcp.noinstall_read as noinstall_read
 import newton_mcp.redact as _redact
 import newton_mcp.server as server
+from blast_measured import CAPTURES
 from noinstall_answers import data, answer
 from newton_mcp.adapters import openwrt_rpcd as rpcd
 from noinstall_fakes import FakeDevice, FakeRouter, factory, password_file
@@ -489,31 +490,21 @@ def test_logread_with_a_pattern_keeps_only_the_matching_lines(tmp_path) -> None:
 
 
 def test_the_dhcp_leases_are_printed_as_lease_file_lines(tmp_path) -> None:
-    """The lease file's line order is dnsmasq's; the fields are the answer's."""
+    """The measured answer (Pulsar, 2026-12-12, a lease present) in dnsmasq's line order.
+
+    The web API names the fields ``macaddr`` and ``ipaddr`` (upper-case MAC), sends no ``hostname`` for a client
+    that gave none and no client id at all; ``expires`` is the seconds left, printed as the router sent it.
+    """
     device = _device(tmp_path)
     router = _router(
-        {
-            ("luci-rpc", "getDHCPLeases"): {
-                "dhcp_leases": [
-                    {
-                        "expires": 1793399999,
-                        "mac": "02:00:00:00:10:01",
-                        "ip": "10.109.0.11",
-                        "hostname": "lab-r1.lan",
-                        "clientid": "01:02:00:00:00:10:01",
-                    },
-                    {"expires": 1793399998, "mac": "02:00:00:00:10:03", "ip": "10.101.0.110"},
-                ],
-                "dhcp6_leases": [],
-            }
-        },
+        {("luci-rpc", "getDHCPLeases"): json.loads(CAPTURES["luci-rpc-getDHCPLeases"])},
     )
     result = noinstall_read.read_noinstall(
         device, "cat /tmp/dhcp.leases", factory(router)
     )
     assert result["stdout"]["text"] == (
-        "1793399999 02:00:00:00:10:01 10.109.0.11 lab-r1.lan 01:02:00:00:00:10:01\n"
-        "1793399998 02:00:00:00:10:03 10.101.0.110 * *\n"
+        "3593 02:00:00:00:ab:c1 192.168.152.103 * *\n"
+        "42954 02:00:00:00:ab:c2 192.168.1.242 lab-pc *\n"
     )
     assert router.calls_of("luci-rpc", "getDHCPLeases") == [{}]
 

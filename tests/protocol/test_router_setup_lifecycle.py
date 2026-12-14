@@ -69,6 +69,51 @@ def _set_inventory_profile(env, value):
 	env.profile = value
 
 
+def _add_inventory_lines(env, lines):
+	"""Add keys to the device's table, as the owner does in devices.toml."""
+	text = env.inventory.read_text()
+	old = 'profile = "%s"' % env.profile
+	assert old in text
+	env.inventory.write_text(text.replace(old, old + "\n" + lines))
+	env.inventory.chmod(0o644)
+
+
+def test_install_writes_the_default_check_targets(setup_env):
+	"""Blind review B28 (2026-12-12): install writes etc/newton/checks,
+	mode 600, with the defaults when the inventory names none."""
+	env = setup_env
+	install_ok(env)
+	assert env.router.read("etc/newton/checks") == "ping 1.1.1.1\nname openwrt.org\n"
+	assert env.router.snapshot()["etc/newton/checks"]["mode"] == "0o600"
+
+
+def test_the_checks_action_writes_the_owner_targets(setup_env):
+	env = setup_env
+	install_ok(env)
+	_add_inventory_lines(env, 'check_ping = "9.9.9.9"\ncheck_name = "example.com"')
+	r = run(env, "checks")
+	assert r.rc == 0, r.out + r.err
+	assert env.router.read("etc/newton/checks") == "ping 9.9.9.9\nname example.com\n"
+	assert "PASS checks set to ping 9.9.9.9, name example.com" in r.out.splitlines()
+	r2 = run(env, "checks")
+	assert "PASS checks already ping 9.9.9.9, name example.com" in r2.out.splitlines()
+
+
+@pytest.mark.parametrize(
+	"line",
+	['check_ping = "-f"', 'check_ping = "example.com"', 'check_name = "-x"', 'check_name = "a b"', "check_ping = 1"],
+)
+def test_a_bad_check_target_is_refused_before_the_router(setup_env, line):
+	env = setup_env
+	install_ok(env)
+	before = env.router.snapshot()
+	_add_inventory_lines(env, line)
+	r = run(env, "checks")
+	assert r.rc != 0
+	assert "bad check_" in r.out + r.err
+	assert env.router.snapshot() == before
+
+
 def test_profile_differing_from_the_inventory_is_refused(setup_env):
 	"""Profile prod on a lab inventory is refused before any
 	router contact (the controller refuses a router whose profile
@@ -339,6 +384,20 @@ def test_upgrade_restored_guard_upgrades_the_guard(setup_env, tmp_path):
 	assert r.out.splitlines()[-1] == "DONE upgrade r1"
 	for rel, remote in ((PROG_REL, PROG), (HELPER_REL, HELPER),
 	                    (GUARD_REL, GUARD), (INIT_REL, INIT)):
+		assert env.router.read(remote) == (src2_path / rel).read_text(), remote
+
+
+def test_upgrade_unreloaded_guard_upgrades_the_guard(setup_env, tmp_path):
+	"""An `unreloaded` guard has no change in flight either (the restore
+	is done; only its reload failed), so guard and init are uploaded."""
+	env = setup_env
+	install_ok(env)
+	src2_path = src2(tmp_path)
+	env.router.write("etc/newton/guard-state", "unreloaded t manual\n")
+	r = run(env, "upgrade", src=src2_path)
+	assert r.rc == 0, r.out + r.err
+	assert r.out.splitlines()[-1] == "DONE upgrade r1"
+	for rel, remote in ((GUARD_REL, GUARD), (INIT_REL, INIT)):
 		assert env.router.read(remote) == (src2_path / rel).read_text(), remote
 
 

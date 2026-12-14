@@ -1836,8 +1836,9 @@ def test_plan_prints_seal_facts(protocol, tmp_path):
         ({"mode": "test"}, "this controller only talks to mode=prod routers"),
         ({"prog": "0" * 64}, "differs from this controller's"),
         ({"guard-state": "failed"}, "newton-guard is in state failed"),
+        ({"guard-state": "unreloaded"}, "reboot the router (the boot loads the restored files), then run the change again"),
     ],
-    ids=["wrong-mode", "wrong-prog-hash", "guard-failed"],
+    ids=["wrong-mode", "wrong-prog-hash", "guard-failed", "guard-unreloaded"],
 )
 def test_handshake_refuses_mismatched_router(protocol, tmp_path, overrides, message):
     changes = tmp_path / "change.uci"
@@ -5621,3 +5622,51 @@ def test_inherited_password_file_cannot_put_a_key_device_on_the_password_lane(pr
     set_router_state(protocol, hello_overrides={"door": "root"})
     result = run_status(protocol, extra_env=env)
     assert_hello_only(protocol, result, KEY_LANE_DOOR_REFUSAL)
+
+
+def test_the_askpass_reads_a_password_file_whatever_its_path(tmp_path):
+    """Blind review B24: the askpass quotes the path with bash's %q, so it
+    must run under bash; under /bin/sh a path with a newline or a quote
+    breaks it.  The script's own printf line builds the askpass here."""
+    script = (Path(__file__).resolve().parents[2] / "scripts" / "owrt-change.sh").read_text()
+    line = next(l for l in script.splitlines() if "exec cat %q" in l).strip()
+    builder = line.split(";", 1)[0]
+    odd = tmp_path / "pass 'word'\nfile"
+    odd.write_text("synthetic-password\n")
+    askpass = tmp_path / "askpass"
+    subprocess.run(
+        ["bash", "-c", builder],
+        env={"OWRT_SSH_PASSWORD_FILE": str(odd), "ASKPASS": str(askpass), "PATH": "/usr/bin:/bin"},
+        check=True,
+    )
+    askpass.chmod(0o700)
+    out = subprocess.run([str(askpass)], capture_output=True, text=True, check=True)
+    assert out.stdout == "synthetic-password\n"
+
+
+@pytest.mark.parametrize(
+    ("shown", "value"),
+    [(True, "'1'"), (True, "'off'"), (False, "'S3cr3tValue'")],
+)
+def test_stage_error_shows_an_allowlisted_switch_only_when_its_value_is_boolean(
+    protocol, tmp_path, shown, value
+):
+    """Blind review B30: redact.py shows an allowlisted switch name
+    (passwordauth, rootpasswordauth) only with a boolean value; the shell
+    mask showed any value after such a name."""
+    changes = tmp_path / "change.uci"
+    changes.write_text("set dropbear.main.PasswordAuth='on'\n")
+    set_router_state(
+        protocol,
+        stage_fail={"rc": 1, "stderr": f"uci: dropbear.main.rootpasswordauth={value}\n"},
+    )
+
+    result = protocol["run_plan"](changes)
+
+    assert result.returncode == 1
+    if shown:
+        assert f"rootpasswordauth={value}" in result.stdout
+    else:
+        assert "S3cr3tValue" not in result.stdout
+        assert "S3cr3tValue" not in protocol["audit"].read_text()
+        assert "rootpasswordauth='<masked>'" in result.stdout

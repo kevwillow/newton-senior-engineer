@@ -57,6 +57,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ... import ssh_path
 from ...adapters.ssh_cli import HOST_RE
 from . import acceptance as _acceptance
 from . import checkpoint as _checkpoint
@@ -245,13 +246,20 @@ def load_config(path: Path | None = None) -> BuildConfig:
 
 
 def _run_argv(argv: list[str]) -> tuple[int, str]:
-    """One call of the Hyper-V host's forced command (argv list, no shell)."""
+    """One call of the Hyper-V host's forced command (argv list, no shell).
+
+    ssh comes from the fixed list (``ssh_path``), never through PATH, the
+    way ``SshCliRunner`` runs the locked ``base_argv``.
+    """
     env = os.environ.copy()
     env.pop("SSH_AUTH_SOCK", None)
     try:
+        argv = [ssh_path.resolve_ssh(), *argv[1:]] if argv and argv[0] == "ssh" else argv
         done = subprocess.run(
             argv, capture_output=True, text=True, timeout=HYPERV_TIMEOUT_S, env=env, check=False
         )
+    except ssh_path.SshNotFound:
+        return 255, ""
     except (OSError, subprocess.TimeoutExpired):
         return 255, ""
     return done.returncode, done.stdout

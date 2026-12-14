@@ -375,6 +375,8 @@ class Session:
         self.password = password
         self.buffer = ""
         self.mark = 0          # buffer offset of the last write; state is judged only on text after it
+        self._secrets: list[str] = []   # every secret this session sent: masked in the transcript
+        self._recv_pending = ""         # received text not yet logged: it is logged in whole lines
         self.prompt = re.compile(args.prompt, re.M)
         log_dir = Path(args.log_dir).expanduser()
         log_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -389,9 +391,33 @@ class Session:
 
     def close(self) -> None:
         self.port.close()
+        self._log_recv(final=True)
         self.log.close()
 
+    def _masked(self, text: str) -> str:
+        for secret in self._secrets:
+            text = text.replace(secret, "********")
+        return text
+
+    def _log_recv(self, final: bool = False) -> None:
+        """Log received text in whole lines, every secret masked.
+
+        A console echoes what it is sent, and an echo arrives in pieces:
+        a secret split over two reads is only found once its line is whole.
+        """
+        lines = self._recv_pending.split("\n")
+        tail = lines.pop()                    # the part after the last newline
+        self._recv_pending = "" if final else tail
+        for line in lines:
+            self.log.write("RECV: " + self._masked(line) + "\n")
+        if final and tail:
+            self.log.write("RECV: " + self._masked(tail) + "\n")
+        self.log.flush()
+
     def write(self, data: str, secret: bool = False) -> None:
+        self._log_recv(final=True)
+        if secret and data.strip("\r\n"):
+            self._secrets.append(data.strip("\r\n"))
         self.mark = len(self.buffer)
         self.log.write("SEND: " + ("********" if secret else data) + "\n")
         self.log.flush()
@@ -414,8 +440,8 @@ class Session:
             return ""
         decoded = data.decode("utf-8", errors="replace")
         self.buffer += decoded
-        self.log.write("RECV: " + decoded)
-        self.log.flush()
+        self._recv_pending += decoded
+        self._log_recv()
         return decoded
 
     def wait(self, seconds: float, wanted: set[str] | None = None) -> tuple[str, str]:

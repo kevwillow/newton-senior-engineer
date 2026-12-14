@@ -26,6 +26,7 @@ from . import consequences as _consequences
 from . import explanation as _explanation
 from . import net_rules as _net_rules
 from . import owner_records
+from . import policy as _policy
 from . import redact
 from . import scans as _scans
 from .adapters.registry import VENDOR_WRITE_PLATFORMS
@@ -986,6 +987,8 @@ def _print_plan_head(
     else:
         for reason in shown_reasons:
             print(f"  - {_sanitize_terminal_value(reason)}")
+    for line in blast_lines(plan):
+        print(line)
     print("Diff:")
     for line in shown_diff.split("\n"):
         print(_sanitize_terminal_value(line))
@@ -1012,6 +1015,8 @@ def _print_plan_head(
     reboot = _reboot_line(plan)
     if reboot is not None:
         print(reboot)
+    for line in recovery_card_lines(plan):
+        print(line)
     # the router's age limit is ``2700 - timeout_s - 60`` seconds
     # after staging.  We always print the line so an operator who aborts
     # can see what the device sees; a missing ``staged_at`` prints
@@ -1059,6 +1064,147 @@ def _reboot_line(plan: dict[str, Any]) -> str | None:
     return owner_flow.REBOOT_LINE.format(window)
 
 
+#: The line of a plan record whose blast-radius block cannot be read.
+BLAST_UNREADABLE = "What depends on this change: unknown (the plan record's block cannot be read)."
+
+#: The first line of the recovery card.
+CARD_HEAD = "RECOVERY CARD: this change can cut you off from the router."
+
+
+def blast_lines(plan: Mapping[str, Any]) -> list[str]:
+    """The plan's blast-radius block for the owner, masked (1.6.6).
+
+    A record without the key (made before 1.6.6, or a platform that
+    does not trace) prints nothing; a key that is not a list of strings
+    prints one "unknown" line, never "none".  The lines carry router
+    names, so each goes through ``_masked`` like every other
+    agent- or router-supplied line of this screen.
+    """
+    if "blast_radius" not in plan:
+        return []
+    block = plan["blast_radius"]
+    if not isinstance(block, list) or not all(isinstance(line, str) for line in block):
+        return [BLAST_UNREADABLE]
+    return [_masked(line) for line in block]
+
+
+def is_lockout_plan(plan: Mapping[str, Any]) -> bool:
+    """True when the plan's hashed reasons carry a lockout code.
+
+    The code is the word before the first ``: `` of a reason, as
+    ``policy`` writes them.  Reasons that are not a list of strings are
+    read as lockout, so an edited record never hides the card (the same
+    rule ``critical_from_reasons`` follows).
+    """
+    reasons = plan.get("reasons")
+    if not isinstance(reasons, list):
+        return True
+    for reason in reasons:
+        if not isinstance(reason, str):
+            return True
+        if reason.split(": ", 1)[0] in _policy.LOCKOUT_REASON_CODES:
+            return True
+    return False
+
+
+def _console_note(device: Any) -> str:
+    """The owner's console note for the device, read at approval time."""
+    try:
+        from .server import load_inventory
+
+        devices = load_inventory()
+    except Exception:  # noqa: BLE001 - the card says unknown, never fails the approval
+        return "unknown (the inventory could not be read)"
+    entry = devices.get(device) if isinstance(device, str) else None
+    if entry is None:
+        return "unknown (the device is not in the inventory)"
+    console = getattr(entry, "console", None)
+    if console is None or console == "":
+        return "none recorded"
+    if not isinstance(console, str):
+        return "unknown (the inventory's console note cannot be read)"
+    return _masked(console)
+
+
+def recovery_card_lines(plan: Mapping[str, Any]) -> list[str]:
+    """The recovery card of a lockout-class OpenWrt plan, or no lines (1.6.6).
+
+    The owner's rulings 2026-12-07: lockout plans only; the card informs and
+    refuses nothing; a fact Newton cannot read prints "unknown".  An
+    installed router has a guard that also restores at boot; a
+    no-install router (auto plan or owner script) keeps its undo in
+    memory, so a reboot during the window keeps the change.
+    """
+    platform = plan.get("platform")
+    if isinstance(platform, str) and platform and platform != "openwrt":
+        return []
+    if not is_lockout_plan(plan):
+        return []
+    no_install = _no_install_plan(plan)
+    # the backup is hash-bound whenever the record carries the block; the
+    # "listed under" line needs a block the owner can actually read
+    has_block = isinstance(plan.get("blast_radius"), list)
+    readable_block = has_block and blast_lines(plan) != [BLAST_UNREADABLE]
+    timeout = plan.get("timeout_s")
+    timeout_ok = isinstance(timeout, int) and not isinstance(timeout, bool)
+    lines = [CARD_HEAD]
+    if readable_block:
+        lines.append('  What can be lost: the devices and Wi-Fi networks listed under "What depends on this change".')
+    elif has_block:
+        lines.append(
+            "  What can be lost: unknown (the plan record's list of what depends on it cannot be read); "
+            "see the risk reasons above."
+        )
+    else:
+        lines.append(
+            "  What can be lost: unknown (this plan carries no list of what depends on it); "
+            "see the risk reasons above."
+        )
+    if timeout_ok:
+        lines.append(
+            "  Undo deadline: the router puts the old settings back by itself "
+            f"{timeout}s after the apply, unless Newton confirms."
+        )
+    else:
+        lines.append("  Undo deadline: unknown (the plan's timeout cannot be read)")
+    # the backup path is hash-bound only together with the block (plan.py)
+    backup = plan.get("backup_path")
+    if has_block and isinstance(backup, str) and backup:
+        lines.append(f"  Backup on this machine: {_masked(backup)}")
+    else:
+        lines.append("  Backup on this machine: none bound to this plan")
+    lines.append("  If you cannot reach the router after the deadline:")
+    if no_install:
+        lines.append("    1. Wait two more minutes.")
+        window = f"{timeout}s" if timeout_ok else "undo"
+        lines.append(f"    2. Do NOT power the router off during the {window} window: a reboot keeps the change.")
+        lines.append("       After the window, a reboot changes nothing.")
+    else:
+        lines.append("    1. Wait two more minutes. The guard also restores if the first restore fails.")
+        lines.append("    2. Power the router off and on. The guard restores the old settings at boot.")
+    lines.append(f"    3. Console: {_console_note(plan.get('device'))}.")
+    lines.append("       OpenWrt's failsafe mode (a button pressed while the router boots; the button depends on the")
+    lines.append("       model) gives a root shell at 192.168.1.1 with the saved settings ignored.")
+    lines.append("  This card informs only: Newton refuses nothing because of it.")
+    return lines
+
+
+def _no_install_plan(plan: Mapping[str, Any]) -> bool:
+    """True for a no-install auto plan or an owner-script record.
+
+    ``mode`` is not bound by the plan hash, so the hash-bound router
+    facts the no-install flow writes (leash ``rpcd``, profile
+    ``no-install``) count too: an edited record cannot turn the
+    "do not power off" advice into "power-cycle".
+    """
+    return (
+        plan.get("mode") == "auto"
+        or plan.get("router_leash") == "rpcd"
+        or plan.get("router_profile") == "no-install"
+        or owner_records.is_owner_record(plan)
+    )
+
+
 def recovery_line(plan: dict[str, Any]) -> str | None:
     """The approval text's recovery line for a router or vendor plan, or None for an owner script or a platform with no undo.
 
@@ -1083,7 +1229,7 @@ def recovery_line(plan: dict[str, Any]) -> str | None:
     if isinstance(timeout, bool) or not isinstance(timeout, int):
         return RECOVERY_PREFIX + "unknown (the plan's timeout cannot be read)"
     if platform == "openwrt":
-        if plan.get("mode") == "auto":
+        if _no_install_plan(plan):
             return (
                 RECOVERY_PREFIX
                 + "the router puts the old settings back by itself "
@@ -1300,6 +1446,14 @@ def _approve_scan(request_id: str) -> int:
     if refusal is not None:
         print(f"newton-approve: {refusal}; consent not created", file=sys.stderr)
         return 1
+    remaining = _lock_remaining(device)
+    if remaining > 0:
+        print(
+            f"newton-approve: too many wrong answers; try again in {_minutes(remaining)} min; "
+            "consent not created",
+            file=sys.stderr,
+        )
+        return 1
     try:
         passphrase = _getpass(
             f"approval passphrase for {_sanitize_terminal_value(device)}: "
@@ -1328,9 +1482,11 @@ def _approve_scan(request_id: str) -> int:
     )
     del passphrase, passphrase_bytes, k_hex, fingerprint
     if fingerprint_status == APPROVAL_FP_MISMATCH:
+        remaining = _record_failure(device)
+        wait = f"; try again in {_minutes(remaining)} min" if remaining > 0 else ""
         print(
             "newton-approve: wrong approval passphrase for "
-            f"{_sanitize_terminal_value(device)}; consent not created",
+            f"{_sanitize_terminal_value(device)}{wait}; consent not created",
             file=sys.stderr,
         )
         return 1
@@ -1355,6 +1511,7 @@ def _approve_scan(request_id: str) -> int:
         # fail closed on any other answer
         print("newton-approve: the approval fingerprint could not be checked; consent not created", file=sys.stderr)
         return 1
+    _record_success(device)
     created = datetime.now(timezone.utc)
     consent = {
         "request_id": request_id,
@@ -1379,13 +1536,17 @@ LEVEL_TOTP = "totp"
 
 
 def _lock_remaining(device: str) -> int:
-    """The seconds the device is locked out for, or 0."""
+    """The seconds the device is locked out for, or 0.
+
+    Fails closed, as approval_proof does: a lockout that cannot be read
+    is a lock, never a free attempt.
+    """
     from . import approval_proof
 
     try:
         return approval_proof.lock_remaining(device)
     except Exception:
-        return 0
+        return approval_proof.LOCK_BASE_S
 
 
 def _record_success(device: str) -> None:
@@ -1403,32 +1564,36 @@ def _record_success(device: str) -> None:
 
 
 def _record_failure(device: str) -> int:
-    """Record one wrong answer; return the seconds of the lockout."""
+    """Record one wrong answer; return the seconds of the lockout.
+
+    Fails closed: a wrong answer that cannot be counted is answered as a lock.
+    """
     from . import approval_proof
 
     try:
         return approval_proof.record_failure(device)
     except Exception:
-        return 0
+        return approval_proof.LOCK_BASE_S
+
+
+def _minutes(remaining: int) -> int:
+    """Whole minutes of a lockout, rounded up, at least 1."""
+    import math
+
+    return max(1, math.ceil(remaining / 60))
 
 
 def _locked_text(remaining: int) -> str:
     """The refusal of a locked device."""
-    import math
-
-    minutes = max(1, math.ceil(remaining / 60))
     return (
-        f"too many wrong answers; try again in {minutes} min; approval not created"
+        f"too many wrong answers; try again in {_minutes(remaining)} min; approval not created"
     )
 
 
 def _wrong_text(remaining: int) -> str:
     """The refusal of a wrong answer."""
     if remaining > 0:
-        import math
-
-        minutes = max(1, math.ceil(remaining / 60))
-        return f"wrong approval answer; try again in {minutes} min; approval not created"
+        return f"wrong approval answer; try again in {_minutes(remaining)} min; approval not created"
     return "wrong approval answer; approval not created"
 
 
@@ -1436,7 +1601,6 @@ def _ask_proof(
     device: str,
     level: str,
     proof_prompt: str | None,
-    lockout: bool,
 ) -> tuple[str | None, str | None]:
     """Ask the owner for the proof, and return the key it proves.
 
@@ -1458,13 +1622,11 @@ def _ask_proof(
             return None, "the approval code could not be read; approval not created"
         code = code.strip() if isinstance(code, str) else ""
         if approval_proof.CODE_RE.fullmatch(code) is None:
-            remaining = approval_proof.record_failure(device)
-            return None, _wrong_text(remaining)
+            return None, _wrong_text(_record_failure(device))
         key = approval_proof.verify_totp(device, code)
         if key is None:
-            remaining = approval_proof.record_failure(device)
-            return None, _wrong_text(remaining)
-        approval_proof.record_success(device)
+            return None, _wrong_text(_record_failure(device))
+        _record_success(device)
         return key, None
 
     prompt = proof_prompt or f"approval passphrase for {safe_device}: "
@@ -1480,8 +1642,7 @@ def _ask_proof(
     # is best effort -- none of them is ever printed, logged or written.
     del passphrase
     if status == approval_proof.PASS_OK and key is not None:
-        # clears the count on every path, as the TOTP branch does: the
-        # terminal path counts nothing but a correct answer there is proof
+        # clears the count on every path, as the TOTP branch does
         _record_success(device)
         return key, None
     if status == approval_proof.PASS_NO_FINGERPRINT:
@@ -1498,10 +1659,7 @@ def _ask_proof(
         )
     if status == approval_proof.PASS_BAD_INPUT:
         return None, "the approval passphrase cannot be used; approval not created"
-    if lockout:
-        remaining = approval_proof.record_failure(device)
-        return None, _wrong_text(remaining)
-    return None, f"wrong approval passphrase for {safe_device}; approval not created"
+    return None, _wrong_text(_record_failure(device))
 
 
 #: The warning the first approval of a device shows, in the dialog and
@@ -1534,7 +1692,6 @@ def approve_plan(
     now: datetime | None = None,
     level: str | None = None,
     proof_prompt: str | None = None,
-    lockout: bool = False,
 ) -> tuple[bool, str]:
     """The interactive approval of one plan.
 
@@ -1578,12 +1735,13 @@ def approve_plan(
     if refusal is not None:
         return False, f"{refusal}; approval not created"
 
-    if lockout:
-        remaining = _lock_remaining(device)
-        if remaining > 0:
-            return False, _locked_text(remaining)
+    # every path counts wrong answers and honours the lock, the terminal
+    # included (blind review B19)
+    remaining = _lock_remaining(device)
+    if remaining > 0:
+        return False, _locked_text(remaining)
 
-    k_hex, refusal = _ask_proof(device, level, proof_prompt, lockout)
+    k_hex, refusal = _ask_proof(device, level, proof_prompt)
     if refusal is not None:
         return False, refusal
 

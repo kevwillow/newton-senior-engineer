@@ -229,19 +229,20 @@ def test_the_release_readme_states_no_moving_ad_test_count():
     assert not re.search(r"holds [\d,]+ Active Directory tests", text)
 
 
-# ---- the approval lockout is the dialog's ------------------------------------------------
+# ---- the approval lockout covers the terminal too ---------------------------------------
 
 
-def test_the_release_readme_scopes_the_lockout_to_the_dialog():
-    """The terminal newton-approve fallback for a router change counts no
-    wrong answers, ignores a lock and has no 1.5 s minimum."""
+def test_the_release_readme_says_the_terminal_counts_toward_the_lock():
+    """Blind review B19 (2026-12-12): the terminal newton-approve counts
+    wrong answers and honours the lock; only the 1.5 s minimum is the
+    dialog's alone."""
     text = _text(FEATURES)
     lines = [line for line in text.splitlines()
              if "wrong" in line and "lock approvals" in line]
     assert len(lines) == 2, lines
     for line in lines:
-        assert "in the approval dialog" in line, line
-        assert "counts no wrong answers" in line, line
+        assert "the terminal `newton-approve` (changes and scans) count toward the same lock" in line, line
+        assert "counts no wrong answers" not in line, line
     dwell = _lines_with(text, "under 1.5 s")[0]
     assert "in the dialog" in dwell, dwell
     assert "no minimum time" in dwell, dwell

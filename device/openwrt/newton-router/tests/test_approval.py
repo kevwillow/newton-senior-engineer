@@ -11,6 +11,8 @@ import hashlib
 import hmac
 import random
 import re
+import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -233,6 +235,73 @@ def test_apply_prod_valid_token_applies_and_arms(router):
         rf"applied {plan.sid} t={plan.t} guard=\d+\n", res.out
     )
     assert router.guard_status().startswith(f"pending {plan.sid}")
+
+
+def test_a_used_token_is_refused_after_a_rollback_and_on_a_fresh_stage(router):
+    """Replay (cold review 2026-12-12): a token that applied once, rolled
+    back to the same starting config and replayed inside its window, is
+    refused.  The same txn says `already-applied`; once the txn is
+    aborted it is `no-such-txn`; a fresh stage of the same change gets a
+    new rpcd session id, which is in the digest, so the token is
+    `bad-approval`.  Single use needs no used-token list on the router."""
+    plan = seal_prod_plan(router)
+    nbf, exp = router.window()
+    token = router.token(plan.digest, nbf, exp)
+    assert router.apply(plan.sid, plan.t, token, nbf, exp).rc == 0
+    assert router.guard("restore", "abort").rc == 0
+    replay = router.apply(plan.sid, plan.t, token, nbf, exp)
+    assert (replay.rc, replay.err, replay.out) == (1, "error already-applied\n", "")
+    aborted = router.forced(f"abort {plan.sid}", caller="agent-one", role="change", timeout=30)
+    assert aborted.rc == 0, (aborted.rc, aborted.out, aborted.err)
+    replay = router.apply(plan.sid, plan.t, token, nbf, exp)
+    assert (replay.rc, replay.err, replay.out) == (3, "error no-such-txn\n", "")
+    other = "0" * 31 + "1"
+    again = seal_prod_plan(router, sid=other)
+    assert again.digest != plan.digest
+    replay = router.apply(again.sid, again.t, token, nbf, exp)
+    assert (replay.rc, replay.err, replay.out) == (3, "error bad-approval\n", "")
+    assert not (router.root / "etc/newton/pending").exists()
+
+
+def test_the_token_is_compared_through_keyed_digests():
+    """Cold review 2026-12-12: the raw token is never string-compared (a
+    compare stops at the first byte that differs); check_approval compares
+    keyed digests of both tokens and refuses a digest that is not 64 long.
+    The refusals themselves are the bad-approval tests of this file."""
+    text = (Path(__file__).resolve().parents[1] / "newton-router").read_text()
+    body = text[text.index("check_approval() {"):]
+    body = body[:body.index("\n}\n")]
+    assert '"$TOKEN_OUT" = "$token"' not in body
+    assert 'want=$(hmac "$KEY_HEX" "$TOKEN_OUT")' in body and 'got=$(hmac "$KEY_HEX" "$token")' in body
+    assert '[ "${#TOKEN_OUT}" -eq 64 ] && [ "${#want}" -eq 64 ] && [ "$want" = "$got" ] || fail bad-approval 3' in body
+
+
+def _shell_function(text: str, name: str) -> str:
+    body = text[text.index(f"{name}() {{"):]
+    return body[: body.index("\n}\n") + 3]
+
+
+def test_hmac_prints_nothing_when_the_inner_digest_failed(tmp_path):
+    """GLM review 2026-12-12: with an empty inner digest the outer hash is
+    SHA256(opad), the same 64 characters for every message, so a wrong
+    token would have matched.  This test proves hmac now prints nothing;
+    test_the_token_is_compared_through_keyed_digests pins that check_approval
+    refuses a digest that is not 64 long."""
+    text = (Path(__file__).resolve().parents[1] / "newton-router").read_text()
+    script = (
+        "set -u\nset -f\n"
+        + _shell_function(text, "hex2fmt") + _shell_function(text, "hmac")
+        + 'sha256sum() { if [ -e "$MARK" ]; then busybox sha256sum; '
+        + 'else : > "$MARK"; cat >/dev/null; fi; }\n'
+        + 'out=$(hmac "$1" "$2")\nprintf "[%s]" "$out"\n'
+    )
+    key = "ab" * 32
+    run = subprocess.run(
+        ["/usr/bin/busybox", "sh", "-c", script, "hmac-test", key, "message"],
+        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "MARK": str(tmp_path / "first")},
+        capture_output=True, text=True, check=False,
+    )
+    assert run.stdout == "[]", run.stdout + run.stderr
 
 
 def test_apply_prod_none_needs_approval(router):

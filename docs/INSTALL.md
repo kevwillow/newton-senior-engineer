@@ -125,7 +125,7 @@ no-install: Every change uses OpenWrt's own undo timer.
 no-install: Limit: if the router reboots or its web service restarts while a change waits for confirmation, the change stays.
 no-install: Limit: whoever steals Newton's router password could take an interface down, restart Wi-Fi, kick a device off, or store files in /etc/luci-uploads, without your approval.
 no-install: Newton applies only DHCP static leases and DNS entries itself; every other change is a script you approve and run.
-installed: Newton puts a program on the router: a small set of shell scripts (6 files, about 235 KB), no packages and no compiled code.
+installed: Newton puts a program on the router: a small set of shell scripts (6 files, about 240 KB), no packages and no compiled code.
 installed: Newton's key can run that program and nothing else, so the agent never gets a root shell.
 installed: If a Newton change is still waiting for confirmation at boot, the guard puts the last good settings back, so a reboot cannot leave that change stuck.
 installed: More checks can run, and fewer changes need a script.
@@ -316,11 +316,11 @@ install with "nothing was changed", and the router is not touched:
 What Newton puts on your router
 
 Newton's executable code is a small set of POSIX shell scripts; it also writes the configuration and service entries listed below.
-No package is installed and nothing is compiled: about 235 KB of shell in 6 files.
+No package is installed and nothing is compiled: about 240 KB of shell in 6 files.
 
-  /usr/libexec/newton/newton-router     164 KB  the program Newton talks to
-  /usr/libexec/newton/newton-safe-apply   25 KB  the change helper
-  /usr/libexec/newton-guard              32 KB  the rollback guard
+  /usr/libexec/newton/newton-router     166 KB  the program Newton talks to
+  /usr/libexec/newton/newton-safe-apply   26 KB  the change helper
+  /usr/libexec/newton-guard              33 KB  the rollback guard
   /etc/init.d/newton-guard               525 B  starts the guard at boot
   /usr/libexec/newton/newton-wan-health   12 KB  the dual-WAN health check
   /etc/init.d/newton-wan-health          846 B  starts the health check
@@ -330,7 +330,7 @@ It also writes the device name, the profile and the zones under /etc/newton
 settings in /etc/config/newton_wanhealth, the boot links
 /etc/rc.d/S09newton-guard, /etc/rc.d/S95newton-wan-health and
 /etc/rc.d/K10newton-wan-health, and
-19 lines in /etc/sysupgrade.conf, so a firmware upgrade
+20 lines in /etc/sysupgrade.conf, so a firmware upgrade
 keeps them. The guard service runs at boot; the WAN-health check stays idle
 until you set newton_wanhealth.main.enabled=1 and list the WAN interfaces
 (iface) and the probe targets (target) it watches. Once on, it pings a target
@@ -427,6 +427,22 @@ sudo -u newton /usr/local/bin/newton-router-setup router1 profile prod
 The profile action refuses a value the inventory does not hold, and Newton refuses a router whose profile differs from
 the inventory.
 
+After every change the router checks that it still has the internet before the change can be kept: it pings
+`1.1.1.1` and looks up `openwrt.org` through its own DNS. If your network blocks either one, every change rolls back.
+To use other targets, set them in the router's table of the inventory, for example:
+
+```toml
+check_ping = "9.9.9.9"        # an IPv4 or IPv6 address the router can ping
+check_name = "example.com"    # a name the router can look up
+```
+Then write them to the router (install writes them too):
+
+```sh
+sudo -u newton /usr/local/bin/newton-router-setup router1 checks
+```
+The router keeps its own copy, so the assistant cannot change the check. On a no-install router there is nothing to
+write: Newton reads the two keys from the inventory on every check.
+
 **7f.** Choose the approval passphrase. On a no-install router, step 7e already asked for it and does not offer the
 authenticator app; run this only to change the passphrase, and add the app with `newton-enrol totp router1` below. On an
 installed router:
@@ -469,18 +485,18 @@ except the ones Newton always asks about. The assistant plans the change, shows 
 - The dialog waits 180 seconds. If nobody answers in that time, nothing is approved and no attempt is counted. The
   dialog can stay on the screen after that; an answer typed then is ignored, so ask for the change again.
 - Three wrong answers in a row lock the device for five minutes; every later lock waits twice as long. A correct answer
-  clears the count. The dialog counts wrong answers, and so do `newton-approve ad-change` and the approval that
-  `newton-rpcd owner-check` asks for; the terminal path below for a router change counts no wrong answers and locks
-  nothing.
+  clears the count. Every approval counts wrong answers toward the same lock: the dialog, the terminal
+  `newton-approve` below (router changes and scans), `newton-approve ad-change` and the approval that
+  `newton-rpcd owner-check` asks for.
 - If the dialog does not come up, run this in your own terminal with the id the assistant gave you:
 
 ```sh
 sudo -u newton /usr/local/bin/newton-approve <id>
 ```
 The id is 32 hex characters. The command shows the plan, asks for `approve` and the first 8 hex characters of the
-id, then asks for your passphrase. An approval is used once and expires after 30 minutes. This path is protected by
-your own sudo password instead of by the lock: sudo asks for that password on every run, so nothing else can try
-the passphrase at that prompt.
+id, then asks for your passphrase. An approval is used once and expires after 30 minutes. This path counts wrong
+answers toward the same lock as the dialog, and a locked device is refused here too: wait out the lock, or run
+`sudo -u newton /usr/local/bin/newton-enrol rotate router1` to set a new passphrase, which also clears the lock.
 
 ## 9. Undo and uninstall
 

@@ -528,8 +528,21 @@ def record_failure(device: str, now: float | None = None) -> int:
 
     The counter lives on disk, so a server that is restarted (or a
     second one that is started) cannot hand out a fresh set of attempts.
+    The read and the write of the count happen under an exclusive flock,
+    so two wrong answers at the same time count twice.
     """
     _check_device(device)
+    directory = _state_subdir("lockout")
+    fd = os.open(directory / f"{device}.lock", os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return _record_failure_unlocked(device, now)
+    finally:
+        os.close(fd)
+
+
+def _record_failure_unlocked(device: str, now: float | None) -> int:
+    """``record_failure`` with the lockout flock already held."""
     moment = time.time() if now is None else float(now)
     record, unreadable = _load_lockout(device)
     if unreadable:

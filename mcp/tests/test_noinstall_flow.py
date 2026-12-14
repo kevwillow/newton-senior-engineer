@@ -187,6 +187,14 @@ def test_the_auto_plan_record_verifies_with_the_plan_hash(tmp_path: Path) -> Non
     assert _plan.compute_plan_hash(record) == record["plan_hash"]
 
 
+def test_the_auto_plan_carries_and_binds_the_blast_radius(tmp_path: Path) -> None:
+    result = _run_plan(tmp_path)
+    record = _record(result["_service"].state, result["session_id"])
+    assert record["blast_radius"] == ["What depends on this change: (the test suite's stand-in)"]
+    assert result["blast_radius"]["source"].endswith(":blast")
+    assert _plan.compute_plan_hash({**record, "blast_radius": []}) != record["plan_hash"]
+
+
 # ---- the seal of the plan ----------------------------------------------------
 
 

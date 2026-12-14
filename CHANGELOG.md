@@ -13,7 +13,30 @@ Two version numbers exist and are separate:
 
 ## [Unreleased]
 
+## [1.6.6] - 2026-12-13
+
+### Added
+- Every OpenWrt plan (installed, no-install auto plan, owner script) carries a "What depends on this change" block:
+  the interfaces, VLANs, Wi-Fi networks (with the stations connected now, on an installed router), DHCP leases and firewall zones that hang off
+  each touched section, read from the router at plan time, and whether Newton's own connection is on an interface the
+  change reaches. A failed read says "unknown", never "nothing". The plan hash binds the block, and the backup path
+  with it. The block informs and never blocks a plan.
+- The owner's approval screen (terminal and dialog) shows the block and, for a plan with a lockout risk code, a
+  recovery card: what can be lost, the undo deadline, the backup, what to do if the router is unreachable after the
+  deadline (installed: wait, then power-cycle, the guard restores at boot; no-install: do not power off inside the
+  window), the console note from the inventory and OpenWrt failsafe. The card refuses nothing.
+  `references/blast-radius.md` says how to read both.
+
 ### Changed
+- The after-change internet check can use the owner's own targets: `check_ping` (an address) and `check_name` (a host
+  name) in the device's inventory table, defaults `1.1.1.1` and `openwrt.org`. `newton-router-setup <device> checks`
+  writes them to the router (install writes them too), where the router program reads its own copy; a no-install
+  router reads them from the inventory. A network that blocks either default no longer rolls back every change.
+- `newton-approve` in the terminal counts a wrong approval passphrase toward the same lock as the dialog, for router
+  changes and for scans: three wrong answers lock approvals on that device for five minutes, doubling up to 24 hours,
+  and a locked device is refused before the passphrase is asked. It used to count nothing there. `newton-enrol totp`
+  checks the passphrase the same way, and the dialog no longer sends a locked owner to `newton-approve`.
+- CI: ruff and shellcheck fail the quality workflow now (they were report-only until the lint fixes shipped).
 - `newton_guided_audit` has a seventh item, SSH login (`uci show dropbear`). It carries `warning` when an enabled
   dropbear section, named or anonymous, takes a root password (none of `PasswordAuth`, `RootPasswordAuth` and
   `RootLogin` is off; unset counts as on). A value Newton cannot read gives no warning, so no warning proves nothing.
@@ -47,11 +70,15 @@ Two version numbers exist and are separate:
   result. A key given to a guest network with no Wi-Fi name sets nothing, so it gets no note.
 
 ### Fixed
+- A plan that the router staged but Newton then refused or could not record (an unsafe state directory, a failed
+  write of the plan record, a change the policy could not classify, or a critical change a grant cannot waive) now
+  aborts that stage. It used to stay open on the router, so every plan on that router was refused as
+  busy until the stage expired, about 45 minutes later.
 - A static route plan on an installed OpenWrt router is no longer refused every time. The router program's hello line
   says `approval-key=present`; the secret redactor read that as a secret and dropped the rest of the line, including the
   `from=` address the route guard needs, so the guard could never learn the address Newton reaches the router from.
-  The hello is now sanitised but not redacted (by design it emits no secret: `approval-key` reports only present or
-  missing). The tests had stubbed the hello with raw text; a new test reads it through the real ssh path. Measured on
+  The hello is now sanitised but not redacted: its approval key field only says present or missing, so the line
+  holds no key. The tests had stubbed the hello with raw text; a new test reads it through the real ssh path. Measured on
   the lab router: the same static-route plan was refused before the fix ("could not learn the address it reaches the
   router from") and planned after it.
 - OpenWrt SSH in password mode now pins the router's host key when the inventory names a `known_hosts` file. The pin
@@ -75,6 +102,73 @@ Two version numbers exist and are separate:
   commands the Windows READMEs tell an operator to run. A DC set up
   before this release keeps its old `ForceCommand` line (the setup leaves an existing Newton block alone) until the
   block is removed and the setup is run again.
+- newton-guard no longer reports a restore as done when `reload_config` fails. The files are still put back, but the
+  restore and `newton-guard status` now say `unreloaded <txn> <reason>` (not `restored`), and an `unreloaded` marker
+  keeps saying so until the router boots, the next change is armed or a later restore reloads. The router program then
+  reports the session as `inconsistent` (status) or `rollback-failed` (abort), never `rolled-back`, and `hello` shows
+  `guard-state=unreloaded`. Newton refuses new changes on such a router and says to reboot it: the boot loads the
+  restored files and clears the marker. `newton-router-setup` treats `unreloaded` as no change in flight (upgrade
+  replaces the guard; its doctor warns and names the reboot). The guard in this release has the
+  fix; run `newton-router-setup <device> upgrade` to install it.
+- AD on Windows: the setup script's check that newton-ops holds no Reset Password right read the wrong rules. It
+  passed `GetAccessRules` its two flags in the wrong order (the .NET order is includeExplicit, includeInherited), so
+  it missed a right the delegated OU inherits and an explicit grant on an account below it. The OU is now read with
+  every rule and the accounts below it with their explicit rules; the replication check reads every rule of the
+  domain head. The test fake had the same wrong order and now follows .NET (found by a cold review).
+- An easy grant no longer stays open when the approval it came with fails (the approval could not be recorded,
+  minted or written): the grant now opens only after the approval is on disk, so a failed approval leaves no grant
+  and never replaces a grant the router already had. A grant that cannot open after a good approval is reported as
+  "approved, but the easy grant could not be opened".
+- `setupgen_write.py` had an invalid `\A` escape (a SyntaxWarning on Python 3.12, an error later); the script it
+  writes is unchanged. A test now compiles every module with SyntaxWarning as an error.
+- A no-install router's `cat /tmp/dhcp.leases` printed `*` for every MAC and address: the web API names the fields `macaddr` and `ipaddr`, not the guessed `mac` and `ip`. Measured on Pulsar with a lease present (2026-12-12); the MAC is printed in lower case, as the lease file has it, and `expires` is the seconds left.
+- No-install: when the answer to an apply is lost or the router refuses it, Newton no longer confirms the pending
+  change, even when the router's values match it; the transaction engine itself confirms only an apply the router
+  answered. The router's confirm covers whatever change is pending, and a change with the same values could be
+  another user's (a LuCI apply, say). The change is left to the router's timer, and the result says what Newton read
+  back afterwards: rolled back, or unknown if the change stayed. The approval is used either way, so approve the plan
+  again if you still want the change. A refused apply is now reported as refused, not as a lost answer.
+- The installed `newton-approve` launcher refused `ad-recipe <id>` and `ad-recipe <id> --one-sitting`, so no AD
+  recipe step could be approved on an installed host. It accepts both forms now.
+- No-install owner scripts: deleting a whole section that holds a secret-named option (a Wi-Fi network's `key`, a
+  WireGuard peer's key) put that value, in plain text, into the script's checks and its restore, and so into what the
+  agent sees. Such a delete is refused now ("set it yourself in LuCI"), and every owner script is checked before it
+  is written: one that would carry the value of a secret-named option is refused.
+- `newton-enrol totp` gave the enrolment URI, which holds the TOTP seed, to `qrencode` as an argument, where any local
+  user can read it while it runs. It goes on `qrencode`'s standard input now, and `qrencode` is run from
+  `/usr/bin` or `/bin`, never found through `PATH`.
+- `mcp/pyproject.toml` now names `cryptography` and `pydantic`, which Newton imports itself; they came in only through
+  `mcp`.
+- The router program goes from 1.3.5 to 1.3.7 (1.3.6 was never released). Its own leash now counts a change to a
+  `switch`, `switch_vlan` or `switch_port` section (the layer-2 sections of a router without DSA) as a bridge-member
+  change, as Newton's policy on the host has since 1.6.4. It compares the approval token through keyed digests of the two tokens, so the time
+  the compare takes says nothing about how much of a guessed token was right, and a digest it could not compute is a
+  refusal (cold review 2026-12-12). Its HMAC prints nothing when the inner hash could not run, where before it printed
+  a digest that was the same for every message. A router keeps 1.3.5 until `newton-router-setup upgrade`.
+- The router's change helper, run on its own, left its transaction lock in `/tmp` readable by other users of the
+  router, and that lock names a session that can write the configuration. The helper now keeps the lock private,
+  refuses a lock it did not make (a symlink, a file, another user's directory) instead of reading or removing it, uses
+  the session id it finds there only when that is 32 hexadecimal digits, and never lets two stages replace the lock
+  at the same time. At its installed path it ignores every `NEWTON_*` test variable, not only one.
+- `newton-approve` treated an error while reading or counting wrong answers as "not locked". An error is a lock now,
+  and two wrong answers at the same moment count as two.
+- The installed `newton-doctor` re-runs itself with a clean environment and dropped `DEBUG`, `CLAUDE_CODE_DEBUG` and
+  `SUDO_USER` on the way, so its debug-logging check and its look-up of the owner's home never saw them. They are kept
+  now.
+- `newton-serial` masked a `--secret-file` value in what it sent, but the console's echo of that value went into the
+  transcript as it came. Received text is logged in whole lines now, with every secret the session sent masked.
+- The AD host-key scan, the Hyper-V checkpoint calls and the client-check runner found `ssh` or `ssh-keyscan` through
+  `PATH`. They use `/usr/bin` or `/bin` only now, like the rest of Newton.
+- The DHCP check of `newton-vantage-check` stopped on a cut-off DHCP option, and could read a cut-off message type as
+  an offer. A cut-off option now ends the options.
+- No-install: a router address that is an IPv6 literal is written in brackets in the web API's URL and `Host` header.
+- `newton-router-setup owner-run` printed the router's NOTE and STOP text as it came. Control characters in it become
+  spaces now, so text from the router cannot rewrite the owner's screen.
+- `owrt-change.sh`: the password helper it writes quotes the file's path the way bash does, so it runs under bash now;
+  under `/bin/sh` a path with unusual characters broke it. In error lines, an allowed switch name (`passwordauth`,
+  `rootpasswordauth`) is shown with its value only when that value is a boolean, as the MCP server already did.
+- An approval refusal could raise an error when the state directory is unsafe; it returns the same "state directory
+  unsafe" answer as every other tool now. The audit log is never appended through a symlink.
 - The Samba write helper now refuses a host whose NetBIOS name, realm or workgroup reads as empty or None. Before,
   it refused only when Samba's settings reader raised `KeyError`, and a None NetBIOS name or realm would have gone
   into the host name as the text "none". The reader was measured answering None for an option name it does not

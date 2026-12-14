@@ -439,6 +439,77 @@ def test_accepting_four_grant_hours_opens_a_private_grant(clock):
     assert _key() not in outcome.grant_note
 
 
+@pytest.mark.parametrize("step, error", [
+    ("write_approval", OSError("no space left on device")),
+    ("write_approval", ValueError("not a session id")),
+    ("mint_approval", RuntimeError("broken")),
+    ("record_success", RuntimeError("broken")),
+])
+def test_a_grant_never_outlives_an_approval_that_failed(clock, monkeypatch, step, error):
+    """Cold review 2026-12-12: when a step of the approval fails the owner is
+    told nothing was approved, so no grant may be open either.  The grant is
+    opened only after the approval is written."""
+    _write_plan(_grantable_plan())
+    _dialog_ready()
+
+    def fail(*args, **kwargs):
+        raise error
+
+    owner = elicit_approval.approval_proof if step == "record_success" else elicit_approval.approve
+    monkeypatch.setattr(owner, step, fail)
+    outcome = _run(_ResponseContext(clock, [{"grant_hours": "4"}]))
+    assert outcome.status != "approved"
+    assert grants.load_live_grant(DEVICE) is None
+
+
+def test_a_failed_approval_leaves_an_earlier_grant_as_it_was(clock, monkeypatch):
+    """A grant of another class was open before this dialog; a failed
+    approval neither replaces it nor deletes it."""
+    _open_grant(classes=["dns"])
+    before = grants.load_live_grant(DEVICE)
+    _write_plan(_grantable_plan())
+    _dialog_ready()
+
+    def fail(*args, **kwargs):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(elicit_approval.approve, "write_approval", fail)
+    outcome = _run(_ResponseContext(clock, [{"grant_hours": "4"}]))
+    assert outcome.status != "approved"
+    assert grants.load_live_grant(DEVICE) == before
+
+
+@pytest.mark.parametrize("step", ["open_grant", "load_live_grant"])
+def test_a_grant_that_cannot_open_after_the_approval_says_so(clock, monkeypatch, step):
+    """The approval is on disk and valid; only the grant failed, so the owner
+    hears both, and no grant is left open."""
+    _write_plan(_grantable_plan())
+    _dialog_ready()
+    real_open, real_load = grants.open_grant, grants.load_live_grant
+    opened = []
+
+    def open_grant(*args, **kwargs):
+        if step == "open_grant":
+            raise OSError("broken")
+        opened.append(real_open(*args, **kwargs))
+
+    def load_live_grant(*args, **kwargs):
+        if opened:
+            raise OSError("broken")
+        return real_load(*args, **kwargs)
+
+    monkeypatch.setattr(grants, "open_grant", open_grant)
+    monkeypatch.setattr(grants, "load_live_grant", load_live_grant)
+    outcome = _run(_ResponseContext(clock, [{"grant_hours": "4"}]))
+    monkeypatch.setattr(grants, "open_grant", real_open)
+    monkeypatch.setattr(grants, "load_live_grant", real_load)
+    assert outcome.status == "approved"
+    assert "easy grant could not be opened" in outcome.message
+    assert outcome.grant_note == ""
+    assert grants.load_live_grant(DEVICE) is None
+    assert (elicit_approval.approve.state_dir() / "approvals" / f"{SID}.json").is_file()
+
+
 def test_every_schema_the_module_builds_passes_the_sdk_validator():
     for level in ("passphrase", "totp"):
         for offer in (False, True):

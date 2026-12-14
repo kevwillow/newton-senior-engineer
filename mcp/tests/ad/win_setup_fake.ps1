@@ -259,18 +259,18 @@ function Get-FakeDescriptor([string]$Dn) {
     # ones, or both.  A rule of the model is inherited when the model
     # says so, and explicit otherwise.
     #
-    # The real GetAccessRules takes the inherited rules first and the
-    # explicit ones second: ($true, $false) answers every rule of the
-    # object, and ($false, $true) answers the explicit rules only.
+    # The real GetAccessRules is (includeExplicit, includeInherited,
+    # targetType): measured 2026-12-12 by reflection on
+    # System.Security.AccessControl.DirectoryObjectSecurity, the class
+    # ActiveDirectorySecurity derives from.  ($true, $true) answers every
+    # rule of the object, ($true, $false) the explicit rules only.
     $descriptor | Add-Member -MemberType ScriptMethod -Name GetAccessRules -Value {
-        param($includeInherited, $explicitOnly, $type)
+        param($includeExplicit, $includeInherited, $type)
         $answer = @()
         foreach ($rule in $rules) {
             $isInherited = [bool]$rule.IsInherited
-            if ($isInherited) {
-                if ($explicitOnly) { continue }
-                if (-not $includeInherited) { continue }
-            }
+            if ($isInherited -and -not $includeInherited) { continue }
+            if ((-not $isInherited) -and -not $includeExplicit) { continue }
             $answer += $rule
         }
         return $answer

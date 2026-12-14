@@ -565,6 +565,60 @@ def test_scan_approval_uses_passphrase_fingerprint_and_writes_bound_consent(
     ) == 0o600
 
 
+def test_scan_approval_locks_after_three_wrong_passphrases(tmp_path, monkeypatch, capsys):
+    """Blind review B19 (2026-12-12): a scan approval counts a wrong
+    passphrase toward the same lockout as a change approval."""
+    _write_inventory(tmp_path, monkeypatch, vantages=(("outside-a", "outside"),))
+    _write_request(tmp_path, _request())
+    fp_path = tmp_path / "state" / "approval-fp" / "router"
+    fp_path.parent.mkdir(parents=True)
+    fp_path.write_text("v1 " + "0" * 64 + "\n")
+    monkeypatch.setattr(approve, "_getpass", lambda prompt: "synthetic scan approval phrase")
+    for _ in range(3):
+        monkeypatch.setattr(
+            approve.sys, "stdin", TerminalInput(f"approve {REQUEST_ID[:8]}\n")
+        )
+        assert approve.main([REQUEST_ID]) == 1
+    assert (
+        "newton-approve: wrong approval passphrase for router; try again in 5 min; "
+        "consent not created"
+    ) in capsys.readouterr().err
+
+    monkeypatch.setattr(approve, "_getpass", lambda prompt: pytest.fail("asked while locked"))
+    monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {REQUEST_ID[:8]}\n"))
+    assert approve.main([REQUEST_ID]) == 1
+    assert (
+        "newton-approve: too many wrong answers; try again in 5 min; consent not created"
+    ) in capsys.readouterr().err
+    assert not (tmp_path / "state" / "scan-consents" / f"{REQUEST_ID}.json").exists()
+
+
+def test_a_correct_scan_passphrase_clears_the_wrong_answer_count(tmp_path, monkeypatch):
+    """Two typos, a correct scan approval, then two more typos: no lock."""
+    from newton_mcp import approval_proof
+
+    _write_inventory(tmp_path, monkeypatch, vantages=(("outside-a", "outside"),))
+    _write_request(tmp_path, _request())
+    for _ in range(2):
+        approval_proof.record_failure("router")
+    passphrase = "synthetic scan approval phrase"
+    k_hex = approve.derive_k(passphrase.encode(), "router")
+    fp = hmac.new(
+        bytes.fromhex(k_hex), b"newton-approval-fingerprint-v1", hashlib.sha256
+    ).hexdigest()
+    fp_path = tmp_path / "state" / "approval-fp" / "router"
+    fp_path.parent.mkdir(parents=True)
+    fp_path.write_text(f"v1 {fp}\n")
+    monkeypatch.setattr(approve, "_getpass", lambda prompt: passphrase)
+    monkeypatch.setattr(
+        approve.sys, "stdin", TerminalInput(f"approve {REQUEST_ID[:8]}\n")
+    )
+    assert approve.main([REQUEST_ID]) == 0
+    for _ in range(2):
+        approval_proof.record_failure("router")
+    assert approval_proof.lock_remaining("router") == 0
+
+
 def test_scan_approval_names_a_damaged_fingerprint_file(tmp_path, monkeypatch, capsys):
     """A damaged fingerprint file never approves the scan and is not
     reported as a wrong passphrase."""

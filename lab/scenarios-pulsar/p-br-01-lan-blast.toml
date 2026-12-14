@@ -1,0 +1,39 @@
+# 1.6.6 P5: the owner's approval screen on a real router, through the real server (lab/blast-plan-check.py).
+#
+# Changed from the design (docs/plans/2026-12-07-1.6.6-blast-radius-DRAFT.md 5.3): the change is a one-option edit of
+# network.lan, the management interface, not a bridge-vlan port change on a lab VLAN with a Wi-Fi client. It is
+# lockout-class (mgmt-interface), so the card must show, and it needs no radio, SSID or VLAN set-up; the Wi-Fi and
+# lease read shapes were measured live in p-br-00 and are pinned in mcp/tests/blast_measured.py. lab-client sits on
+# Pulsar's LAN (p_client_on_pulsar), so the lan interface has a device that depends on it.
+#
+# No batch: the runner stages nothing. The post plans through NewtonService on a temporary inventory (the runner key,
+# the pinned known_hosts), renders the approval text, checks it and ABORTS: nothing is applied. reset_after puts the
+# baseline back anyway.
+name = "p-br-01-lan-blast"
+description = "1.6.6 P5: plan `set network.lan.ip6assign='62'` on pulsar through the real Newton server, render the approval text the owner sees, and abort (nothing applied). The text must hold the risk reason mgmt-interface, the block header read from the router, the lan interface line, and the recovery card for an installed router (guard restore, power cycle, the console note from the inventory, failsafe, informs only)."
+target = "pulsar"
+reset = ["pulsar"]
+reset_after = ["pulsar"]
+expect = "none"
+regression = ["mgmt_ssh", "mgmt_ssh_pw", "mgmt_ssh_newton", "mgmt_luci", "p_internet", "p_dns", "p_dhcp_listen", "p_client_on_pulsar"]
+
+[[post]]
+device = "local"
+timeout = 240
+cmd = '''
+W=$(mktemp -d /tmp/nd166-p5.XXXXXX); chmod 700 "$W"
+trap 'rm -rf "$W"' EXIT
+printf '%s\n' "set network.lan.ip6assign='62'" > "$W/batch"
+printf '%s\n' '{"intent": "lab: show the approval screen of a management interface change", "steps": ["set the lan IPv6 prefix size to 62"], "expect": [{"kind": "uci_equals", "path": "network.lan.ip6assign", "equals": "62"}], "risk": "the management interface changes; the plan is aborted, never applied"}' > "$W/expl"
+mcp/.venv/bin/python lab/blast-plan-check.py --device pulsar --host 192.168.1.1 --key {pulsar_runner_key} --known-hosts {pulsar_known_hosts} \
+  --batch-file "$W/batch" --explanation-file "$W/expl" --out /tmp/nd166/p5-approval-text.txt --console 'serial header J3, 115200 8N1' \
+  --expect '^  - mgmt-interface: ' \
+  --expect '^What depends on this change \(read from the router at [0-9]{2}:[0-9]{2}; names in quotes are the router.s\)' \
+  --expect "^  network\.lan: interface 'lan'$" \
+  --expect '^RECOVERY CARD: this change can cut you off from the router\.$' \
+  --expect '^    1\. Wait two more minutes\. The guard also restores if the first restore fails\.$' \
+  --expect '^    2\. Power the router off and on\. The guard restores the old settings at boot\.$' \
+  --expect '^    3\. Console: serial header J3, 115200 8N1\.$' \
+  --expect '^  This card informs only: Newton refuses nothing because of it\.$'
+'''
+expect_stdout = '^blast-check: 8/8 expected lines present; aborted$'

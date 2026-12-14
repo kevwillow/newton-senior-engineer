@@ -286,3 +286,35 @@ def test_the_bound_is_the_later_of_the_nbf_and_the_previous_completion() -> None
         build_transport.journal_not_before({}, graph=graph, stage="0", plan_nbf=1797000000)
     dc2 = ("0", "1", "7", "9")
     assert build_transport.journal_not_before({"1": 1797000900}, graph=dc2, stage="7", plan_nbf=1797000000) == 1797000900
+
+
+def test_the_hyperv_call_runs_ssh_from_a_fixed_path_never_through_path(monkeypatch) -> None:
+    """Blind review B14: the argv keeps "ssh" (the locked base_argv); the
+    call swaps in the fixed path the way SshCliRunner does."""
+    import functools
+
+    from newton_mcp import ssh_path
+
+    seen: list[list[str]] = []
+
+    class Done:
+        returncode = 0
+        stdout = "ok"
+
+    def fake_run(argv, **kwargs):
+        seen.append(list(argv))
+        return Done()
+
+    monkeypatch.setattr(build_config.subprocess, "run", fake_run)
+    # cached stubs: the shared teardown calls ssh_path.reset_cache()
+    monkeypatch.setattr(ssh_path, "resolve_ssh", functools.cache(lambda: "/usr/bin/ssh"))
+    assert build_config._run_argv(["ssh", "-T", "hv@host", "list", "VM"]) == (0, "ok")
+    assert seen == [["/usr/bin/ssh", "-T", "hv@host", "list", "VM"]]
+
+    @functools.cache
+    def missing() -> str:
+        raise ssh_path.SshNotFound("no ssh")
+
+    monkeypatch.setattr(ssh_path, "resolve_ssh", missing)
+    assert build_config._run_argv(["ssh", "-T", "hv@host", "list", "VM"]) == (255, "")
+    assert len(seen) == 1

@@ -339,7 +339,7 @@ class Scenario:
                         codes.add("section-unidentified")
                     if typ == "interface" and mgmt_if in (staged_name, committed_name):
                         codes.add("mgmt-interface")
-                    if typ in ("device", "bridge-vlan"):
+                    if typ in ("device", "bridge-vlan", "switch", "switch_vlan", "switch_port"):
                         codes.add("bridge-member")
                     if typ in ("route", "route6") and (sval("interface") == mgmt_if or cval("interface") == mgmt_if):
                         codes.add("mgmt-route")

@@ -35,6 +35,7 @@ These docs describe OpenWrt 25.12, the only release Newton plans changes on: a c
 | network-diagnostic.md | original Newton runguide, written from a live run on 2026-10-04 | MIT (same as SKILL.md) | speed, latency, LAN and Wi-Fi diagnostic: load-test script, run order, how to read the numbers |
 | network-rules.md | original Newton text (1.6.0) | MIT (same as SKILL.md) | the owner's network rules in a plan: what the agent may and may not do, when a plan is refused |
 | recipes.md | original Newton text (1.6.1) | MIT (same as SKILL.md) | the reviewed recipe files: the two recipe tools, the seven recipes, the refusals and the known limits |
+| blast-radius.md | original Newton text (1.6.6) | MIT (same as SKILL.md) | what depends on a change: how to read the block, when the recovery card shows and what it says |
 | tiers.md | original Newton text (0.3.0) | MIT (same as SKILL.md) | the hardening tiers: how a tier is planned, one batch at a time |
 
 ## Provenance and accuracy

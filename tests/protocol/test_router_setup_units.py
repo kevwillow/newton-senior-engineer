@@ -608,7 +608,7 @@ def test_sysupgrade_lines_of_design_2_3(unit):
 	r = unit.run('printf \'%d\\n\' "${#SYSUPGRADE_LINES[@]}"\nprintf \'%s\\n\' "${SYSUPGRADE_LINES[@]}"\n')
 	assert r.returncode == 0
 	lines = r.stdout.splitlines()
-	assert lines[0] == "19"
+	assert lines[0] == "20"
 	assert lines[1:] == [
 		"/usr/libexec/newton/newton-router",
 		"/usr/libexec/newton/newton-safe-apply",
@@ -622,6 +622,7 @@ def test_sysupgrade_lines_of_design_2_3(unit):
 		"/etc/newton/device-id",
 		"/etc/newton/profile",
 		"/etc/newton/zones",
+		"/etc/newton/checks",
 		"/etc/newton/approve.key",
 		"/etc/newton/pending",
 		"/etc/newton/failed",
@@ -630,7 +631,7 @@ def test_sysupgrade_lines_of_design_2_3(unit):
 		"/etc/newton/lkg/",
 		"/etc/newton/quarantine/",
 	]
-	assert len(set(lines[1:])) == 19
+	assert len(set(lines[1:])) == 20
 
 
 def test_uninstall_sysupgrade_iterates_over_array(router_unit):
@@ -1950,6 +1951,8 @@ def test_check_lines_guard_states(unit):
 	for value, expected, rc in [
 		("not-installed", "INFO guard not-installed", 0),
 		("restored 2026-10-08 10:00", "INFO guard restored 2026-10-08 10:00", 0),
+		("unreloaded txn-0001 manual",
+		 "WARN guard unreloaded txn-0001 manual: reboot the router (the boot loads the restored files)", 0),
 		("pending since boot", "FAIL guard pending since boot", 1),
 		("failed hard", "FAIL guard failed hard", 1),
 	]:
@@ -2263,6 +2266,7 @@ def test_install_sysupgrade_repairs_separator_without_blank(router_unit):
 				"/etc/newton/device-id",
 				"/etc/newton/profile",
 				"/etc/newton/zones",
+				"/etc/newton/checks",
 				"/etc/newton/approve.key",
 				"/etc/newton/pending",
 				"/etc/newton/failed",

@@ -222,6 +222,9 @@ class ApplyRouter:
         self.pending = False
         #: the code the router answers an apply with (0 is a success)
         self.apply_code = 0
+        #: a refused apply that still applied the change (rpcd may do
+        #: part of an apply before it answers with an error)
+        self.apply_code_applies = False
         #: the code the router answers a confirm with (0 is a success)
         self.confirm_code = 0
         #: the answer to the apply never comes back
@@ -491,6 +494,8 @@ class ApplyRouter:
                 self._commit(session_id, args)
             raise rpcd.RpcdTransportError("the answer was lost", sent=True)
         if self.apply_code:
+            if self.apply_code_applies:
+                self._commit(session_id, args)
             raise rpcd.RpcdCallFailed(self.apply_code)
         self._window_entries()
         if self.pending:

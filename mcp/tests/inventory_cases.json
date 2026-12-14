@@ -782,6 +782,91 @@
     "lab": "x"
    },
    "ok": true
+  },
+  {
+   "id": "check-targets-ipv4-ok",
+   "fields": {
+    "check_ping": "9.9.9.9",
+    "check_name": "example.com"
+   },
+   "ok": true
+  },
+  {
+   "id": "check-ping-ipv6-ok",
+   "fields": {
+    "check_ping": "2606:4700:4700::1111"
+   },
+   "ok": true
+  },
+  {
+   "id": "check-ping-name-refused",
+   "fields": {
+    "check_ping": "example.com"
+   },
+   "ok": false
+  },
+  {
+   "id": "check-ping-option-refused",
+   "fields": {
+    "check_ping": "-f"
+   },
+   "ok": false
+  },
+  {
+   "id": "check-ping-not-a-string",
+   "fields": {
+    "check_ping": 1
+   },
+   "ok": false
+  },
+  {
+   "id": "check-ping-too-long",
+   "fields": {
+    "check_ping": "1.11111111111111111111111111111111111111111111"
+   },
+   "ok": false
+  },
+  {
+   "id": "check-name-option-refused",
+   "fields": {
+    "check_name": "-x"
+   },
+   "ok": false
+  },
+  {
+   "id": "check-name-space-refused",
+   "fields": {
+    "check_name": "a b"
+   },
+   "ok": false
+  },
+  {
+   "id": "check-name-too-long",
+   "fields": {
+    "check_name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   },
+   "ok": false
+  },
+  {
+   "id": "check-ping-leading-colon-refused",
+   "fields": {
+    "check_ping": "::1"
+   },
+   "ok": false
+  },
+  {
+   "id": "check-name-100-ok",
+   "fields": {
+    "check_name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   },
+   "ok": true
+  },
+  {
+   "id": "check-name-101-refused",
+   "fields": {
+    "check_name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   },
+   "ok": false
   }
  ]
 }

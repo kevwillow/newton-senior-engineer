@@ -33,7 +33,10 @@ reexec_with_clean_environment() {
 	# Names bash itself exports at startup are PWD, OLDPWD, SHLVL and _;
 	# _NEWTON_DOCTOR_CLEAN is our own loop guard, set on the re-execed
 	# process so we can tell the first call from the second.
-	local -a allowlist=(PATH HOME TERM SSH_AUTH_SOCK LANG PWD OLDPWD SHLVL _ _NEWTON_DOCTOR_CLEAN)
+	# DEBUG, CLAUDE_CODE_DEBUG and SUDO_USER are what the checks themselves
+	# read (the debug-logging check, the owner's home): dropping them would
+	# leave those checks blind in exactly the copy the owner is told to trust.
+	local -a allowlist=(PATH HOME TERM SSH_AUTH_SOCK LANG DEBUG CLAUDE_CODE_DEBUG SUDO_USER PWD OLDPWD SHLVL _ _NEWTON_DOCTOR_CLEAN)
 	local -a names=()
 	local name='' key=''
 	local i=0 j=0 found=0
@@ -76,7 +79,7 @@ reexec_with_clean_environment() {
 		fi
 	done
 	local -a keep=()
-	for name in HOME TERM SSH_AUTH_SOCK LANG; do
+	for name in HOME TERM SSH_AUTH_SOCK LANG DEBUG CLAUDE_CODE_DEBUG SUDO_USER; do
 		if [[ -v $name ]]; then
 			keep+=("$name=${!name}")
 		fi

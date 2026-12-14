@@ -44,7 +44,7 @@ import re
 from dataclasses import dataclass
 from typing import Callable, Sequence
 
-from . import policy
+from . import policy, redact
 from .owner_ops import check_value
 
 
@@ -319,6 +319,8 @@ def _check_plan(plan: ScriptPlan) -> None:
             raise ScriptError("a restore script has no restore plan id")
     for key, value in plan.preconditions:
         _check_key(key)
+        if value is not None:
+            _refuse_secret(key)
         if value is not None and not check_value(value):
             raise ScriptError(
                 "the precondition of {0} cannot be written safely".format(key)
@@ -331,10 +333,22 @@ def _check_plan(plan: ScriptPlan) -> None:
                 "{0} is not a verb an owner script may carry".format(verb)
             )
         _check_key(key)
+        if value is not None:
+            _refuse_secret(key)
         if value is not None and not check_value(value):
             raise ScriptError(
                 "the value of {0} cannot be written safely".format(key)
             )
+
+
+def _refuse_secret(key: str) -> None:
+    """No script carries the value of a secret-named option, whatever
+    built the plan: the script is shown to the agent."""
+    parts = key.split(".")
+    if len(parts) == 3 and redact._looks_like_secret_option(parts[2]):
+        raise ScriptError(
+            "set it yourself in LuCI; Newton does not put secrets in a script"
+        )
 
 
 def _check_key(key: str) -> None:

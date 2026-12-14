@@ -244,6 +244,23 @@ def test_apply_guard_restored_does_not_refuse(router):
     assert res.out.startswith(f"applied {plan.sid} t=90 guard=")
 
 
+def test_apply_guard_unreloaded_refuses(router):
+    """A guard status of `unreloaded <txn> <reason>` (the guard put the files
+    back but could not reload them) is refused like `failed`: the running
+    config is unknown until a reboot loads the restored files."""
+    plan = router.fresh_plan()
+    ready_for_arm(router)
+    write_restored(router, plan.sid, reason="deadline")
+    (router.root / "etc/newton/unreloaded").write_text(f"{plan.sid}\n")
+    live = snapshot_config(router)
+    res = router.apply(plan.sid, plan.t, "none", 0, 0)
+    assert (res.rc, res.err, res.out) == (
+        3, f"error guard unreloaded {plan.sid} deadline\n", ""
+    )
+    assert snapshot_config(router) == live
+    assert lock_is_free(router)
+
+
 def test_apply_no_health_snapshot(router):
     """An apply with the health dir removed is refused with
     `error no-health-snapshot`, exit 3."""
