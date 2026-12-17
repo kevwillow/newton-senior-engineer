@@ -188,6 +188,10 @@ the full rules.
 - On Active Directory: change privileged groups, delete objects, reset passwords or krbtgt, or
   change trusts, functional levels or Group Policy.
 
+## Why security scanners flag Newton
+
+Changing a router's settings takes admin-level access, so Newton's scripts do what security scanners look for. They install and read SSH keys, read and replace config files under `/etc/config`, restart network services, and, in the installed mode, put a guard and init scripts on the router that run at boot, so a change still waiting for confirmation is rolled back after a reboot. The agent itself never gets a root shell: in the installed mode Newton's key can run only Newton's own program on the router, and in the no-install mode Newton uses one limited web-interface user. Every router change Newton makes through its MCP tools has an automatic undo armed on the router first, and the change is kept only after its checks pass; in the no-install mode, a reboot during that wait keeps the change. (The experimental serial console script has no undo timer.) You approve each change yourself before it runs, unless it falls under an exception listed under [Approvals](docs/FEATURES.md#approvals); the agent can never approve its own plan.
+
 ## Features
 
 Every feature, with how it was tested, is in [`docs/FEATURES.md`](docs/FEATURES.md). In short:
