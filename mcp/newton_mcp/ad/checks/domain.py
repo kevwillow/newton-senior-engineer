@@ -42,9 +42,19 @@ from ..values import (
     DS_HEURISTICS_TWENTIETH_CHAR,
     DS_HEURISTICS_BLOCK_ANONYMOUS_OPS,
     DS_HEURISTICS_LIST_OBJECT,
+    TRUST_ATTRIBUTE_CROSS_ORGANIZATION,
+    TRUST_ATTRIBUTE_FLAGS,
+    TRUST_ATTRIBUTE_CROSS_ORGANIZATION_ENABLE_TGT_DELEGATION,
+    TRUST_ATTRIBUTE_CROSS_ORGANIZATION_NO_TGT_DELEGATION,
+    TRUST_ATTRIBUTE_DISABLE_AUTH_TARGET_VALIDATION,
     TRUST_ATTRIBUTE_FOREST_TRANSITIVE,
+    TRUST_ATTRIBUTE_NON_TRANSITIVE,
+    TRUST_ATTRIBUTE_PIM_TRUST,
     TRUST_ATTRIBUTE_QUARANTINED_DOMAIN,
     TRUST_ATTRIBUTE_TREAT_AS_EXTERNAL,
+    TRUST_ATTRIBUTE_TRUST_USES_AES_KEYS,
+    TRUST_ATTRIBUTE_UPLEVEL_ONLY,
+    TRUST_ATTRIBUTE_USES_RC4_ENCRYPTION,
     TRUST_ATTRIBUTE_WITHIN_FOREST,
     ds_heuristics_positions,
     functional_level_name,
@@ -52,6 +62,7 @@ from ..values import (
     sid_from_base64,
     timespan_seconds,
     trust_attribute_names,
+    trust_attributes_unsigned,
 )
 from ..wire import Document, FileSection, GppItem, GptTmplItem, Row
 
@@ -1900,11 +1911,16 @@ def _trust_fix(summary: str) -> Fix:
     return Fix(windows=step, samba=step)
 
 
+def _as_stored(attributes: int) -> int:
+    """A 32-bit trustAttributes value as the directory holds it: signed."""
+    return attributes - 2**32 if attributes >= 2**31 else attributes
+
+
 def _quarantine_summary(attributes: int) -> str:
     return (
         "Make the trust filter the SIDs of the other domain: set the "
         "trustAttributes attribute of the trusted domain object to "
-        f"{attributes}, the quarantined-domain bit among them, so "
+        f"{_as_stored(attributes)}, the quarantined-domain bit among them, so "
         "the SIDs of the other domain are filtered."
     )
 
@@ -1913,7 +1929,82 @@ def _clear_external_summary(attributes: int) -> str:
     return (
         "Make the forest trust filter the SIDs of the other forest again: "
         "clear 0x40 (TREAT_AS_EXTERNAL) in the trustAttributes attribute "
-        f"of the trusted domain object, so that it is {attributes}."
+        f"of the trusted domain object, so that it is {_as_stored(attributes)}."
+    )
+
+
+# What AD-A-48 decides about each bit MS-ADTS 6.1.6.7.9 defines.  A test
+# holds this table to the decoder's: a bit that is named but not decided
+# fails it, so no defined bit is read past without a word.
+TRUST_BIT_RULES: dict[int, str] = {
+    TRUST_ATTRIBUTE_NON_TRANSITIVE: "describes the trust; no finding",
+    TRUST_ATTRIBUTE_UPLEVEL_ONLY: "describes the clients; no finding",
+    TRUST_ATTRIBUTE_QUARANTINED_DOMAIN: (
+        "the SID filtering of an external trust; an external trust without it "
+        "is a finding"
+    ),
+    TRUST_ATTRIBUTE_FOREST_TRANSITIVE: (
+        "a cross-forest trust, filtered by itself (MS-PAC 4.1.2.2); no finding"
+    ),
+    TRUST_ATTRIBUTE_CROSS_ORGANIZATION: "selective authentication; protects",
+    TRUST_ATTRIBUTE_WITHIN_FOREST: "a trust inside the forest; no finding",
+    TRUST_ATTRIBUTE_TREAT_AS_EXTERNAL: (
+        "on a forest trust, weaker SID filtering; a finding"
+    ),
+    TRUST_ATTRIBUTE_USES_RC4_ENCRYPTION: (
+        "a key type of an MIT realm trust; no finding here"
+    ),
+    TRUST_ATTRIBUTE_TRUST_USES_AES_KEYS: "AES tickets across the trust; protects",
+    TRUST_ATTRIBUTE_CROSS_ORGANIZATION_NO_TGT_DELEGATION: (
+        "no ticket is trusted for delegation; protects"
+    ),
+    TRUST_ATTRIBUTE_PIM_TRUST: (
+        "with TREAT_AS_EXTERNAL on a forest trust, SIDs of this forest come "
+        "over it; a finding (not evaluated otherwise)"
+    ),
+    TRUST_ATTRIBUTE_CROSS_ORGANIZATION_ENABLE_TGT_DELEGATION: (
+        "tickets are trusted for delegation across the trust; a finding"
+    ),
+    TRUST_ATTRIBUTE_DISABLE_AUTH_TARGET_VALIDATION: (
+        "NTLM pass-through does not validate the domain name; a finding"
+    ),
+}
+
+# The bits that are a finding by themselves: severity, title, evidence.
+_TRUST_BIT_FINDINGS: dict[int, tuple[Severity, str, str]] = {
+    TRUST_ATTRIBUTE_CROSS_ORGANIZATION_ENABLE_TGT_DELEGATION: (
+        Severity.MEDIUM,
+        "A trust has tickets trusted for delegation",
+        "the trust carries CROSS_ORGANIZATION_ENABLE_TGT_DELEGATION (0x800): "
+        "tickets granted under this trust are trusted for delegation "
+        "(MS-ADTS 6.1.6.7.9, MS-KILE 3.3.5.7.5)",
+    ),
+    TRUST_ATTRIBUTE_DISABLE_AUTH_TARGET_VALIDATION: (
+        Severity.LOW,
+        "A trust does not validate the target domain of NTLM pass-through",
+        "the trust carries DISABLE_AUTH_TARGET_VALIDATION (0x1000): the domain "
+        "name validation during NTLM pass-through authentication is disabled "
+        "(MS-ADTS 6.1.6.7.9); Microsoft's netdom trust page says disabling "
+        "it might expose the environment to security risks from the remote "
+        "forest",
+    ),
+}
+
+
+def _clear_bits_summary(bits: int, names: str, attributes: int) -> str:
+    return (
+        f"Clear {bits:#x} ({names}) in the trustAttributes attribute of the "
+        f"trusted domain object, so that it is {_as_stored(attributes)}."
+    )
+
+
+def _clear_pim_summary(attributes: int) -> str:
+    return (
+        "Unless the other forest is a bastion forest that manages this one on "
+        "purpose (Privileged Access Management), make the forest trust filter "
+        "out the SIDs of this forest again: clear 0x400 (PIM_TRUST) and 0x40 "
+        "(TREAT_AS_EXTERNAL) in the trustAttributes attribute of the trusted "
+        f"domain object, so that it is {_as_stored(attributes)}."
     )
 
 
@@ -1927,6 +2018,12 @@ def _evaluate_48(document: Document, spec: Spec) -> CheckResult:
         attributes = _number(row, "trustAttributes")
         direction = _number(row, "trustDirection")
         kind = _number(row, "trustType")
+        try:
+            attributes = (
+                None if attributes is None else trust_attributes_unsigned(attributes)
+            )
+        except ValueError:
+            attributes = None
         if attributes is None:
             unread.append(partner)
             continue
@@ -1970,7 +2067,62 @@ def _evaluate_48(document: Document, spec: Spec) -> CheckResult:
                     ),
                 )
             )
-        if treat_as_external and forest_transitive:
+        pim = bool(attributes & TRUST_ATTRIBUTE_PIM_TRUST)
+        for bit, (severity, title, evidence) in _TRUST_BIT_FINDINGS.items():
+            if not attributes & bit:
+                continue
+            findings.append(
+                Finding(
+                    check_id=spec.id,
+                    severity=severity,
+                    title=title,
+                    objects=(Affected(sid=_trust_sid(row), evidence=evidence),),
+                    maps_to=spec.maps_to,
+                    fix=_trust_fix(
+                        _clear_bits_summary(
+                            bit, TRUST_ATTRIBUTE_FLAGS[bit], attributes & ~bit
+                        )
+                    ),
+                )
+            )
+        if pim and not (treat_as_external and forest_transitive):
+            notes.append(
+                "the trust carries PIM_TRUST, which is evaluated only with "
+                "TREAT_AS_EXTERNAL on a forest trust, so it has no effect here"
+            )
+        if pim and treat_as_external and forest_transitive:
+            notes.append(
+                "a forest trust is a PIM trust, so SIDs of this forest come "
+                "over it"
+            )
+            findings.append(
+                Finding(
+                    check_id=spec.id,
+                    severity=spec.severity,
+                    title="A forest trust lets SIDs of this forest come over it (PIM trust)",
+                    objects=(
+                        Affected(
+                            sid=_trust_sid(row),
+                            evidence=(
+                                "the forest trust carries PIM_TRUST (0x400) and "
+                                "TREAT_AS_EXTERNAL (0x40): it is a "
+                                "PrivilegedIdentityManagement trust, over which "
+                                "SIDs of this forest are allowed to come (MS-PAC "
+                                "4.1.2.2), so the other forest can present this "
+                                "forest's privileged groups"
+                            ),
+                        ),
+                    ),
+                    maps_to=spec.maps_to,
+                    fix=_trust_fix(
+                        _clear_pim_summary(
+                            attributes
+                            & ~(TRUST_ATTRIBUTE_PIM_TRUST | TRUST_ATTRIBUTE_TREAT_AS_EXTERNAL)
+                        )
+                    ),
+                )
+            )
+        elif treat_as_external and forest_transitive:
             notes.append(
                 "a forest trust treats the other domain as external, so its "
                 "SID filtering is weaker than a forest trust's"

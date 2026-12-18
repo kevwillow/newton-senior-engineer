@@ -222,7 +222,15 @@ TRUST_ATTRIBUTE_FLAGS: dict[int, str] = {
     0x00000020: "WITHIN_FOREST",
     0x00000040: "TREAT_AS_EXTERNAL",
     0x00000080: "USES_RC4_ENCRYPTION",
+    0x00000100: "TRUST_USES_AES_KEYS",
+    0x00000200: "CROSS_ORGANIZATION_NO_TGT_DELEGATION",
+    0x00000400: "PIM_TRUST",
+    0x00000800: "CROSS_ORGANIZATION_ENABLE_TGT_DELEGATION",
+    0x00001000: "DISABLE_AUTH_TARGET_VALIDATION",
 }
+# 0x00400000 and 0x00800000 are "previously used trust bits, and are
+# obsolete"; every other bit the table does not name is reserved.
+TRUST_ATTRIBUTE_OBSOLETE = 0x00400000 | 0x00800000
 
 # The trust attributes AD-A-48 judges (MS-ADTS 6.1.6.7.9).  The
 # quarantined-domain attribute is the one that turns the SID filtering
@@ -236,6 +244,11 @@ TRUST_ATTRIBUTE_CROSS_ORGANIZATION = 0x00000010
 TRUST_ATTRIBUTE_WITHIN_FOREST = 0x00000020
 TRUST_ATTRIBUTE_TREAT_AS_EXTERNAL = 0x00000040
 TRUST_ATTRIBUTE_USES_RC4_ENCRYPTION = 0x00000080
+TRUST_ATTRIBUTE_TRUST_USES_AES_KEYS = 0x00000100
+TRUST_ATTRIBUTE_CROSS_ORGANIZATION_NO_TGT_DELEGATION = 0x00000200
+TRUST_ATTRIBUTE_PIM_TRUST = 0x00000400
+TRUST_ATTRIBUTE_CROSS_ORGANIZATION_ENABLE_TGT_DELEGATION = 0x00000800
+TRUST_ATTRIBUTE_DISABLE_AUTH_TARGET_VALIDATION = 0x00001000
 
 # One FILETIME tick is 100 nanoseconds; a timespan in the directory is
 # counted in them.
@@ -696,13 +709,36 @@ def functional_level_name(value: int) -> str:
     return FUNCTIONAL_LEVELS.get(value, f"unknown level {value}")
 
 
+def trust_attributes_unsigned(value: int) -> int:
+    """trustAttributes as 32 bits: the directory writes it signed."""
+    if (
+        not isinstance(value, int)
+        or isinstance(value, bool)
+        or not -(2**31) <= value < 2**32
+    ):
+        raise ValueError("the trust attribute value is not a 32-bit integer")
+    return value & 0xFFFFFFFF
+
+
 def trust_attribute_names(value: int) -> tuple[str, ...]:
-    """The names of the trust attributes that are set."""
-    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-        raise ValueError("the trust attribute value is not an integer")
-    return tuple(
-        name for bit, name in sorted(TRUST_ATTRIBUTE_FLAGS.items()) if value & bit
-    )
+    """The names of the trust attributes that are set.
+
+    A set bit the table does not name is named as obsolete or reserved
+    with its value, so nothing set is left unsaid.
+    """
+    bits = trust_attributes_unsigned(value)
+    names = []
+    for index in range(32):
+        bit = 1 << index
+        if not bits & bit:
+            continue
+        if bit in TRUST_ATTRIBUTE_FLAGS:
+            names.append(TRUST_ATTRIBUTE_FLAGS[bit])
+        elif bit & TRUST_ATTRIBUTE_OBSOLETE:
+            names.append(f"obsolete bit 0x{bit:08X}")
+        else:
+            names.append(f"reserved bit 0x{bit:08X}")
+    return tuple(names)
 
 
 def timespan_seconds(value: int) -> float:

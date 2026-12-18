@@ -146,7 +146,11 @@ def write_json(path: Path, value: Any) -> None:
 
 
 def read_json(path: Path) -> Any:
-    """Read one JSON file.  A file nested too deep to decode is a ValueError."""
+    """Read one JSON file.  A file nested too deep to decode is a ValueError.
+
+    How deep is too deep follows the stack on Python 3.14, so a deep file can
+    also decode: every caller checks the shape of what it gets.
+    """
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except RecursionError:

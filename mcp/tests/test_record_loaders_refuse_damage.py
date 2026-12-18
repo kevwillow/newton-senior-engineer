@@ -28,6 +28,7 @@ import newton_mcp.server as server
 DEVICE = "lab"
 SID = "0123456789abcdef0123456789abcdef"
 K_HEX = "ab" * 32
+# A list on purpose: where it decodes (Python 3.14, large stack) it must not be a dict.
 DEEP_JSON = b"[" * 100000 + b"]" * 100000
 DEEP_TOML = b"a = " + b"[" * 100000 + b"]" * 100000
 HUGE_INT = "1" + "0" * 400
@@ -161,7 +162,12 @@ def test_apply_refuses_a_plan_file_that_is_not_a_plan_object(payload):
 )
 def test_apply_answers_no_plan_record_for_a_plan_file_it_cannot_read(payload):
     (_state("plans") / f"{SID}.json").write_bytes(payload)
-    with pytest.raises(NewtonError, match="no plan record for this device and session"):
+    answer = "no plan record for this device and session"
+    if payload is DEEP_JSON:
+        # Python 3.14 decodes DEEP_JSON when the stack is large enough (its
+        # limit follows the real stack), and the shape check refuses it.
+        answer += "|plan record was modified or is invalid; plan again"
+    with pytest.raises(NewtonError, match=answer):
         _apply(approve.state_dir())
 
 
@@ -229,15 +235,60 @@ def test_a_damaged_scan_request_is_refused(payload):
     path = scans.request_path(state, request_id)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     path.write_bytes(payload)
-    with pytest.raises(scans.ScanError, match="not found or invalid"):
+    answer = "not found or invalid"
+    if payload is DEEP_JSON:
+        # On 3.14 with a large stack DEEP_JSON decodes; the shape check refuses it.
+        answer += "|scan request was modified or is invalid"
+    with pytest.raises(scans.ScanError, match=answer):
         scans.load_request(state, request_id)
 
 
-def test_ad_store_read_json_answers_a_value_error_for_deep_json(tmp_path):
+def test_ad_store_read_json_turns_a_recursion_error_into_a_value_error(tmp_path, monkeypatch):
+    """Too deep for the decoder is a ValueError, on any stack: the decoder is
+    made to give up here, since on Python 3.14 how deep it goes follows the
+    real stack size."""
+
+    def too_deep(*_args, **_kwargs):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    path = tmp_path / "plan.json"
+    path.write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(ad_store.json, "loads", too_deep)
+    with pytest.raises(ValueError, match="nested too deep"):
+        ad_store.read_json(path)
+
+
+def test_ad_store_read_json_never_answers_a_record_for_deep_json(tmp_path):
+    """The real decoder: a ValueError, or (Python 3.14, large stack) a list."""
     path = tmp_path / "plan.json"
     path.write_bytes(DEEP_JSON)
-    with pytest.raises(ValueError):
-        ad_store.read_json(path)
+    try:
+        value = ad_store.read_json(path)
+    except ValueError:
+        return
+    assert not isinstance(value, dict)
+
+
+@pytest.mark.parametrize(
+    "reader, where, answer",
+    [
+        ("_read_record", "recipe_path", "the recipe record is not found or is invalid"),
+        ("_read_approval", "recipe_approval_path", "the recipe is not approved"),
+    ],
+)
+@pytest.mark.parametrize("payload", [DEEP_JSON, b"[]"], ids=["deep", "list"])
+def test_a_deep_or_list_ad_recipe_file_is_refused(reader, where, answer, payload):
+    from newton_mcp.ad.write import recipe_apply
+    from newton_mcp.ad.write.errors import WriteError
+
+    recipe_id = "cd" * 16
+    path = getattr(ad_store, where)(recipe_id)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # "list" reaches the shape check on every Python; "deep" reaches it only
+    # where the decoder takes it (Python 3.14, large stack).
+    path.write_bytes(payload)
+    with pytest.raises(WriteError, match=answer):
+        getattr(recipe_apply, reader)(recipe_id)
 
 
 def _inventory(tmp_path: Path, field: str, value: str) -> Path:

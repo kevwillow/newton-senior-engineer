@@ -100,6 +100,14 @@ Two version numbers exist and are separate:
   LdapEnforceChannelBinding 2, is a medium finding on 1 and a high one on 0 or no value, and its fix says 2.
   AD-A-43 no longer lists position 30 of dSHeuristics as unread. The functional-level tables match MS-ADTS (no
   levels 8 or 9; the plan input WinXP is now Win2003Mixed), and NO_AUTH_DATA_REQUIRED has its name.
+- Active Directory audit: AD-A-48 decides every trustAttributes bit MS-ADTS 6.1.6.7.9 defines, and a test fails if a
+  defined bit has no rule. A forest trust with PIM_TRUST and TREAT_AS_EXTERNAL lets SIDs of this forest come over it
+  (MS-PAC 4.1.2.2): a high finding, whose fix keeps a bastion forest that manages this one on purpose. On any other
+  trust PIM_TRUST has no effect and is only noted. CROSS_ORGANIZATION_ENABLE_TGT_DELEGATION is a medium finding, and
+  DISABLE_AUTH_TARGET_VALIDATION a low one (Microsoft's netdom trust page calls disabling that validation a risk).
+  The decoder names the five newer bits (0x100 to 0x1000), names an undefined bit as reserved or obsolete instead of
+  dropping it, and reads a value stored as a negative 32-bit number. AD-A-48 leaves a value outside 32 bits
+  unjudged, and its fixes give the value as the signed number the directory holds.
 - Active Directory audit: a value the check cannot read (a userAccountControl, a number such as primaryGroupID,
   adminCount or msDS-SupportedEncryptionTypes, or a date) is never taken as absent. The check names how many rows
   it could not judge and why; with no other finding it is UNKNOWN, never a pass. One such row no longer turns a

@@ -241,7 +241,7 @@ def test_dev_readme_counts_match_the_tree():
     words = {6: "six", 7: "seven", 8: "eight"}
     assert f"fixed {words[items]}-item read-only audit" in text
     pulsar = len(list((REPO / "lab/scenarios-pulsar").glob("*.toml")))
-    assert f"The folder now holds {pulsar}" in text
+    assert f"All {pulsar} scenarios the folder holds now passed" in text
     assert "(see \"Test counts as of 2026-10-24\" above)" not in text
     assert "the blast radius, the recovery card and the network map) are not built" not in text
 

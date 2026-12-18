@@ -118,8 +118,17 @@ def test_constants() -> None:
     assert values.TRUST_ATTRIBUTE_WITHIN_FOREST == 0x20
     assert values.TRUST_ATTRIBUTE_TREAT_AS_EXTERNAL == 0x40
     assert values.TRUST_ATTRIBUTE_USES_RC4_ENCRYPTION == 0x80
-    # [MS-ADTS] 6.1.6.7.9 trustAttributes (read 2026-12-11): TANT 0x1, TAUO 0x2,
-    # TAQD 0x4, TAFT 0x8, TACO 0x10, TAWF 0x20, TATE 0x40, TARC 0x80.
+    assert values.TRUST_ATTRIBUTE_TRUST_USES_AES_KEYS == 0x100
+    assert values.TRUST_ATTRIBUTE_CROSS_ORGANIZATION_NO_TGT_DELEGATION == 0x200
+    assert values.TRUST_ATTRIBUTE_PIM_TRUST == 0x400
+    assert values.TRUST_ATTRIBUTE_CROSS_ORGANIZATION_ENABLE_TGT_DELEGATION == 0x800
+    assert values.TRUST_ATTRIBUTE_DISABLE_AUTH_TARGET_VALIDATION == 0x1000
+    assert values.TRUST_ATTRIBUTE_OBSOLETE == 0x00C00000
+    # [MS-ADTS] 6.1.6.7.9 trustAttributes (read 2026-12-11, the rest of the
+    # table 2026-12-18, page updated 2025-11-12): TANT 0x1, TAUO 0x2, TAQD 0x4,
+    # TAFT 0x8, TACO 0x10, TAWF 0x20, TATE 0x40, TARC 0x80,
+    # TRUST_USES_AES_KEYS 0x100, TANC 0x200, TAPT 0x400, TAEC 0x800,
+    # TDAV 0x1000; 0x00400000-0x00800000 obsolete; the rest reserved.
     assert values.TRUST_ATTRIBUTE_FLAGS == {
         0x00000001: "NON_TRANSITIVE",
         0x00000002: "UPLEVEL_ONLY",
@@ -129,6 +138,11 @@ def test_constants() -> None:
         0x00000020: "WITHIN_FOREST",
         0x00000040: "TREAT_AS_EXTERNAL",
         0x00000080: "USES_RC4_ENCRYPTION",
+        0x00000100: "TRUST_USES_AES_KEYS",
+        0x00000200: "CROSS_ORGANIZATION_NO_TGT_DELEGATION",
+        0x00000400: "PIM_TRUST",
+        0x00000800: "CROSS_ORGANIZATION_ENABLE_TGT_DELEGATION",
+        0x00001000: "DISABLE_AUTH_TARGET_VALIDATION",
     }
     # [MS-ADTS] 6.1.1.2.4.1.2 dSHeuristics (read 2026-12-11), 1-based
     # character positions: 3 fDoListObject, 7 fLDAPBlockAnonOps,
@@ -1551,6 +1565,135 @@ def test_ad_a_48_finds_a_forest_trust_that_treats_the_domain_as_external(
     assert "clear 0x40" in fix["windows"]["summary"]
     assert f"so that it is {cleared}." in fix["windows"]["summary"]
     assert fix["windows"] == fix["samba"]
+
+
+def test_every_trust_attribute_bit_has_a_rule() -> None:
+    """MS-ADTS 6.1.6.7.9 defines these bits; AD-A-48 decides each one."""
+    from newton_mcp.ad import values
+    from newton_mcp.ad.checks import domain
+
+    defined = {
+        0x1, 0x2, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80, 0x100, 0x200, 0x400, 0x800, 0x1000,
+    }
+    assert set(values.TRUST_ATTRIBUTE_FLAGS) == defined
+    assert set(domain.TRUST_BIT_RULES) == defined
+
+
+@pytest.mark.parametrize("attributes", ["1096", "1608"])
+def test_ad_a_48_finds_a_pim_forest_trust(attributes: str) -> None:
+    """MS-PAC 4.1.2.2: a PIM trust lets SIDs of this forest come over it.
+
+    PIM_TRUST (0x400) counts only with TREAT_AS_EXTERNAL on a forest trust
+    (MS-ADTS 6.1.6.7.9): 0x448, and 0x648 with no TGT delegation as well.
+    """
+    raw = measured.audit_json()
+    raw["queries"]["trusts"]["rows"] = [trust_row(attributes)]
+
+    result = assert_the_fix_is_clean("AD-A-48", measured.parse(raw))
+
+    assert result.status == model.Status.FINDING
+    assert len(result.findings) == 1
+    finding = result.findings[0]
+    assert finding.severity == model.Severity.HIGH
+    assert "this forest" in finding.objects[0].evidence
+    report = runner.run(measured.parse(raw), "ad-windows", checks=[check_of("AD-A-48")])
+    fix = render.render(report)["results"][0]["findings"][0]["fix"]
+    assert "0x400" in fix["windows"]["summary"]
+    assert f"so that it is {int(attributes) & ~0x440}." in fix["windows"]["summary"]
+    # The fix brings back the filtering a forest trust does: SIDs of this
+    # forest are kept out (MS-PAC 4.1.2.2), not those of the other forest.
+    assert "filter out the SIDs of this forest" in fix["windows"]["summary"]
+    assert "SIDs of the other forest" not in fix["windows"]["summary"]
+
+
+@pytest.mark.parametrize("attributes", [str(0x408), str(0x444)])
+def test_ad_a_48_passes_a_pim_bit_that_is_not_evaluated(attributes: str) -> None:
+    """PIM counts only with TREAT_AS_EXTERNAL on a forest trust: a note only.
+
+    0x408 is a forest trust without TREAT_AS_EXTERNAL; 0x444 has
+    TREAT_AS_EXTERNAL on a quarantined trust that is not a forest trust.
+    """
+    raw = measured.audit_json()
+    raw["queries"]["trusts"]["rows"] = [trust_row(attributes)]
+
+    result = run_check("AD-A-48", measured.parse(raw))
+
+    assert result.status == model.Status.PASS, result.note
+    assert "PIM_TRUST" in (result.note or "")
+
+
+def test_ad_a_48_finds_a_trust_that_delegates_tickets() -> None:
+    """0x800: tickets granted under this trust MUST be trusted for delegation."""
+    raw = measured.audit_json()
+    raw["queries"]["trusts"]["rows"] = [trust_row(str(0x808))]
+
+    result = assert_the_fix_is_clean("AD-A-48", measured.parse(raw))
+
+    assert result.status == model.Status.FINDING
+    assert len(result.findings) == 1
+    assert result.findings[0].severity == model.Severity.MEDIUM
+    assert "delegation" in result.findings[0].title
+
+
+def test_ad_a_48_writes_the_fix_value_as_the_signed_number_the_directory_holds() -> None:
+    """trustAttributes is a signed 32-bit integer: with bit 31 set, the value
+    the fix asks for is negative, as the directory stores it."""
+    raw = measured.audit_json()
+    raw["queries"]["trusts"]["rows"] = [trust_row(str(0x80000808 - 2**32))]
+
+    report = runner.run(measured.parse(raw), "ad-windows", checks=[check_of("AD-A-48")])
+
+    summaries = [
+        finding["fix"]["windows"]["summary"]
+        for finding in render.render(report)["results"][0]["findings"]
+    ]
+    assert any(
+        f"so that it is {0x80000008 - 2**32}." in summary for summary in summaries
+    ), summaries
+
+
+def test_ad_a_48_finds_a_trust_without_auth_target_validation() -> None:
+    """0x1000: domain name validation in NTLM pass-through is disabled."""
+    raw = measured.audit_json()
+    raw["queries"]["trusts"]["rows"] = [trust_row(str(0x1008))]
+
+    result = assert_the_fix_is_clean("AD-A-48", measured.parse(raw))
+
+    assert result.status == model.Status.FINDING
+    assert len(result.findings) == 1
+    assert result.findings[0].severity == model.Severity.LOW
+    # MS-ADTS says only that implementations ignore the bit beyond setting
+    # and querying it; the risk is Microsoft's netdom trust page, which the
+    # evidence names (read 2026-12-18, page updated 2025-10-22).
+    evidence = result.findings[0].objects[0].evidence
+    assert "netdom trust" in evidence
+    assert "security risks from the remote forest" in evidence
+
+
+@pytest.mark.parametrize("attributes", [str(0x308), str(0x18)])
+def test_ad_a_48_passes_the_protective_bits(attributes: str) -> None:
+    """AES keys, no TGT delegation, cross-organization: no finding."""
+    raw = measured.audit_json()
+    raw["queries"]["trusts"]["rows"] = [trust_row(attributes)]
+
+    result = run_check("AD-A-48", measured.parse(raw))
+
+    assert result.status == model.Status.PASS, result.note
+
+
+@pytest.mark.parametrize("attributes", [str(0x8 | 0x2000), str(0x8 | 0x400000), str(-2147483640)])
+def test_ad_a_48_names_a_reserved_or_obsolete_bit(attributes: str) -> None:
+    """A bit the spec reserves or retired is named in the note, never an error.
+
+    -2147483640 is 0x80000008 read as a signed directory integer.
+    """
+    raw = measured.audit_json()
+    raw["queries"]["trusts"]["rows"] = [trust_row(attributes)]
+
+    result = run_check("AD-A-48", measured.parse(raw))
+
+    assert result.status == model.Status.PASS, result.note
+    assert "reserved" in (result.note or "") or "obsolete" in (result.note or "")
 
 
 def test_ad_a_48_is_unknown_when_a_trust_carries_no_attributes() -> None:

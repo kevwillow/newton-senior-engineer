@@ -95,11 +95,13 @@ jobs:
           version="${TAG#v}"
           wheels=(*.whl)
           sdists=(*.tar.gz)
-          [ "${#wheels[@]}" -eq 1 ] && [ "${#sdists[@]}" -eq 1 ] ||
-            { echo "the release must hold exactly one wheel and one sdist"; exit 1; }
-          [ "${wheels[0]}" = "newton_mcp-${version}-py3-none-any.whl" ] &&
-            [ "${sdists[0]}" = "newton_mcp-${version}.tar.gz" ] ||
-            { echo "the wheel and sdist do not carry version ${version}"; exit 1; }
+          if [ "${#wheels[@]}" -ne 1 ] || [ "${#sdists[@]}" -ne 1 ]; then
+            echo "the release must hold exactly one wheel and one sdist"; exit 1
+          fi
+          if [ "${wheels[0]}" != "newton_mcp-${version}-py3-none-any.whl" ] ||
+            [ "${sdists[0]}" != "newton_mcp-${version}.tar.gz" ]; then
+            echo "the wheel and sdist do not carry version ${version}"; exit 1
+          fi
           for f in *.whl *.tar.gz; do
             awk -v f="$f" '$2 == f || $2 == "*" f { found = 1 } END { exit !found }' SHA256SUMS ||
               { echo "SHA256SUMS does not list $f"; exit 1; }

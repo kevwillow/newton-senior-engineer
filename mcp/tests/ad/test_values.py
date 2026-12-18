@@ -452,6 +452,20 @@ def test_the_trust_attribute_names_are_the_documented_table() -> None:
     assert values.trust_attribute_names(0x20) == ("WITHIN_FOREST",)
     assert values.trust_attribute_names(0x40) == ("TREAT_AS_EXTERNAL",)
     assert values.trust_attribute_names(0) == ()
+    assert values.trust_attribute_names(0x448) == (
+        "FOREST_TRANSITIVE",
+        "TREAT_AS_EXTERNAL",
+        "PIM_TRUST",
+    )
+    assert values.trust_attribute_names(0x00400000 | 0x2000) == (
+        "reserved bit 0x00002000",
+        "obsolete bit 0x00400000",
+    )
+    # 0x80000008 as the signed integer the directory writes.
+    assert values.trust_attribute_names(-2147483640) == (
+        "FOREST_TRANSITIVE",
+        "reserved bit 0x80000000",
+    )
 
 
 def test_a_trust_attribute_value_that_is_not_an_integer_is_refused() -> None:
@@ -460,6 +474,10 @@ def test_a_trust_attribute_value_that_is_not_an_integer_is_refused() -> None:
         values.trust_attribute_names("12")
     with pytest.raises(ValueError):
         values.trust_attribute_names(None)
+    with pytest.raises(ValueError):
+        values.trust_attribute_names(2**32)
+    with pytest.raises(ValueError):
+        values.trust_attribute_names(-(2**31) - 1)
 
 
 def test_a_timespan_is_read_in_seconds() -> None:
