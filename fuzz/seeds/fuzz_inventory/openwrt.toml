@@ -1,0 +1,5 @@
+[devices.router1]
+platform = "openwrt"
+host = "192.0.2.1"
+user = "root"
+profile = "lab"

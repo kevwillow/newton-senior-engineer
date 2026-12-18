@@ -295,7 +295,7 @@ def test_installed_manifest_loads_and_tier_files_are_under_home(installed_venv):
 
 
 def test_installed_list_tiers_returns_three_tiers(installed_venv):
-    """``newton_mcp.tiers.list_tiers`` (what the ``newton_list_tiers`` tool
+    """``newton_mcp.openwrt.tiers.list_tiers`` (what the ``newton_list_tiers`` tool
     calls) succeeds in the installed venv and reports all three tiers.
 
     No router, no inventory, no state dir: the tool is read-only and
@@ -306,7 +306,7 @@ def test_installed_list_tiers_returns_three_tiers(installed_venv):
     )
     env = _isolated_env(home)
     proc = _run(venv, env, base, (
-        "from newton_mcp.tiers import TIER_NAMES, list_tiers;"
+        "from newton_mcp.openwrt.tiers import TIER_NAMES, list_tiers;"
         " out = list_tiers();"
         " print(','.join(sorted(t['tier'] for t in out)));"
         " print(sum(t['batches'] for t in out));"

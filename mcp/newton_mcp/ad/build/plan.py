@@ -235,15 +235,13 @@ FUNCTIONAL_LEVELS: tuple[str, ...] = ("Win2025",)
 #: that reason.
 DOMAIN_LEVELS: dict[str, int] = {
     "Win2000": 0,
-    "WinXP": 1,
+    "Win2003Mixed": 1,
     "Win2003": 2,
     "Win2008": 3,
     "Win2008R2": 4,
     "Win2012": 5,
     "Win2012R2": 6,
     "Win2016": 7,
-    "Win2019": 8,
-    "Win2022": 9,
     "Win2025": 10,
 }
 

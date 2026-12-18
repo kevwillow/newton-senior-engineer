@@ -46,6 +46,7 @@ read, so the same document always gives the same ages.
 from __future__ import annotations
 
 import base64
+import dataclasses
 from collections.abc import Iterable
 from datetime import datetime
 
@@ -63,6 +64,7 @@ from ..model import (
     UnknownReason,
 )
 from ..values import (
+    directory_integer,
     filetime_to_datetime,
     parse_gentime,
     rid_in_domain,
@@ -316,8 +318,16 @@ def _int_value(row: Row, attribute: str) -> int | None:
 
 
 def _uac(row: Row) -> int | None:
-    """The userAccountControl of a row, when it has one."""
-    return _int_value(row, "userAccountControl")
+    """The userAccountControl of a row, when it has one.
+
+    The directory stores the attribute as a signed 32-bit integer, so a
+    negative value is the same 32 bits read as unsigned.  A number that
+    does not fit 32 bits is not a userAccountControl: the row has none.
+    """
+    value = _int_value(row, "userAccountControl")
+    if value is None or not -(2**31) <= value < 2**32:
+        return None
+    return value & 0xFFFFFFFF
 
 
 def _uac_evidence(value: int) -> str:
@@ -395,6 +405,54 @@ def _hidden_note(count: int) -> str:
         "object of the document; the principals they name are hidden from "
         "the audit"
     )
+
+
+def _unreadable_primary_note(count: int) -> str:
+    """The note of a check that cannot see every group of a principal.
+
+    The primary group of a principal is a membership that no member value
+    shows, so a principal whose primary group cannot be read may belong to
+    any group of the domain.  The note counts the principals and never
+    names them.
+    """
+    noun = "principal" if count == 1 else "principals"
+    verb = "holds" if count == 1 else "hold"
+    belongs = "it belongs" if count == 1 else "they belong"
+    return (
+        f"{count} {noun} of the document {verb} a primary group that cannot "
+        "be read (primaryGroupID); the groups "
+        f"{belongs} to through it are hidden from the audit"
+    )
+
+
+def _unseen(
+    directory: Directory, group_sids: Iterable[str]
+) -> tuple[UnknownReason | None, str]:
+    """What a check cannot see of the members of the groups it reads.
+
+    The first element is None when every member of the groups and every
+    primary group of the document can be read.  Otherwise it is the reason
+    the check cannot prove anything, and the second element is the note
+    that says what is hidden: the member values that named no object, then
+    the primary groups that cannot be read.
+
+    A hidden member is what an ordinary account cannot see
+    (ACCESS_DENIED); a value that cannot be read is data the audit has no
+    readable form of (NOT_COLLECTED).  A check that has both keeps the
+    reason of the hidden member.
+    """
+    notes: list[str] = []
+    reason: UnknownReason | None = None
+    hidden = _hidden_members(directory, group_sids)
+    if hidden:
+        reason = UnknownReason.ACCESS_DENIED
+        notes.append(_hidden_note(hidden))
+    unreadable = len(directory.unreadable_primary_groups())
+    if unreadable:
+        if reason is None:
+            reason = UnknownReason.NOT_COLLECTED
+        notes.append(_unreadable_primary_note(unreadable))
+    return reason, "; ".join(notes)
 
 
 # ---- the fixes -------------------------------------------------------------
@@ -693,7 +751,14 @@ def _ad_a_02(document: Document) -> CheckResult:
 
 
 def _ad_a_03(document: Document) -> CheckResult:
-    """The privileged groups, their members and the members that surprise."""
+    """The privileged groups, their members and the members that surprise.
+
+    The check cannot say that a group holds nobody else when a member
+    value names no object, or when a principal of the document holds a
+    primary group that cannot be read: such a principal may belong to the
+    group through it.  Both are counted in the note, and without a finding
+    they make the check UNKNOWN.
+    """
     directory = Directory(document)
     domain_sid = document.domain.domain_sid
     covered = [f"{domain_sid}-{rid}" for rid in ADMIN_GROUP_RIDS]
@@ -755,17 +820,12 @@ def _ad_a_03(document: Document) -> CheckResult:
                 ),
             )
         )
-    hidden = _hidden_members(directory, directory.privileged_group_sids())
-    if hidden:
-        note = f"{note}; {_hidden_note(hidden)}"
+    unseen_reason, unseen = _unseen(directory, directory.privileged_group_sids())
+    if unseen:
+        note = f"{note}; {unseen}"
     if not findings:
-        if hidden:
-            return _unknown(
-                "AD-A-03",
-                Severity.HIGH,
-                UnknownReason.ACCESS_DENIED,
-                note,
-            )
+        if unseen_reason is not None:
+            return _unknown("AD-A-03", Severity.HIGH, unseen_reason, note)
         return _pass("AD-A-03", Severity.HIGH, note)
     return _finding("AD-A-03", Severity.HIGH, note, tuple(findings))
 
@@ -774,9 +834,14 @@ def _ad_a_03(document: Document) -> CheckResult:
 
 
 def _ad_a_04(document: Document) -> CheckResult:
-    """The accounts whose primary group is a privileged group."""
+    """The accounts whose primary group is a privileged group.
+
+    A primary group that cannot be read is no verdict on its account:
+    the account is not judged and the result says so (see _Unjudged).
+    """
     domain_sid = document.domain.domain_sid
     findings: list[Finding] = []
+    unjudged = _Unjudged()
     for row in _rows(document, "users"):
         sid = _row_sid(row)
         if sid is None:
@@ -784,6 +849,8 @@ def _ad_a_04(document: Document) -> CheckResult:
         if rid_in_domain(sid, domain_sid) == RID_ADMINISTRATOR:
             # The built-in account of the domain: its primary group is a
             # privileged group by the design of the directory.
+            continue
+        if unjudged.has(row, "primaryGroupID"):
             continue
         group_id = _int_value(row, "primaryGroupID")
         if group_id is None or group_id not in PRIVILEGED_RIDS:
@@ -824,16 +891,20 @@ def _ad_a_04(document: Document) -> CheckResult:
             )
         )
     if not findings:
-        return _pass(
+        return unjudged.apply(
+            _pass(
+                "AD-A-04",
+                Severity.MEDIUM,
+                "no account holds a privileged group as its primary group",
+            )
+        )
+    return unjudged.apply(
+        _finding(
             "AD-A-04",
             Severity.MEDIUM,
-            "no account holds a privileged group as its primary group",
+            "an account holds a privileged group as its primary group",
+            tuple(findings),
         )
-    return _finding(
-        "AD-A-04",
-        Severity.MEDIUM,
-        "an account holds a privileged group as its primary group",
-        tuple(findings),
     )
 
 
@@ -847,18 +918,31 @@ def _ad_a_05(document: Document) -> CheckResult:
     the orphan of the check: the directory stopped protecting its
     security descriptor and the account kept the hint of the privilege
     it had.
+
+    An adminCount that cannot be read is no verdict on an account that is
+    in no protected group: the account is not judged and the result says
+    so (see _Unjudged).  An account that is in a protected group is no
+    orphan whatever its adminCount says, so the count is not read.
+
+    An account whose primary group cannot be read may be in a protected
+    group through it: the account is no orphan here, it is counted in the
+    note, and without another finding the check is UNKNOWN.
     """
     directory = Directory(document)
     protected = _protected_set(directory)
+    unreadable_primary = frozenset(directory.unreadable_primary_groups())
     findings: list[Finding] = []
+    unjudged = _Unjudged()
     for row in _rows(document, "users"):
         sid = _row_sid(row)
         if sid is None:
             continue
+        if sid in protected or sid in unreadable_primary:
+            continue
+        if unjudged.has(row, "adminCount"):
+            continue
         count = _int_value(row, "adminCount")
         if count != 1:
-            continue
-        if sid in protected:
             continue
         findings.append(
             Finding(
@@ -890,32 +974,40 @@ def _ad_a_05(document: Document) -> CheckResult:
                 ),
             )
         )
-    hidden = _hidden_members(directory, _protected_group_sids(directory))
+    unseen_reason, unseen = _unseen(directory, _protected_group_sids(directory))
     if not findings:
-        if hidden:
-            return _unknown(
+        if unseen_reason is not None:
+            return unjudged.apply(
+                _unknown("AD-A-05", Severity.MEDIUM, unseen_reason, unseen)
+            )
+        return unjudged.apply(
+            _pass(
                 "AD-A-05",
                 Severity.MEDIUM,
-                UnknownReason.ACCESS_DENIED,
-                _hidden_note(hidden),
+                "no account holds adminCount without a membership in a "
+                "protected group",
             )
-        return _pass(
-            "AD-A-05",
-            Severity.MEDIUM,
-            "no account holds adminCount without a membership in a "
-            "protected group",
         )
     note = "an account holds adminCount without a membership in a protected group"
-    if hidden:
-        note = f"{note}; {_hidden_note(hidden)}"
-    return _finding("AD-A-05", Severity.MEDIUM, note, tuple(findings))
+    if unseen:
+        note = f"{note}; {unseen}"
+    return unjudged.apply(
+        _finding("AD-A-05", Severity.MEDIUM, note, tuple(findings))
+    )
 
 
 # ---- AD-A-06: the privileged accounts outside the protected users ----------
 
 
 def _ad_a_06(document: Document) -> CheckResult:
-    """The privileged accounts that are not protected users."""
+    """The privileged accounts that are not protected users.
+
+    The privilege of an account is read from the groups it belongs to, its
+    primary group included.  An account whose primary group cannot be read
+    may be privileged through it, so the check cannot say that every
+    privileged account is a protected user: such an account is counted in
+    the note and, without a finding, makes the check UNKNOWN.
+    """
     directory = Directory(document)
     domain_sid = document.domain.domain_sid
     protected_group = f"{domain_sid}-{RID_PROTECTED_USERS}"
@@ -970,18 +1062,13 @@ def _ad_a_06(document: Document) -> CheckResult:
                 ),
             )
         )
-    hidden = _hidden_members(
+    unseen_reason, unseen = _unseen(
         directory,
         directory.privileged_group_sids() | {protected_group},
     )
     if not findings:
-        if hidden:
-            return _unknown(
-                "AD-A-06",
-                Severity.MEDIUM,
-                UnknownReason.ACCESS_DENIED,
-                _hidden_note(hidden),
-            )
+        if unseen_reason is not None:
+            return _unknown("AD-A-06", Severity.MEDIUM, unseen_reason, unseen)
         return _pass(
             "AD-A-06",
             Severity.MEDIUM,
@@ -989,8 +1076,8 @@ def _ad_a_06(document: Document) -> CheckResult:
             "group",
         )
     note = "a privileged account is not a member of the protected users group"
-    if hidden:
-        note = f"{note}; {_hidden_note(hidden)}"
+    if unseen:
+        note = f"{note}; {unseen}"
     return _finding("AD-A-06", Severity.MEDIUM, note, tuple(findings))
 
 
@@ -1005,6 +1092,7 @@ def _ad_a_07(document: Document) -> CheckResult:
     medium one; the finding of a privileged account is a high one.
     """
     directory = Directory(document)
+    privileged_sids = directory.privileged_set()
     domain_sid = document.domain.domain_sid
     findings: list[Finding] = []
     for row in _rows(document, "users"):
@@ -1018,7 +1106,7 @@ def _ad_a_07(document: Document) -> CheckResult:
         names = row.a.get("servicePrincipalName", ())
         if not names:
             continue
-        privileged = directory.is_privileged(sid)
+        privileged = sid in privileged_sids
         evidence = ", ".join(names)
         if privileged:
             evidence = f"{evidence}; the account is privileged"
@@ -1073,12 +1161,14 @@ def _ad_a_07(document: Document) -> CheckResult:
 def _ad_a_08(document: Document) -> CheckResult:
     """The accounts that do not require Kerberos pre-authentication."""
     findings: list[Finding] = []
+    unjudged = _Unjudged()
     for row in _rows(document, "users"):
         sid = _row_sid(row)
         if sid is None:
             continue
         value = _uac(row)
         if value is None:
+            unjudged.has(row, "userAccountControl")
             continue
         if not value & UAC_DONT_REQUIRE_PREAUTH:
             continue
@@ -1117,16 +1207,20 @@ def _ad_a_08(document: Document) -> CheckResult:
             )
         )
     if not findings:
-        return _pass(
+        return unjudged.apply(
+            _pass(
+                "AD-A-08",
+                Severity.HIGH,
+                "no account does without Kerberos pre-authentication",
+            )
+        )
+    return unjudged.apply(
+        _finding(
             "AD-A-08",
             Severity.HIGH,
-            "no account does without Kerberos pre-authentication",
+            "an account does without Kerberos pre-authentication",
+            tuple(findings),
         )
-    return _finding(
-        "AD-A-08",
-        Severity.HIGH,
-        "an account does without Kerberos pre-authentication",
-        tuple(findings),
     )
 
 
@@ -1138,6 +1232,10 @@ def _ad_a_09(document: Document) -> CheckResult:
 
     A member of the protected users group cannot be delegated to
     another service: the group says so.  Such an account is no finding.
+
+    An account whose primary group cannot be read may be privileged
+    through it, as in AD-A-06: it is counted in the note and, without a
+    finding, makes the check UNKNOWN.
     """
     directory = Directory(document)
     domain_sid = document.domain.domain_sid
@@ -1145,6 +1243,7 @@ def _ad_a_09(document: Document) -> CheckResult:
     protected = directory.members_recursive(protected_group)
     privileged = directory.privileged_set()
     findings: list[Finding] = []
+    unjudged = _Unjudged()
     for row in _rows(document, "users"):
         sid = _row_sid(row)
         if sid is None:
@@ -1155,6 +1254,8 @@ def _ad_a_09(document: Document) -> CheckResult:
             continue
         value = _uac(row)
         if value is None:
+            if unjudged.has(row, "userAccountControl"):
+                continue
             return _unknown(
                 "AD-A-09",
                 Severity.MEDIUM,
@@ -1198,27 +1299,26 @@ def _ad_a_09(document: Document) -> CheckResult:
                 ),
             )
         )
-    hidden = _hidden_members(
+    unseen_reason, unseen = _unseen(
         directory,
         directory.privileged_group_sids() | {protected_group},
     )
     if not findings:
-        if hidden:
-            return _unknown(
+        if unseen_reason is not None:
+            return _unknown("AD-A-09", Severity.MEDIUM, unseen_reason, unseen)
+        return unjudged.apply(
+            _pass(
                 "AD-A-09",
                 Severity.MEDIUM,
-                UnknownReason.ACCESS_DENIED,
-                _hidden_note(hidden),
+                "no privileged account may be delegated",
             )
-        return _pass(
-            "AD-A-09",
-            Severity.MEDIUM,
-            "no privileged account may be delegated",
         )
     note = "a privileged account may be delegated to another service"
-    if hidden:
-        note = f"{note}; {_hidden_note(hidden)}"
-    return _finding("AD-A-09", Severity.MEDIUM, note, tuple(findings))
+    if unseen:
+        note = f"{note}; {unseen}"
+    return unjudged.apply(
+        _finding("AD-A-09", Severity.MEDIUM, note, tuple(findings))
+    )
 
 
 # ---- AD-A-10: the shadow credentials ---------------------------------------
@@ -1323,12 +1423,14 @@ def _ad_a_11(document: Document) -> CheckResult:
     second signal of a domain controller and skips it as well.
     """
     findings: list[Finding] = []
+    unjudged = _Unjudged()
     for row in _rows(document, "computers"):
         sid = _row_sid(row)
         if sid is None:
             continue
         value = _uac(row)
         if value is None:
+            unjudged.has(row, "userAccountControl")
             continue
         if not value & UAC_TRUSTED_FOR_DELEGATION:
             continue
@@ -1375,16 +1477,20 @@ def _ad_a_11(document: Document) -> CheckResult:
             )
         )
     if not findings:
-        return _pass(
+        return unjudged.apply(
+            _pass(
+                "AD-A-11",
+                Severity.HIGH,
+                "no computer is trusted for unconstrained delegation",
+            )
+        )
+    return unjudged.apply(
+        _finding(
             "AD-A-11",
             Severity.HIGH,
-            "no computer is trusted for unconstrained delegation",
+            "a computer is trusted for unconstrained delegation",
+            tuple(findings),
         )
-    return _finding(
-        "AD-A-11",
-        Severity.HIGH,
-        "a computer is trusted for unconstrained delegation",
-        tuple(findings),
     )
 
 
@@ -1399,6 +1505,7 @@ def _ad_a_12(document: Document) -> CheckResult:
     transition bit as well is a high one.
     """
     findings: list[Finding] = []
+    unjudged = _Unjudged()
     severity = Severity.MEDIUM
     for row in _rows(document, "computers"):
         sid = _row_sid(row)
@@ -1409,6 +1516,7 @@ def _ad_a_12(document: Document) -> CheckResult:
             continue
         value = _uac(row)
         if value is None:
+            unjudged.has(row, "userAccountControl")
             continue
         transition = bool(value & UAC_PROTOCOL_TRANSITION)
         if transition:
@@ -1445,16 +1553,20 @@ def _ad_a_12(document: Document) -> CheckResult:
             )
         )
     if not findings:
-        return _pass(
-            "AD-A-12",
-            Severity.HIGH,
-            "no computer is configured for constrained delegation",
+        return unjudged.apply(
+            _pass(
+                "AD-A-12",
+                Severity.HIGH,
+                "no computer is configured for constrained delegation",
+            )
         )
-    return _finding(
-        "AD-A-12",
-        severity,
-        "a computer is configured for constrained delegation",
-        tuple(findings),
+    return unjudged.apply(
+        _finding(
+            "AD-A-12",
+            severity,
+            "a computer is configured for constrained delegation",
+            tuple(findings),
+        )
     )
 
 
@@ -1562,9 +1674,14 @@ def _ad_a_14(document: Document) -> CheckResult:
     The key distribution account of the domain is left alone as well: its
     ticket is the one of the directory itself, and a disabled account is
     not a ticket anybody can ask for.
+
+    A value of msDS-SupportedEncryptionTypes that cannot be read is
+    neither "not set" nor a list of types: the account is not judged and
+    the result says so (see _Unjudged).
     """
     domain_sid = document.domain.domain_sid
     findings: list[Finding] = []
+    unjudged = _Unjudged()
     for query_id in ("users", "computers"):
         for row in _rows(document, query_id):
             sid = _row_sid(row)
@@ -1574,6 +1691,8 @@ def _ad_a_14(document: Document) -> CheckResult:
                 continue
             value = _uac(row)
             if value is not None and not _enabled(value):
+                continue
+            if unjudged.has(row, "msDS-SupportedEncryptionTypes"):
                 continue
             types = _int_value(row, "msDS-SupportedEncryptionTypes")
             names = row.a.get("servicePrincipalName", ())
@@ -1634,16 +1753,20 @@ def _ad_a_14(document: Document) -> CheckResult:
                 )
             )
     if not findings:
-        return _pass(
+        return unjudged.apply(
+            _pass(
+                "AD-A-14",
+                Severity.MEDIUM,
+                "no account offers weak Kerberos encryption types",
+            )
+        )
+    return unjudged.apply(
+        _finding(
             "AD-A-14",
             Severity.MEDIUM,
-            "no account offers weak Kerberos encryption types",
+            "an account offers only weak Kerberos encryption types",
+            tuple(findings),
         )
-    return _finding(
-        "AD-A-14",
-        Severity.MEDIUM,
-        "an account offers only weak Kerberos encryption types",
-        tuple(findings),
     )
 
 
@@ -1660,6 +1783,7 @@ def _ad_a_16(document: Document) -> CheckResult:
     """
     domain_sid = document.domain.domain_sid
     findings: list[Finding] = []
+    unjudged = _Unjudged()
     disabled_count = 0
     for row in _rows(document, "users"):
         sid = _row_sid(row)
@@ -1669,6 +1793,7 @@ def _ad_a_16(document: Document) -> CheckResult:
             continue
         value = _uac(row)
         if value is None:
+            unjudged.has(row, "userAccountControl")
             continue
         if value & UAC_INTERDOMAIN_TRUST:
             # An interdomain trust account: the password belongs to the
@@ -1730,12 +1855,16 @@ def _ad_a_16(document: Document) -> CheckResult:
                 "reported with a low severity"
             )
     if not findings:
-        return _pass(
-            "AD-A-16",
-            Severity.HIGH,
-            "no account does without a password",
+        return unjudged.apply(
+            _pass(
+                "AD-A-16",
+                Severity.HIGH,
+                "no account does without a password",
+            )
         )
-    return _finding("AD-A-16", Severity.HIGH, note, tuple(findings))
+    return unjudged.apply(
+        _finding("AD-A-16", Severity.HIGH, note, tuple(findings))
+    )
 
 
 # ---- the clock of the ages -------------------------------------------------
@@ -1771,6 +1900,103 @@ def _filetime_moment(row: Row, attribute: str) -> datetime | None:
     if value is None:
         return None
     return filetime_to_datetime(value)
+
+
+# The attributes whose value is an integer of the directory: a number of
+# 32 bits.  userAccountControl and msDS-SupportedEncryptionTypes are flags,
+# primaryGroupID is a relative identifier and adminCount is a count.
+_INTEGER_ATTRIBUTES = frozenset(
+    {
+        "userAccountControl",
+        "primaryGroupID",
+        "adminCount",
+        "msDS-SupportedEncryptionTypes",
+    }
+)
+
+
+def _unreadable(row: Row, attribute: str) -> bool:
+    """True when the row holds a value of the attribute that cannot be read.
+
+    A date is a GeneralizedTime (whenCreated) or a FILETIME; an integer of
+    the directory (_INTEGER_ATTRIBUTES) is a number of 32 bits.  A value
+    that is none of these is no verdict on its row: it is neither "never"
+    nor "not old", neither 1 nor 0, so the check does not judge the row
+    and says so (see _Unjudged).
+
+    An attribute that is not there is not unreadable here: a missing date
+    reads as "never" for a FILETIME, an account without adminCount is no
+    orphan of AD-A-05, an account without msDS-SupportedEncryptionTypes takes
+    the default of the domain in AD-A-14, a computer without primaryGroupID is
+    no read-only domain controller of AD-A-32, and a row without whenCreated
+    is left alone by AD-A-24 (the collector always returns it, and a document
+    without it is UNKNOWN before the check runs).  The runner answers UNKNOWN
+    before a check runs when the document lacks what the check needs of every
+    object: primaryGroupID of every user for AD-A-04, or a computer whose
+    primary group reads 516 for a check with the sentinel of the computers.
+    """
+    for value in row.a.get(attribute, ()):
+        try:
+            if attribute == "whenCreated":
+                parse_gentime(value)
+            elif attribute in _INTEGER_ATTRIBUTES:
+                if directory_integer(value) is None:
+                    return True
+            else:
+                filetime_to_datetime(int(value))
+        except (ValueError, TypeError):
+            return True
+    return False
+
+
+class _Unjudged:
+    """The rows a check left alone because a value of them cannot be read.
+
+    A row that is skipped without a word lets the check say PASS over an
+    account it never judged.  The check counts each skipped row here and
+    gives its result back through apply(): a PASS becomes UNKNOWN, a finding
+    keeps its findings and says how many rows were left out.
+    """
+
+    def __init__(self) -> None:
+        self.count = 0
+        self.attributes: list[str] = []
+
+    def has(self, row: Row, *attributes: str) -> bool:
+        """True, and counted, when one of the attributes cannot be read."""
+        for attribute in attributes:
+            if _unreadable(row, attribute):
+                self.count += 1
+                if attribute not in self.attributes:
+                    self.attributes.append(attribute)
+                return True
+        return False
+
+    def sentence(self) -> str:
+        """What was not judged, for the note of the result."""
+        noun = "account" if self.count == 1 else "accounts"
+        verb = "holds" if self.count == 1 else "hold"
+        was = "was" if self.count == 1 else "were"
+        return (
+            f"{self.count} {noun} {verb} a value that cannot be read "
+            f"({', '.join(self.attributes)}) and {was} not judged"
+        )
+
+    def apply(self, result: CheckResult) -> CheckResult:
+        """The result, with the rows that were not judged accounted for."""
+        if not self.count:
+            return result
+        if result.status == Status.PASS:
+            return _unknown(
+                result.check_id,
+                result.severity,
+                UnknownReason.NOT_COLLECTED,
+                f"{self.sentence()}, so the check cannot say that none is "
+                "a finding",
+            )
+        return dataclasses.replace(
+            result, note=f"{result.note}; {self.sentence()}"
+        )
 
 
 def _older_than(moment: datetime | None, now: datetime, days: int) -> bool:
@@ -1822,6 +2048,7 @@ def _ad_a_17(document: Document) -> CheckResult:
     domain_sid = document.domain.domain_sid
     identity_sid = document.identity.sid
     findings: list[Finding] = []
+    unjudged = _Unjudged()
     services = 0
     skipped = False
     for row in _rows(document, "users"):
@@ -1837,6 +2064,7 @@ def _ad_a_17(document: Document) -> CheckResult:
             continue
         value = _uac(row)
         if value is None:
+            unjudged.has(row, "userAccountControl")
             continue
         if value & UAC_INTERDOMAIN_TRUST:
             continue
@@ -1879,12 +2107,14 @@ def _ad_a_17(document: Document) -> CheckResult:
             )
         )
     if not findings:
-        return _pass(
-            "AD-A-17",
-            Severity.MEDIUM,
-            _with_audit_account(
-                "no account holds a password that never expires", skipped
-            ),
+        return unjudged.apply(
+            _pass(
+                "AD-A-17",
+                Severity.MEDIUM,
+                _with_audit_account(
+                    "no account holds a password that never expires", skipped
+                ),
+            )
         )
     note = "an account holds a password that never expires"
     if services:
@@ -1892,11 +2122,13 @@ def _ad_a_17(document: Document) -> CheckResult:
             f"{note}; {services} of them carry a service principal name and "
             "are reported with a low severity"
         )
-    return _finding(
-        "AD-A-17",
-        Severity.MEDIUM,
-        _with_audit_account(note, skipped),
-        tuple(findings),
+    return unjudged.apply(
+        _finding(
+            "AD-A-17",
+            Severity.MEDIUM,
+            _with_audit_account(note, skipped),
+            tuple(findings),
+        )
     )
 
 
@@ -1915,12 +2147,15 @@ def _ad_a_18(document: Document) -> CheckResult:
     exposed as the accounts that ask for it.
     """
     findings: list[Finding] = []
+    unjudged = _Unjudged()
     for row in _rows(document, "users"):
         sid = _row_sid(row)
         if sid is None:
             continue
         value = _uac(row)
         if value is None:
+            if unjudged.has(row, "userAccountControl"):
+                continue
             return _unknown(
                 "AD-A-18",
                 Severity.HIGH,
@@ -2013,16 +2248,20 @@ def _ad_a_18(document: Document) -> CheckResult:
                 UnknownReason.ACCESS_DENIED,
                 unreadable,
             )
-        return _pass(
-            "AD-A-18",
-            Severity.HIGH,
-            "no account stores its password with reversible encryption and "
-            "the domain does not ask for it",
+        return unjudged.apply(
+            _pass(
+                "AD-A-18",
+                Severity.HIGH,
+                "no account stores its password with reversible encryption "
+                "and the domain does not ask for it",
+            )
         )
     note = "a password is stored with reversible encryption"
     if unreadable:
         note = f"{note}; {unreadable}"
-    return _finding("AD-A-18", Severity.HIGH, note, tuple(findings))
+    return unjudged.apply(
+        _finding("AD-A-18", Severity.HIGH, note, tuple(findings))
+    )
 
 
 # ---- AD-A-19: the SID history ----------------------------------------------
@@ -2240,6 +2479,7 @@ def _ad_a_21(document: Document) -> CheckResult:
     """
     domain_sid = document.domain.domain_sid
     findings: list[Finding] = []
+    unjudged = _Unjudged()
     for row in _rows(document, "users"):
         sid = _row_sid(row)
         if sid is None:
@@ -2248,10 +2488,13 @@ def _ad_a_21(document: Document) -> CheckResult:
             continue
         value = _uac(row)
         if value is None:
+            unjudged.has(row, "userAccountControl")
             continue
         if value & UAC_ACCOUNTDISABLE:
             continue
         if value & UAC_INTERDOMAIN_TRUST:
+            continue
+        if unjudged.has(row, "pwdLastSet"):
             continue
         if _int_value(row, "pwdLastSet") != 0:
             continue
@@ -2290,16 +2533,20 @@ def _ad_a_21(document: Document) -> CheckResult:
             )
         )
     if not findings:
-        return _pass(
+        return unjudged.apply(
+            _pass(
+                "AD-A-21",
+                Severity.MEDIUM,
+                "no enabled account must change password at next logon",
+            )
+        )
+    return unjudged.apply(
+        _finding(
             "AD-A-21",
             Severity.MEDIUM,
-            "no enabled account must change password at next logon",
+            "an enabled account must change password at next logon",
+            tuple(findings),
         )
-    return _finding(
-        "AD-A-21",
-        Severity.MEDIUM,
-        "an enabled account must change password at next logon",
-        tuple(findings),
     )
 
 
@@ -2317,6 +2564,7 @@ def _ad_a_22(document: Document) -> CheckResult:
     now = _now(document)
     domain_sid = document.domain.domain_sid
     findings: list[Finding] = []
+    unjudged = _Unjudged()
     never = 0
     for row in _rows(document, "users"):
         sid = _row_sid(row)
@@ -2326,10 +2574,13 @@ def _ad_a_22(document: Document) -> CheckResult:
             continue
         value = _uac(row)
         if value is None:
+            unjudged.has(row, "userAccountControl")
             continue
         if value & UAC_ACCOUNTDISABLE:
             continue
         if value & UAC_INTERDOMAIN_TRUST:
+            continue
+        if unjudged.has(row, "accountExpires"):
             continue
         moment = _filetime_moment(row, "accountExpires")
         if moment is None:
@@ -2370,17 +2621,21 @@ def _ad_a_22(document: Document) -> CheckResult:
         )
     note = f"{never} of the enabled accounts hold an expiry date that never comes"
     if not findings:
-        return _pass(
+        return unjudged.apply(
+            _pass(
+                "AD-A-22",
+                Severity.LOW,
+                f"no enabled account holds an expiry date that has passed; "
+                f"{note}",
+            )
+        )
+    return unjudged.apply(
+        _finding(
             "AD-A-22",
             Severity.LOW,
-            f"no enabled account holds an expiry date that has passed; "
-            f"{note}",
+            f"an enabled account holds an expiry date that has passed; {note}",
+            tuple(findings),
         )
-    return _finding(
-        "AD-A-22",
-        Severity.LOW,
-        f"an enabled account holds an expiry date that has passed; {note}",
-        tuple(findings),
     )
 
 
@@ -2444,6 +2699,7 @@ def _ad_a_23(document: Document) -> CheckResult:
     now = _now(document)
     domain_sid = document.domain.domain_sid
     findings: list[Finding] = []
+    unjudged = _Unjudged()
     managed: list[str] = []
     gmsa = document.queries.get("gmsa")
     gmsa_status = gmsa.status if gmsa is not None else "not_collected"
@@ -2466,6 +2722,8 @@ def _ad_a_23(document: Document) -> CheckResult:
                 "not be read",
             )
         managed.append(f"{name or sid}: {len(readers)}")
+        if unjudged.has(row, "pwdLastSet"):
+            continue
         moment = _filetime_moment(row, "pwdLastSet")
         if moment is None:
             continue
@@ -2511,6 +2769,8 @@ def _ad_a_23(document: Document) -> CheckResult:
             continue
         names = row.a.get("servicePrincipalName", ())
         if not names:
+            continue
+        if unjudged.has(row, "pwdLastSet"):
             continue
         moment = _filetime_moment(row, "pwdLastSet")
         if moment is None:
@@ -2559,12 +2819,14 @@ def _ad_a_23(document: Document) -> CheckResult:
     else:
         inventory = "gMSA objects not visible to this account"
     if findings:
-        return _finding(
-            "AD-A-23",
-            Severity.MEDIUM,
-            f"a service account holds a password that is older than a year; "
-            f"{inventory}",
-            tuple(findings),
+        return unjudged.apply(
+            _finding(
+                "AD-A-23",
+                Severity.MEDIUM,
+                f"a service account holds a password that is older than a year; "
+                f"{inventory}",
+                tuple(findings),
+            )
         )
     if not complete:
         return _unknown(
@@ -2582,11 +2844,13 @@ def _ad_a_23(document: Document) -> CheckResult:
             UnknownReason.ACCESS_DENIED,
             "none visible to the audit account",
         )
-    return _pass(
-        "AD-A-23",
-        Severity.MEDIUM,
-        f"no service account holds a password that is older than a "
-        f"year; {inventory}",
+    return unjudged.apply(
+        _pass(
+            "AD-A-23",
+            Severity.MEDIUM,
+            f"no service account holds a password that is older than a "
+            f"year; {inventory}",
+        )
     )
 
 
@@ -2604,6 +2868,7 @@ def _ad_a_24(document: Document) -> CheckResult:
     now = _now(document)
     domain_sid = document.domain.domain_sid
     findings: list[Finding] = []
+    unjudged = _Unjudged()
     for row in _rows(document, "users"):
         sid = _row_sid(row)
         if sid is None:
@@ -2612,15 +2877,20 @@ def _ad_a_24(document: Document) -> CheckResult:
             continue
         value = _uac(row)
         if value is None:
+            unjudged.has(row, "userAccountControl")
             continue
         if value & UAC_ACCOUNTDISABLE:
             continue
         if value & UAC_INTERDOMAIN_TRUST:
             continue
+        if unjudged.has(row, "whenCreated"):
+            continue
         created = _moment(row, "whenCreated")
         if created is None:
             continue
         if not _older_than(created, now, STALE_DAYS):
+            continue
+        if unjudged.has(row, "lastLogonTimestamp"):
             continue
         logon = _filetime_moment(row, "lastLogonTimestamp")
         if logon is not None and not _older_than(logon, now, STALE_DAYS):
@@ -2661,16 +2931,20 @@ def _ad_a_24(document: Document) -> CheckResult:
             )
         )
     if not findings:
-        return _pass(
+        return unjudged.apply(
+            _pass(
+                "AD-A-24",
+                Severity.LOW,
+                "no enabled account has gone stale",
+            )
+        )
+    return unjudged.apply(
+        _finding(
             "AD-A-24",
             Severity.LOW,
-            "no enabled account has gone stale",
+            "an enabled account has not logged on for a long time",
+            tuple(findings),
         )
-    return _finding(
-        "AD-A-24",
-        Severity.LOW,
-        "an enabled account has not logged on for a long time",
-        tuple(findings),
     )
 
 
@@ -2692,12 +2966,14 @@ def _ad_a_25(document: Document) -> CheckResult:
     """
     now = _now(document)
     findings: list[Finding] = []
+    unjudged = _Unjudged()
     for row in _rows(document, "computers"):
         sid = _row_sid(row)
         if sid is None:
             continue
         value = _uac(row)
         if value is None:
+            unjudged.has(row, "userAccountControl")
             continue
         if value & UAC_ACCOUNTDISABLE:
             continue
@@ -2706,6 +2982,11 @@ def _ad_a_25(document: Document) -> CheckResult:
         if _int_value(row, "primaryGroupID") in (
             RID_DOMAIN_CONTROLLERS,
             RID_READ_ONLY_DOMAIN_CONTROLLERS,
+        ):
+            continue
+        if any(
+            unjudged.has(row, name)
+            for name in ("pwdLastSet", "lastLogonTimestamp", "whenCreated")
         ):
             continue
         password = _filetime_moment(row, "pwdLastSet")
@@ -2766,16 +3047,20 @@ def _ad_a_25(document: Document) -> CheckResult:
             )
         )
     if not findings:
-        return _pass(
+        return unjudged.apply(
+            _pass(
+                "AD-A-25",
+                Severity.MEDIUM,
+                "no computer account holds a trust that has gone stale",
+            )
+        )
+    return unjudged.apply(
+        _finding(
             "AD-A-25",
             Severity.MEDIUM,
-            "no computer account holds a trust that has gone stale",
+            "a computer account holds a trust that has gone stale",
+            tuple(findings),
         )
-    return _finding(
-        "AD-A-25",
-        Severity.MEDIUM,
-        "a computer account holds a trust that has gone stale",
-        tuple(findings),
     )
 
 
@@ -2792,14 +3077,18 @@ def _ad_a_26(document: Document) -> CheckResult:
     """
     now = _now(document)
     findings: list[Finding] = []
+    unjudged = _Unjudged()
     for row in _rows(document, "users"):
         sid = _row_sid(row)
         if sid is None:
             continue
         value = _uac(row)
         if value is None:
+            unjudged.has(row, "userAccountControl")
             continue
         if not value & UAC_SMARTCARD_REQUIRED:
+            continue
+        if unjudged.has(row, "pwdLastSet"):
             continue
         moment = _filetime_moment(row, "pwdLastSet")
         if moment is None:
@@ -2836,16 +3125,20 @@ def _ad_a_26(document: Document) -> CheckResult:
             )
         )
     if not findings:
-        return _pass(
+        return unjudged.apply(
+            _pass(
+                "AD-A-26",
+                Severity.MEDIUM,
+                "no account that needs a smart card keeps an old password",
+            )
+        )
+    return unjudged.apply(
+        _finding(
             "AD-A-26",
             Severity.MEDIUM,
-            "no account that needs a smart card keeps an old password",
+            "an account needs a smart card and keeps an old password",
+            tuple(findings),
         )
-    return _finding(
-        "AD-A-26",
-        Severity.MEDIUM,
-        "an account needs a smart card and keeps an old password",
-        tuple(findings),
     )
 
 
@@ -2871,6 +3164,15 @@ def _ad_a_27(document: Document) -> CheckResult:
             continue
         if rid_in_domain(sid, domain_sid) != RID_KRBTGT:
             continue
+        if _unreadable(row, "pwdLastSet"):
+            return _unknown(
+                "AD-A-27",
+                Severity.HIGH,
+                UnknownReason.NOT_COLLECTED,
+                "the password last set time (pwdLastSet) of the key "
+                "distribution account cannot be read, so the check cannot "
+                "say how old the password is",
+            )
         moment = _filetime_moment(row, "pwdLastSet")
         if moment is None:
             return _finding(
@@ -3190,12 +3492,15 @@ def _ad_a_31(document: Document) -> CheckResult:
     """
     now = _now(document)
     findings: list[Finding] = []
+    unjudged = _Unjudged()
     for row in _rows(document, "computers"):
         sid = _row_sid(row)
         if sid is None:
             continue
         name = _row_name(row)
         if not _is_single_sign_on(name):
+            continue
+        if unjudged.has(row, "pwdLastSet"):
             continue
         moment = _filetime_moment(row, "pwdLastSet")
         if moment is None:
@@ -3277,17 +3582,21 @@ def _ad_a_31(document: Document) -> CheckResult:
             )
         )
     if not findings:
-        return _pass(
+        return unjudged.apply(
+            _pass(
+                "AD-A-31",
+                Severity.HIGH,
+                "the domain holds no account of a hybrid tenant and no "
+                "single sign-on account with an old machine password",
+            )
+        )
+    return unjudged.apply(
+        _finding(
             "AD-A-31",
             Severity.HIGH,
-            "the domain holds no account of a hybrid tenant and no "
-            "single sign-on account with an old machine password",
+            "the domain holds the accounts of a hybrid tenant",
+            tuple(findings),
         )
-    return _finding(
-        "AD-A-31",
-        Severity.HIGH,
-        "the domain holds the accounts of a hybrid tenant",
-        tuple(findings),
     )
 
 
@@ -3303,6 +3612,16 @@ def _ad_a_32(document: Document) -> CheckResult:
     every read-only domain controller of the forest.
 
     The feature is a Windows one: a Samba collector cannot see it.
+
+    A computer whose primary group cannot be read may be a read-only
+    domain controller: the check does not judge it and the result says so
+    (see _Unjudged), so it never says that the domain holds none.
+
+    An account whose primary group cannot be read may be in the allowed
+    password replication group through it.  Once a read-only domain
+    controller is known, the check counts such an account with the
+    computers it could not place, and never says that no principal may be
+    replicated over it.
     """
     if document.collector == "samba":
         return _unknown(
@@ -3314,37 +3633,50 @@ def _ad_a_32(document: Document) -> CheckResult:
         )
     directory = Directory(document)
     rodcs: list[str] = []
+    unjudged = _Unjudged()
     for row in _rows(document, "computers"):
+        if unjudged.has(row, "primaryGroupID"):
+            continue
         if _int_value(row, "primaryGroupID") != RID_READ_ONLY_DOMAIN_CONTROLLERS:
             continue
         sid = _row_sid(row)
         if sid is not None:
             rodcs.append(sid)
     if not rodcs:
-        return _pass(
-            "AD-A-32",
-            Severity.HIGH,
-            "the domain holds no read-only domain controller, so the "
-            "password replication policy caches no principal",
+        return unjudged.apply(
+            _pass(
+                "AD-A-32",
+                Severity.HIGH,
+                "the domain holds no read-only domain controller, so the "
+                "password replication policy caches no principal",
+            )
         )
     allowed = (
         f"{document.domain.domain_sid}-{RID_ALLOWED_RODC_REPLICATION}"
     )
+    for row in _rows(document, "users"):
+        # An account whose primary group cannot be read may be in the
+        # allowed group through it: the check cannot place the account.
+        unjudged.has(row, "primaryGroupID")
     members = directory.members_recursive(allowed)
     hidden = len(directory.unresolved_members(allowed))
     if hidden:
-        return _unknown(
-            "AD-A-32",
-            Severity.HIGH,
-            UnknownReason.ACCESS_DENIED,
-            _hidden_note(hidden),
+        return unjudged.apply(
+            _unknown(
+                "AD-A-32",
+                Severity.HIGH,
+                UnknownReason.ACCESS_DENIED,
+                _hidden_note(hidden),
+            )
         )
     if not members:
-        return _pass(
-            "AD-A-32",
-            Severity.HIGH,
-            "no principal may be replicated to the read-only domain "
-            "controllers of the domain",
+        return unjudged.apply(
+            _pass(
+                "AD-A-32",
+                Severity.HIGH,
+                "no principal may be replicated to the read-only domain "
+                "controllers of the domain",
+            )
         )
     group = directory.principal(allowed)
     objects: list[Affected] = []
@@ -3377,7 +3709,7 @@ def _ad_a_32(document: Document) -> CheckResult:
                 None,
             )
         )
-    return _finding(
+    finding = _finding(
         "AD-A-32",
         Severity.HIGH,
         "the password replication policy of the read-only domain "
@@ -3406,6 +3738,7 @@ def _ad_a_32(document: Document) -> CheckResult:
             ),
         ),
     )
+    return unjudged.apply(finding)
 
 
 # ---- the catalogue ---------------------------------------------------------

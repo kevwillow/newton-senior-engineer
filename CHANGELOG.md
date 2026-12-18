@@ -13,6 +13,156 @@ Two version numbers exist and are separate:
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-17
+
+### Added
+- `CONTRIBUTING.md`: how to report a bug, ask for a feature or send a change; the README links it.
+- CI: `newton-mcp` goes to PyPI by Trusted Publishing (no stored token): the release workflow checks the wheel and
+  sdist with `twine check --strict` and attaches them with their signed build-provenance bundle (`.sigstore.json`)
+  to the release. The package page on PyPI gets its own README, the MIT licence and project links.
+- Fuzzing: eight atheris targets, run by ClusterFuzzLite on every pull request and push to `main`, and once a week:
+  the read grammar (`validate_read`), the inventory loader (`load_inventory`), the uci undo engine (an undo batch must
+  give the old config back), the router's change and plan output parsers with the change classifier, the nmap output
+  parsers, secret redaction (a secret must not survive and a second pass must change nothing), and two differential
+  targets that give the same Active Directory write request to the host's parser and to the Samba DC helper's parser
+  (both must accept, or refuse with the same code).
+
+### Changed
+- The server code is split into modules: `server.py` (6,811 lines) now holds the tool definitions only and the work
+  moved to `newton_mcp/service/`; `newton-approve` moved from one 5,378-line `approve.py` to the `approve/` package
+  (10 modules); 18 OpenWrt modules moved under `newton_mcp/openwrt/`. The moves change no tool, argument or answer;
+  the guard differences found on the way were ruled on, are listed in this section and below, and each has a test.
+  Code that imports Newton's modules directly must use the new paths.
+- `newton-mcp` runs on the MCP Python SDK 2.x (2.3; was 1.30). Clients that speak protocol 2024-11-05 to
+  2025-11-25 connect as before, and 2026-07-28 clients now connect too. The hash-pinned install set
+  (`mcp/requirements.lock`) follows. At initialize the server now reports Newton's own version (on 1.30 it
+  reported the SDK's version, and 2.x would have sent an empty string).
+- Releases: a pushed tag builds the wheel and sdist and creates the GitHub release as a draft, with `SHA256SUMS`
+  over every file; the maintainer adds a signature (`SHA256SUMS.sig`) while it is a draft; publishing uploads the
+  wheel and sdist to PyPI only when that signature checks and the files match `SHA256SUMS`.
+- CI: the Scorecard workflow reads with its own token; setup-uv 10.4.2, the plugin scanner 1.2.823 and CodeQL
+  upload-sarif 4.39.6 (Dependabot).
+- An Active Directory change now refuses an approval that is not valid yet, has expired, or has less than 150
+  seconds left, on this machine and before any domain controller is contacted, as the AD recipes and OpenWrt
+  already did. The domain controller helpers still check the window too.
+- An OpenWrt no-install plan with a static route, planned from a machine on none of the router's own networks (or
+  through a tunnel on this machine), carries a `route_note`: Newton checks the route against this machine's address,
+  which NAT, a VPN or a tunnel can hide, and the note names the rollback window.
+
+### Fixed
+- The approval passphrase no longer shows on screen when it is typed or pasted at a typed confirmation ("Type
+  'approve …' to approve:"). Every confirmation prompt (OpenWrt change, scan consent, AD change, AD build and stage,
+  one-sitting stage 2) reads with echo off and says so, and the rest of a paste is dropped, so its second line never
+  answers the next prompt.
+- A wrong-answer record that Newton cannot read is no longer reported as "too many wrong answers". A damaged record
+  is replaced by a 5-minute lock and the refusal says no wrong answer was counted; a record that cannot be read or
+  written names the file and how to fix it, instead of a wait that never ends. Both still refuse the approval.
+- A tool refusal (`{"error": ...}`) now reaches the MCP client with `isError: true`. A change that rolled back or was
+  rejected is still a normal result.
+- The approval screen lists a probe that is sealed more than once (a recipe's probe and the agent's claim of the same
+  line) once, with its count. Both copies are still sealed and checked.
+- Docs: the README says the serial console script arms no undo; SECURITY.md names `newton-rpcd`, the no-install
+  setup client, as in scope; the README says why security scanners flag Newton.
+- Lab runner: a plan refused because the firewall already fails `fw4 check` counts as rejected. Scenarios ev-10,
+  p-ev-10, ow-proto-02 and p-ow-proto-02 now expect a rejected plan (the plan-time staged fw4 check refuses them
+  first), and ev-11's refusal match no longer matches that message.
+- A scan consent is no longer used up when the scan never reached its vantage (the ssh client is missing or cannot
+  start): the consent is kept for the next try, as an OpenWrt approval is when the router was never reached, and the
+  owner gets the reason instead of an internal server error.
+- An approval passphrase holding a byte that is not valid text no longer echoes that byte and its position in the
+  refusal of an Active Directory change or recipe approval, or of a scan consent: the refusal is the fixed text
+  "approval passphrase cannot be used", as the OpenWrt and build approvals already said.
+- An Active Directory write request whose before or after image is not an object is refused with `schema` by the
+  host's parser, as the Samba DC helper already refused it, instead of failing with an internal error (found by
+  fuzzing).
+- Redaction is stable on a second pass. Two of its passes took a lone carriage return, a vertical tab or U+2028
+  into the value they replaced and glued the rest of the line to the placeholder; a second pass redacted it again
+  with a new fingerprint. The line break now stays out of the value. No secret was shown (found by fuzzing).
+- Redaction no longer shows the value of a JSON secret member that follows a broken one. A JSON string left open at
+  the end of a line (a log line ending in `"key":"`), a string with a colon or other text after it, a bare value run
+  into the next name, or a closing quote that also opened the next name made the redactor read past the next
+  member's name, and that member's value (a Wi-Fi key, say) was shown. A quote that opens a member name no longer
+  closes a JSON string (a broken string is still redacted whole, over lines), the rest of the line after a broken
+  value is redacted up to the next secret member's name, and the search goes on from a closing quote. The passes now
+  run again until the text stops changing (at most four times), so a placeholder that makes the text beside it read
+  as a new secret form is redacted in the same call, and a second call changes nothing (found by fuzzing and review).
+- An undo plan refuses a config file that names one section twice ("the section name ... is used twice") instead
+  of failing with an internal error, or building an undo batch on a reading of the file that libuci may not share
+  (found by fuzzing).
+- `newton-approve` says "already expired" beside a stage expiry that has passed, instead of "about 0 min from now",
+  and says "approval not created" once when the stage expires while the passphrase is typed.
+- A pre-release round of fuzzing (every MCP tool argument, every CLI argv, the router and vendor output parsers,
+  the state-file loaders) and of reviews from eleven angles found the problems below. Most were refusals that came
+  out as tracebacks or as the wrong words; two redaction gaps that could show a secret are among them.
+- Active Directory audit, following Microsoft's guidance: AD-A-48 no longer asks for the quarantine bit on a forest
+  trust (Microsoft says not to set it there); TREAT_AS_EXTERNAL on a forest trust is one finding, weakened SID
+  filtering, fixed by clearing 0x40; external trusts still need the quarantine bit. AD-A-37 passes on
+  LdapEnforceChannelBinding 2, is a medium finding on 1 and a high one on 0 or no value, and its fix says 2.
+  AD-A-43 no longer lists position 30 of dSHeuristics as unread. The functional-level tables match MS-ADTS (no
+  levels 8 or 9; the plan input WinXP is now Win2003Mixed), and NO_AUTH_DATA_REQUIRED has its name.
+- Active Directory audit: a value the check cannot read (a userAccountControl, a number such as primaryGroupID,
+  adminCount or msDS-SupportedEncryptionTypes, or a date) is never taken as absent. The check names how many rows
+  it could not judge and why; with no other finding it is UNKNOWN, never a pass. One such row no longer turns a
+  whole check UNKNOWN when other rows are findings. AD-A-07 builds its privileged set once, so its time no longer
+  grows with the square of the directory size.
+- Active Directory collectors and setup: ADSI size-limit and time-limit errors are read by their real codes, so a
+  search that hits a limit is reported as truncated; a referral is no longer access denied. The forbidden-attribute
+  scan of a filter sees attribute options (`unicodePwd;binary`). A host name with a line break, an ACE that runs
+  past its ACL, a SID with more than 15 sub-authorities and a public key file over 16 KiB are refused. The
+  launchers no longer put the caller's working directory on the import path. A registry read that fails is
+  reported as denied or as an error, no longer as a value the registry does not hold, so AD-A-37 does not call an
+  unreadable channel binding absent and AD-A-38 does not take an unreadable allow list as the good state; a GPO
+  value no longer stands in for a host value that could not be read.
+- `newton-approve` and `newton-enrol`: Ctrl-C, a byte that is not UTF-8 at a passphrase prompt, or the end of input
+  is a one-line refusal, never a traceback. `newton-enrol rotate` reads its confirmation with echo off, like the
+  approval confirmations. A scan approval says how long the request really has left and refuses one that expired
+  while the owner typed. A bare AD recipe or build id names the right command. The keys of an AD change are escaped
+  on the approval screen like its values. A hand-edited plan with wrong-typed probes or an out-of-range timeout is
+  refused.
+- MCP: an unsafe state directory is named with its chmod fix instead of "internal server error".
+  `newton_ad_plan_change` refuses a JSON true or a float as `value`. "Approval already used" and "approval expired"
+  name the `newton-approve` command; the dialog does not reopen for a plan that has an approval, and an empty
+  passphrase field counts no miss. Device lines that copy Newton's own answer fields are flagged, as the server
+  instructions promise. Control bytes of the agent's own arguments are not echoed in refusals. A `newton_read`
+  command over 1024 characters is refused at once.
+- State files: a damaged or hostile grant, lockout, plan, TOTP, owner, scan, AD, recipe, rules or inventory file (NaN
+  or huge deadlines, deep nesting, huge numbers, NUL bytes, unknown `~user` paths, huge miss counts) is refused with
+  the loader's own message instead of a traceback; a damaged lockout still locks.
+- No-install (rpcd): the restore script of an owner script re-creates a deleted named section (for example
+  `dhcp.lab`) under its own name, so whatever refers to it still finds it; anonymous sections come back as before.
+  A change pasted as `uci set ...` names the batch form to use. The rpcd client has a whole-call time limit, names
+  the router's error codes -32000, -32001 and -32003, reads a leftover undo file's age on the router's own clock,
+  hands the approval back when `uci apply` was refused, and treats a deeply nested answer as a lost one. The
+  `newton-rpcd` owner commands print FAIL with the reason for a missing inventory or backup. The window written in
+  an owner script is refused with a leading zero, which the router's shell would read as octal.
+- Change scripts and backups: when the time limit ends an `owrt-change.sh` run, its whole process group is killed;
+  the router's backup stream is capped at 64 MiB; the backup timeout no longer says "try again". On the router,
+  `owrt-safe-apply.sh` takes a session id of exactly 32 lowercase hex characters.
+- Wi-Fi survey: on a stock OpenWrt 25.12 router the same-name check runs (the router's own BSSIDs come from the
+  running AP names); BSSIDs compare without case; an apostrophe in an own SSID is read as one apostrophe; the text
+  says why the check could not run.
+- Vendor routers: long or non-ASCII digit runs in device output are read as "not a number" or capped, not a crash
+  while a revert is armed. A Junos commit list with no entry is "unknown", never "idle", and the preflight refuses
+  it as unread rather than as a pending revert. The armed-revert note is added only once the apply was entered, and
+  a refusal before it gives the approval back. Junos redaction now hides a key written as plain digits or quoted
+  (`authentication-key 1234;`, an ntp key's value, an ospf authentication key), which it showed before; keys in
+  Junos's own `$9$` form were already hidden. An ssh that cannot start is a clean refusal. A getter pattern with a
+  repeat count past the C int range is refused as not compiling.
+- Scripts: `newton-rules`, `newton-serial`, `newton-vantage-run`, `newton-router-setup` and `newton-bootstrap` give
+  one refusal line for bad input instead of a traceback or a shell error. `newton-rules add` refuses a device that
+  is not OpenWrt. `newton-serial` refuses a bad `--expect` or `--prompt` regex before it types anything, and a line
+  over 4096 characters. `newton-router-setup` finds a device header with a comment, checks that swap-key can edit
+  the inventory text before it changes the router, refuses a glob or line break in lab-snapshot labels, and with no
+  terminal says "needs a terminal" with no shell error. `newton-bootstrap` refuses a git worktree and says why.
+- Blast radius: an interface dump whose `ipv6-prefix-assignment` is not a list is a failed read, like the address
+  lists. Redaction: a secret string opened and never closed after a malformed duplicate-key prefix is redacted to
+  the end of the text; before, the next line could be shown in the clear.
+- Docs: the safety claims (never delete or reset, undo armed first, only reboot is the RouterOS undo) now say they
+  hold outside the opt-in Active Directory build mode, which reboots and configures new servers and stops at a
+  checkpoint instead of arming an undo. The design docs say no raw-command tool ships. The release README no longer
+  says no Newton tool can express a factory reset; the serial script is a guard rail, not a sandbox. Counts, paths
+  and command lists in SECURITY.md, SKILL.md and the roadmaps match the code.
+
 ## [1.6.6] - 2026-12-13
 
 ### Added

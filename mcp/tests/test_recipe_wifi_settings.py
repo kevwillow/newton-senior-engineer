@@ -31,12 +31,12 @@ from pathlib import Path
 
 import pytest
 
-from newton_mcp import noinstall_checks
-from newton_mcp import owner_ops
+from newton_mcp.openwrt import noinstall_checks
+from newton_mcp.openwrt import owner_ops
 from newton_mcp import probes
 from newton_mcp import recipes as recipes_mod
-from newton_mcp import touched
-from newton_mcp.owner_backup import Backup
+from newton_mcp.openwrt import touched
+from newton_mcp.openwrt.owner_backup import Backup
 from newton_mcp.recipes import RecipeError
 from newton_mcp.server import Device, NewtonError
 from test_recipe_files import SSID

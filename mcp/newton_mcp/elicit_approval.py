@@ -18,14 +18,15 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-from mcp.server.fastmcp import Context
+from mcp.server.mcpserver import Context
+from mcp.shared.exceptions import NoBackChannelError
 from pydantic import BaseModel, Field, create_model
 
 from . import approval_proof
 from . import approve
 from . import change_classes
 from . import grants
-from . import owner_records
+from .openwrt import owner_records
 from . import plan as _plan
 from . import policy as _policy
 
@@ -157,9 +158,7 @@ def _wrong(device_name: str, remaining: int, session_id: str) -> Outcome:
     return Outcome("wrong", _with_hint(message, session_id, remaining))
 
 
-def _locked(remaining: int, session_id: str) -> Outcome:
-    minutes = max(1, math.ceil(remaining / 60))
-    message = f"too many wrong answers; try again in {minutes} min"
+def _locked(remaining: int, message: str, session_id: str) -> Outcome:
     return Outcome("locked", _with_hint(message, session_id, remaining))
 
 
@@ -189,8 +188,7 @@ def _load_plan(session_id: str) -> dict[str, Any] | None:
 
 def _client_can_elicit(ctx: Context) -> bool:
     try:
-        params = ctx.session.client_params
-        elicitation = params.capabilities.elicitation
+        elicitation = ctx.client_capabilities.elicitation
     except (AttributeError, TypeError):
         return False
     if elicitation is None:
@@ -587,9 +585,9 @@ async def _collect_locked(
         # was on its way here: there is nothing left to ask.
         return _skip(session_id)
 
-    remaining = approval_proof.lock_remaining(device_name)
+    remaining, locked = approve._lock_refusal(device_name)
     if remaining > 0:
-        return _locked(remaining, session_id)
+        return _locked(remaining, locked, session_id)
 
     level = approval_proof.get_level(device_name)
     notice = CLEAR_NOTICE if level == approval_proof.LEVEL_PASSPHRASE else ""
@@ -656,6 +654,14 @@ async def _collect_locked(
             "even if the dialog is still on the screen. Ask for the change "
             f"again, or run {_terminal_hint(session_id)} in your terminal.",
         )
+    except NoBackChannelError:
+        # the protocol 2026-07-28 has no channel for the server to ask on
+        # (Newton does not send input_required yet); the client is not at fault
+        return _fallback(
+            "the connection gave Newton no way to ask for an approval dialog "
+            "(clients on protocol 2026-07-28 get none yet)",
+            session_id,
+        )
     except Exception:
         return _fallback("the client could not show an approval dialog", session_id)
 
@@ -705,6 +711,14 @@ async def _collect_locked(
                     f"{approve._sanitize_terminal_value(device_name)} is damaged; "
                     "run sudo -u newton /usr/local/bin/newton-router-setup "
                     f"{approve._sanitize_terminal_value(device_name)} approval-key again",
+                    session_id,
+                )
+            if status == approval_proof.PASS_BAD_INPUT:
+                # an empty field, or a passphrase that cannot be used: no
+                # miss is counted, as newton-approve counts none
+                return _fallback(
+                    "the approval passphrase field was empty or cannot be used; "
+                    "nothing was counted",
                     session_id,
                 )
             if status != approval_proof.PASS_OK or key is None:

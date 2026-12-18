@@ -12,6 +12,8 @@ import pytest
 from exhelp import make_explanation, record_fields
 
 import newton_mcp.approve as approve
+from newton_mcp.approve import openwrt as approve_openwrt
+from newton_mcp.approve import proof as approve_proof
 from newton_mcp.plan import compute_plan_hash
 
 
@@ -25,10 +27,10 @@ class TerminalInput(io.StringIO):
 
 
 class _FrozenDatetime(datetime):
-    """Freeze ``approve.datetime.now()`` to a fixed UTC instant.
+    """Freeze ``approve.openwrt.datetime.now()`` to a fixed UTC instant.
 
-    ``approve`` imports ``datetime`` as a class.  Patching
-    ``approve.datetime`` to this subclass swaps the implementation that
+    ``approve.openwrt`` imports ``datetime`` as a class.  Patching
+    ``approve.openwrt.datetime`` to this subclass swaps the implementation that
     ``datetime.now(timezone.utc)`` resolves to inside the module without
     any change to the source.  Used by the R2 stage-expiry tests so the
     print line, the refusal, and the 30-minute clamp are deterministic
@@ -69,12 +71,12 @@ class _SequenceDatetime(datetime):
 
 @pytest.fixture
 def frozen_now(monkeypatch):
-    """Freeze approve.datetime.now() to 2026-10-07T12:00:00+00:00.
+    """Freeze approve.openwrt.datetime.now() to 2026-10-07T12:00:00+00:00.
 
     Yields the frozen instant so tests can stage ``staged_at`` relative
     to it without depending on the real wall clock.
     """
-    monkeypatch.setattr(approve, "datetime", _FrozenDatetime)
+    monkeypatch.setattr(approve_openwrt, "datetime", _FrozenDatetime)
     instant = datetime(2026, 10, 7, 12, 0, 0, tzinfo=timezone.utc)
     _FrozenDatetime._fixed = instant
     yield instant
@@ -83,10 +85,10 @@ def frozen_now(monkeypatch):
 
 @pytest.fixture
 def frozen_now_sequence(monkeypatch):
-    """Replace approve.datetime with ``_SequenceDatetime``; the test
+    """Replace approve.openwrt.datetime with ``_SequenceDatetime``; the test
     must set ``_SequenceDatetime._sequence`` to a list of UTC
     datetimes (one per ``datetime.now()`` call)."""
-    monkeypatch.setattr(approve, "datetime", _SequenceDatetime)
+    monkeypatch.setattr(approve_openwrt, "datetime", _SequenceDatetime)
     _SequenceDatetime._sequence = []
     yield _SequenceDatetime
     _SequenceDatetime._sequence = []
@@ -200,7 +202,7 @@ def test_approve_requires_exactly_one_argument(monkeypatch, capsys):
 
 def test_approve_refuses_wrong_confirmation(tmp_path, monkeypatch, capsys):
     state, _ = write_plan(tmp_path, monkeypatch)
-    monkeypatch.setattr(approve, "_getpass", refuse_getpass)
+    monkeypatch.setattr(approve_proof, "_getpass", refuse_getpass)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput("approve deadbeef\n"))
     assert approve.main([SID]) == 1
     output = capsys.readouterr()
@@ -216,7 +218,7 @@ def test_approve_writes_bound_atomic_mode_0600_record_with_token(
     k = approve.derive_k(passphrase.encode("utf-8"), "quasar")
     write_fingerprint(state, "quasar", k)
     prompts = []
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: prompts.append(prompt) or passphrase)
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: prompts.append(prompt) or passphrase)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n"))
     assert approve.main([SID]) == 0
     output = capsys.readouterr()
@@ -263,7 +265,7 @@ def test_approve_record_carries_the_window_floors_it_minted_over(
     passphrase = "made-up-floor-pass"
     k = approve.derive_k(passphrase.encode("utf-8"), "quasar")
     write_fingerprint(state, "quasar", k)
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: passphrase)
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: passphrase)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n"))
     assert approve.main([SID]) == 0
     saved = json.loads((state / "approvals" / f"{SID}.json").read_text())
@@ -289,7 +291,7 @@ def test_approve_record_carries_the_window_floors_it_minted_over(
 
 def test_approve_refuses_empty_passphrase(tmp_path, monkeypatch, capsys):
     state, _ = write_plan(tmp_path, monkeypatch)
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: "")
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: "")
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n"))
     assert approve.main([SID]) == 1
     assert "passphrase must not be empty" in capsys.readouterr().err
@@ -301,7 +303,7 @@ def test_approve_refuses_when_nothing_to_approve(tmp_path, monkeypatch, capsys):
     record["requires_approval"] = False
     record["router_requires_approval"] = False
     write_record(state, record)
-    monkeypatch.setattr(approve, "_getpass", refuse_getpass)
+    monkeypatch.setattr(approve_proof, "_getpass", refuse_getpass)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n"))
     assert approve.main([SID]) == 1
     assert "nothing to approve" in capsys.readouterr().err
@@ -317,7 +319,7 @@ def test_approve_requires_approval_either_way(tmp_path, monkeypatch, capsys):
     passphrase = "router-said-required"
     k = approve.derive_k(passphrase.encode("utf-8"), "quasar")
     write_fingerprint(state, "quasar", k)
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: passphrase)
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: passphrase)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n"))
     assert approve.main([SID]) == 0
     saved = json.loads((state / "approvals" / f"{SID}.json").read_text())
@@ -333,7 +335,7 @@ def test_approve_refuses_short_router_digest(tmp_path, monkeypatch, capsys):
     state, record = write_plan(tmp_path, monkeypatch)
     record["router_digest"] = "d" * 63
     write_record(state, record)
-    monkeypatch.setattr(approve, "_getpass", refuse_getpass)
+    monkeypatch.setattr(approve_proof, "_getpass", refuse_getpass)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n"))
     assert approve.main([SID]) == 1
     assert "nothing to bind an approval token to" in capsys.readouterr().err
@@ -344,7 +346,7 @@ def test_approve_refuses_missing_router_digest(tmp_path, monkeypatch, capsys):
     state, record = write_plan(tmp_path, monkeypatch)
     record.pop("router_digest")
     (state / "plans" / f"{SID}.json").write_text(json.dumps(record))
-    monkeypatch.setattr(approve, "_getpass", refuse_getpass)
+    monkeypatch.setattr(approve_proof, "_getpass", refuse_getpass)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n"))
     assert approve.main([SID]) == 1
     assert not (state / "approvals" / f"{SID}.json").exists()
@@ -352,7 +354,7 @@ def test_approve_refuses_missing_router_digest(tmp_path, monkeypatch, capsys):
 
 def test_approve_shows_router_facts_and_no_check_line(tmp_path, monkeypatch, capsys):
     state, _ = write_plan(tmp_path, monkeypatch)
-    monkeypatch.setattr(approve, "_getpass", refuse_getpass)
+    monkeypatch.setattr(approve_proof, "_getpass", refuse_getpass)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput("no\n"))
     assert approve.main([SID]) == 1
     out = capsys.readouterr().out
@@ -396,7 +398,7 @@ def test_approve_refuses_a_record_missing_one_hash_bound_router_field(
         on_disk = json.loads((state / "plans" / f"{SID}.json").read_text())
         del on_disk[field]
         (state / "plans" / f"{SID}.json").write_text(json.dumps(on_disk))
-        monkeypatch.setattr(approve, "_getpass", refuse_getpass)
+        monkeypatch.setattr(approve_proof, "_getpass", refuse_getpass)
         monkeypatch.setattr(approve.sys, "stdin", TerminalInput("no\n"))
         assert approve.main([SID]) == 1
         err = capsys.readouterr().err
@@ -420,7 +422,7 @@ def test_approve_escapes_terminal_controls_without_changing_output_shape(
         probes=[["log-has", "present", "marker one"], ["uci-unset", "wireless.default_radio0"]],
     )
     write_record(state, harmless)
-    monkeypatch.setattr(approve, "_getpass", refuse_getpass)
+    monkeypatch.setattr(approve_proof, "_getpass", refuse_getpass)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput("no\n"))
     assert approve.main([SID]) == 1
     harmless_output = capsys.readouterr()
@@ -475,7 +477,7 @@ def test_approve_refuses_edited_plan_record(tmp_path, monkeypatch, capsys):
     state, record = write_plan(tmp_path, monkeypatch)
     record["probes"] = [["fail"]]
     (state / "plans" / f"{SID}.json").write_text(json.dumps(record))
-    monkeypatch.setattr(approve, "_getpass", refuse_getpass)
+    monkeypatch.setattr(approve_proof, "_getpass", refuse_getpass)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n"))
     assert approve.main([SID]) == 1
     assert "plan record was modified" in capsys.readouterr().err
@@ -490,7 +492,7 @@ def test_approve_distinguishes_a_typed_backslash_from_a_real_newline(
     with_real_newline = record.copy()
     with_real_newline["router_sections"] = ["u\\ci\ntrue"]
     write_record(state, with_real_newline)
-    monkeypatch.setattr(approve, "_getpass", refuse_getpass)
+    monkeypatch.setattr(approve_proof, "_getpass", refuse_getpass)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput("no\n"))
     assert approve.main([SID]) == 1
     first = capsys.readouterr().out
@@ -525,7 +527,7 @@ def test_consume_approval_accepts_the_record_main_wrote(tmp_path, monkeypatch, c
     passphrase = "made-up-roundtrip-pass"
     k = approve.derive_k(passphrase.encode("utf-8"), "quasar")
     write_fingerprint(state, "quasar", k)
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: passphrase)
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: passphrase)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n"))
     assert approve.main([SID]) == 0
     saved = json.loads((state / "approvals" / f"{SID}.json").read_text())
@@ -568,7 +570,7 @@ def _approve_plan(tmp_path, monkeypatch, passphrase="made-up-binding-pass"):
     monkeypatch.setenv("NEWTON_INVENTORY", str(inventory))
     k = approve.derive_k(passphrase.encode("utf-8"), "quasar")
     write_fingerprint(state, "quasar", k)
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: passphrase)
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: passphrase)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n"))
     assert approve.main([SID]) == 0
     saved = json.loads((state / "approvals" / f"{SID}.json").read_text())
@@ -690,6 +692,39 @@ def test_consume_approval_refuses_an_expired_record_whose_window_agrees(
     assert "approval expired" in str(exc.value)
 
 
+def test_an_expired_approval_names_the_terminal_command(tmp_path, monkeypatch):
+    """The dialog does not open again for a plan that has an approval record, so
+    the refusal says how to approve again."""
+    from newton_mcp import server
+
+    state, record, saved, _k = _approve_plan(tmp_path, monkeypatch)
+    created = datetime(2000, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+    past = created + timedelta(minutes=30)
+    _rewrite_approval(
+        state,
+        saved,
+        created_at=created.isoformat(),
+        expires_at=past.isoformat(),
+        not_before=int(created.timestamp()),
+        not_after=int(past.timestamp()),
+    )
+    with pytest.raises(server.NewtonError) as exc:
+        server.NewtonService().consume_approval("quasar", SID, record)
+    assert f"sudo -u newton /usr/local/bin/newton-approve {SID}" in str(exc.value)
+
+
+def test_a_used_approval_names_the_terminal_command(tmp_path, monkeypatch):
+    from newton_mcp import server
+
+    state, record, saved, _k = _approve_plan(tmp_path, monkeypatch)
+    approvals = state / "approvals"
+    (approvals / f"{SID}.json").replace(approvals / f"{SID}.used")
+    with pytest.raises(server.NewtonError) as exc:
+        server.NewtonService().consume_approval("quasar", SID, record)
+    assert "already used" in str(exc.value)
+    assert f"sudo -u newton /usr/local/bin/newton-approve {SID}" in str(exc.value)
+
+
 def test_apply_sends_a_consistently_moved_window_and_the_router_still_refuses(
     tmp_path, monkeypatch
 ):
@@ -793,7 +828,7 @@ def test_approve_refuses_when_fingerprint_mismatches(
     print the wrong-passphrase line, do NOT write an approval file."""
     state, _ = write_plan(tmp_path, monkeypatch)
     write_bad_fingerprint(state, "quasar")
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: "any-typed-pass")
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: "any-typed-pass")
     monkeypatch.setattr(
         approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n")
     )
@@ -811,7 +846,7 @@ def test_approve_locks_after_three_wrong_passphrases(tmp_path, monkeypatch, caps
     the next try is refused before the passphrase is asked."""
     state, _ = write_plan(tmp_path, monkeypatch)
     write_bad_fingerprint(state, "quasar")
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: "any-typed-pass")
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: "any-typed-pass")
     for _ in range(3):
         monkeypatch.setattr(
             approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n")
@@ -819,7 +854,7 @@ def test_approve_locks_after_three_wrong_passphrases(tmp_path, monkeypatch, caps
         assert approve.main([SID]) == 1
     assert "wrong approval answer; try again in 5 min" in capsys.readouterr().err
 
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: pytest.fail("asked while locked"))
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: pytest.fail("asked while locked"))
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n"))
     assert approve.main([SID]) == 1
     assert "too many wrong answers; try again in 5 min" in capsys.readouterr().err
@@ -835,7 +870,7 @@ def test_approve_accepts_when_fingerprint_matches(
     passphrase = "made-up-match-pass"
     k = approve.derive_k(passphrase.encode("utf-8"), "quasar")
     write_fingerprint(state, "quasar", k)
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: passphrase)
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: passphrase)
     monkeypatch.setattr(
         approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n")
     )
@@ -860,7 +895,7 @@ def test_approve_missing_fingerprint_refuses_with_setup_remediation(
     approval was burned; refuse here too, with a clear message that
     names the setup action the operator has to run to fix it."""
     state, _ = write_plan(tmp_path, monkeypatch)
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: "made-up-no-fp")
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: "made-up-no-fp")
     monkeypatch.setattr(
         approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n")
     )
@@ -885,7 +920,7 @@ def test_approve_reports_a_malformed_fingerprint_as_damaged(
     fp_dir = state / "approval-fp"
     fp_dir.mkdir(parents=True, exist_ok=True)
     (fp_dir / "quasar").write_text("not-a-fingerprint\n")
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: "made-up-badfp")
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: "made-up-badfp")
     monkeypatch.setattr(
         approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n")
     )
@@ -930,7 +965,7 @@ def test_approve_refuses_with_the_damaged_message_when_fingerprint_is_non_ascii(
     fp_dir = state / "approval-fp"
     fp_dir.mkdir(parents=True, exist_ok=True)
     (fp_dir / "quasar").write_bytes(b"v1 \xff\xfe\xfd some bytes\n")
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: "any-typed-pass")
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: "any-typed-pass")
     monkeypatch.setattr(
         approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n")
     )
@@ -969,7 +1004,7 @@ def test_approve_shows_stage_expires_when_staged_at_is_present(
     state, record = write_plan(tmp_path, monkeypatch)
     record["staged_at"] = frozen_now.isoformat()
     write_record(state, record)
-    monkeypatch.setattr(approve, "_getpass", refuse_getpass)
+    monkeypatch.setattr(approve_proof, "_getpass", refuse_getpass)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput("no\n"))
     assert approve.main([SID]) == 1
     out = capsys.readouterr().out
@@ -1005,7 +1040,7 @@ def test_approve_refuses_when_stage_has_expired(
     record["timeout_s"] = 60
     record["staged_at"] = (frozen_now - timedelta(hours=2)).isoformat()
     write_record(state, record)
-    monkeypatch.setattr(approve, "_getpass", refuse_getpass)
+    monkeypatch.setattr(approve_proof, "_getpass", refuse_getpass)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput("no\n"))
     assert approve.main([SID]) == 1
     output = capsys.readouterr()
@@ -1017,10 +1052,13 @@ def test_approve_refuses_when_stage_has_expired(
     expected_local = f"{expired_local.hour:02d}:{expired_local.minute:02d}:{expired_local.second:02d}"
     assert expected_local in err
     # the print line is still emitted BEFORE the refusal, so an
-    # operator who aborts can still see what the device sees.
+    # operator who aborts can still see what the device sees; a past
+    # time reads "already expired", not "about 0 min from now" (seen live
+    # 2026-12-16)
     line = _stage_line(output.out)
     assert line is not None
-    assert "(about 0 min from now)" in line
+    assert "(already expired)" in line
+    assert "min from now" not in output.out
     assert not (state / "approvals" / f"{SID}.json").exists()
 
 
@@ -1039,7 +1077,7 @@ def test_approve_clamps_expires_at_when_stage_expiry_is_sooner_than_thirty_minut
     passphrase = "made-up-clamp-pass"
     k = approve.derive_k(passphrase.encode("utf-8"), "quasar")
     write_fingerprint(state, "quasar", k)
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: passphrase)
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: passphrase)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n"))
     assert approve.main([SID]) == 0
     saved = json.loads((state / "approvals" / f"{SID}.json").read_text())
@@ -1070,7 +1108,7 @@ def test_approve_does_not_clamp_expires_at_when_stage_expiry_is_after_thirty_min
     passphrase = "made-up-noclamp-pass"
     k = approve.derive_k(passphrase.encode("utf-8"), "quasar")
     write_fingerprint(state, "quasar", k)
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: passphrase)
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: passphrase)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n"))
     assert approve.main([SID]) == 0
     saved = json.loads((state / "approvals" / f"{SID}.json").read_text())
@@ -1090,7 +1128,7 @@ def test_approve_does_not_clamp_when_stage_expiry_is_well_after_thirty_minutes(
     passphrase = "made-up-unknown-stage-pass"
     k = approve.derive_k(passphrase.encode("utf-8"), "quasar")
     write_fingerprint(state, "quasar", k)
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: passphrase)
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: passphrase)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n"))
     assert approve.main([SID]) == 0
     saved = json.loads((state / "approvals" / f"{SID}.json").read_text())
@@ -1160,7 +1198,7 @@ def test_approve_refuses_when_clamped_expires_at_is_not_after_created(
         frozen_now,
         frozen_now + timedelta(minutes=10),
     ]
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: "any-typed-pass")
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: "any-typed-pass")
     monkeypatch.setattr(
         approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n")
     )
@@ -1168,7 +1206,8 @@ def test_approve_refuses_when_clamped_expires_at_is_not_after_created(
     output = capsys.readouterr()
     assert "newton-approve: the staged change expired while you typed" in output.err
     assert "plan it again" in output.err
-    assert "approval not created" in output.err
+    # once: the refusal already says it
+    assert output.err.count("approval not created") == 1
     # match the style of the earlier expired-stage message
     assert "newton-approve:" in output.err
     assert not (state / "approvals" / f"{SID}.json").exists()
@@ -1191,7 +1230,7 @@ def test_approve_prints_real_minutes_when_window_is_shorter_than_thirty(
     passphrase = "made-up-ten-min-pass"
     k = approve.derive_k(passphrase.encode("utf-8"), "quasar")
     write_fingerprint(state, "quasar", k)
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: passphrase)
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: passphrase)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n"))
     assert approve.main([SID]) == 0
     output = capsys.readouterr()
@@ -1215,7 +1254,7 @@ def test_approve_keeps_thirty_minute_text_when_window_is_thirty(
     passphrase = "made-up-default-pass"
     k = approve.derive_k(passphrase.encode("utf-8"), "quasar")
     write_fingerprint(state, "quasar", k)
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: passphrase)
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: passphrase)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n"))
     assert approve.main([SID]) == 0
     output = capsys.readouterr()
@@ -1246,7 +1285,7 @@ def test_approve_shows_the_host_only_note_for_a_platform_that_writes(
     """The owner of a vendor change is told who checks it."""
     state, record = write_plan(tmp_path, monkeypatch)
     _vendor_record(state, record, "vyos")
-    monkeypatch.setattr(approve, "_getpass", refuse_getpass)
+    monkeypatch.setattr(approve_proof, "_getpass", refuse_getpass)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput("no\n"))
     assert approve.main([SID]) == 1
     out = capsys.readouterr().out
@@ -1264,7 +1303,7 @@ def test_approve_does_not_show_the_host_only_note_for_a_read_only_platform(
     """
     state, record = write_plan(tmp_path, monkeypatch)
     _vendor_record(state, record, "eos")
-    monkeypatch.setattr(approve, "_getpass", refuse_getpass)
+    monkeypatch.setattr(approve_proof, "_getpass", refuse_getpass)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput("no\n"))
     assert approve.main([SID]) == 1
     output = capsys.readouterr()
@@ -1277,7 +1316,7 @@ def test_approve_does_not_show_the_host_only_note_for_openwrt(
 ):
     """The OpenWrt guard re-checks the approval on the device."""
     write_plan(tmp_path, monkeypatch)
-    monkeypatch.setattr(approve, "_getpass", refuse_getpass)
+    monkeypatch.setattr(approve_proof, "_getpass", refuse_getpass)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput("no\n"))
     assert approve.main([SID]) == 1
     out = capsys.readouterr().out
@@ -1337,7 +1376,7 @@ def test_a_confirmation_that_cannot_be_read_creates_no_approval(
     """Ctrl-C (or end of input) at the confirmation prompt is a
     refusal with its own words, never a Python traceback."""
     state, _ = write_plan(tmp_path, monkeypatch)
-    monkeypatch.setattr(approve, "_getpass", refuse_getpass)
+    monkeypatch.setattr(approve_proof, "_getpass", refuse_getpass)
     monkeypatch.setattr(approve.sys, "stdin", stdin)
     assert approve.main([SID]) == 1
     err = capsys.readouterr().err
@@ -1348,7 +1387,7 @@ def test_a_confirmation_that_cannot_be_read_creates_no_approval(
 def test_a_wrong_confirmation_says_what_to_type(tmp_path, monkeypatch, capsys):
     """The refusal names the exact text the prompt wanted."""
     write_plan(tmp_path, monkeypatch)
-    monkeypatch.setattr(approve, "_getpass", refuse_getpass)
+    monkeypatch.setattr(approve_proof, "_getpass", refuse_getpass)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput("yes\n"))
     assert approve.main([SID]) == 1
     assert (
@@ -1362,7 +1401,7 @@ def test_spaces_around_the_confirmation_are_ignored(tmp_path, monkeypatch, capsy
     state, _ = write_plan(tmp_path, monkeypatch)
     passphrase = "made-up-e2e-pass"
     write_fingerprint(state, "quasar", approve.derive_k(passphrase.encode("utf-8"), "quasar"))
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: passphrase)
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: passphrase)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f" approve {SID[:8]} \n"))
     assert approve.main([SID]) == 0, capsys.readouterr().err
     assert (state / "approvals" / f"{SID}.json").exists()
@@ -1407,7 +1446,7 @@ def test_an_installed_approve_names_the_router_setup_launcher(
     form of newton-router-setup."""
     state, _ = write_plan(tmp_path, monkeypatch)
     monkeypatch.setenv("NEWTON_HOME", str(tmp_path / "home"))
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: "made-up-no-fp")
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: "made-up-no-fp")
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n"))
 
     assert approve.main([SID]) == 1
@@ -1502,7 +1541,7 @@ def _approve_in_terminal(tmp_path, monkeypatch, confirmation=None):
     state, _record = write_plan(tmp_path, monkeypatch)
     passphrase = "made-up-e2e-pass"
     write_fingerprint(state, "quasar", approve.derive_k(passphrase.encode("utf-8"), "quasar"))
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: passphrase)
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: passphrase)
     typed = confirmation if confirmation is not None else f"approve {SID[:8]}"
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(typed + "\n"))
     return approve.main([SID])

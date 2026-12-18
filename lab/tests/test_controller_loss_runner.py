@@ -321,12 +321,6 @@ def _proc_state(pid: int) -> str | None:
     return rest[0].decode() if rest else None
 
 
-def _alive(pid: int) -> bool:
-    """True when the pid is a live process (a zombie is dead)."""
-    state = _proc_state(pid)
-    return state is not None and state != "Z"
-
-
 def _wait_until_dead(pid: int, limit_s: float = 10.0) -> str | None:
     """Wait until the pid is dead, for at most `limit_s` real seconds.
 
@@ -608,7 +602,9 @@ def test_a_cleanup_after_an_exception_kills_the_whole_group(lab, tmp_path,
     child_pid = int(pid_file.read_text().strip())
     try:
         state = _wait_until_dead(child_pid)
-        assert not _alive(child_pid), \
+        # judge the state the wait saw: reading /proc again can find the
+        # pid reaped and reused by an unrelated process on a busy runner
+        assert state in (None, "Z"), \
             f"the child {child_pid} of the killed group is still alive " \
             f"(state {state}) after 10 s"
     finally:

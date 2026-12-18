@@ -1,0 +1,1 @@
+{"device":"lab-samba","mode":"read","target":{"sam":"alice"},"v":1,"verb":"uac-clear"}

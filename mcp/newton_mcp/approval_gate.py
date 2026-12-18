@@ -49,7 +49,7 @@ def running_from_source_checkout(module_file: str | os.PathLike[str] | None = No
     pyproject = path.parent.parent / "pyproject.toml"
     try:
         data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError, RecursionError):
         return False
     project = data.get("project")
     return isinstance(project, dict) and project.get("name") == _PROJECT_NAME

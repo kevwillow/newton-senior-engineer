@@ -10,6 +10,7 @@ import pytest
 from exhelp import explained, record_fields, record_fields_display
 
 from newton_mcp import approve, envelope, redact, server
+from newton_mcp.service import plan as service_plan
 from newton_mcp.plan import compute_plan_hash
 import release_answers
 
@@ -112,7 +113,7 @@ def test_matching_placeholder_is_resolved_before_staging_and_classification(
         return real_classify(device, uci_batch, diff, section_facts=section_facts, **kwargs)
 
     monkeypatch.setattr(server.NewtonService, "run_script", fake_script)
-    monkeypatch.setattr(server, "classify", capture_classify)
+    monkeypatch.setattr(service_plan, "classify", capture_classify)
     assignment = f"set {path}=<redacted:{fp}>"
     planned = server.newton_plan_change(
         "quasar", assignment + "\nset system.@system[0].description='merged'", **explained(assignment + "\nset system.@system[0].description='merged'"),

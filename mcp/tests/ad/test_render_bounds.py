@@ -17,7 +17,7 @@ import threading
 from pathlib import Path
 
 import pytest
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp_client import connected_client
 
 import newton_mcp.server as server
 from newton_mcp.ad import model, render, transport
@@ -302,8 +302,8 @@ def test_the_audit_tool_leaves_the_event_loop_free(
     monkeypatch.setattr(transport, "fetch", fetch)
 
     async def run() -> dict:
-        async with create_connected_server_and_client_session(
-            server.mcp._mcp_server
+        async with connected_client(
+            server.mcp
         ) as client:
             async def release() -> None:
                 await asyncio.sleep(0.05)

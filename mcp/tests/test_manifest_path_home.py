@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 import newton_mcp.probes as probes
-import newton_mcp.tiers as tiers
+import newton_mcp.openwrt.tiers as tiers
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

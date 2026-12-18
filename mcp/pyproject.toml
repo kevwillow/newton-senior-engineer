@@ -4,10 +4,33 @@ build-backend = "hatchling.build"
 
 [project]
 name = "newton-mcp"
-version = "1.6.6"
+version = "2.0.0"
 description = "Safe OpenWrt change-protocol MCP server"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Kev", email = "kev@gurutechnology.services" }]
 requires-python = ">=3.11"
-dependencies = ["mcp>=1.0,<2", "dnspython>=2.6,<3", "cryptography>=42", "pydantic>=2.7,<3"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: System Administrators",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: System :: Networking",
+]
+dependencies = ["mcp>=2.3,<3", "dnspython>=2.6,<3", "cryptography>=42", "pydantic>=2.7,<3"]
+
+[project.urls]
+Homepage = "https://gurutechnology.services/newton-engineer/"
+Source = "https://github.com/kevwillow/newton-senior-engineer"
+Issues = "https://github.com/kevwillow/newton-senior-engineer/issues"
+Changelog = "https://github.com/kevwillow/newton-senior-engineer/blob/main/CHANGELOG.md"
+Security = "https://github.com/kevwillow/newton-senior-engineer/blob/main/SECURITY.md"
 
 [project.optional-dependencies]
 test = ["pytest>=8.0", "pyserial", "pytest-xdist>=3.6"]
@@ -16,7 +39,7 @@ test = ["pytest>=8.0", "pyserial", "pytest-xdist>=3.6"]
 newton-mcp = "newton_mcp.server:main"
 newton-approve = "newton_mcp.approve:main"
 newton-enrol = "newton_mcp.enrol:main"
-newton-rpcd = "newton_mcp.rpcd_cli:main"
+newton-rpcd = "newton_mcp.openwrt.rpcd_cli:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -151,7 +151,7 @@ sys.exit(2)
 '''
 
 # The fake newton-rpcd whose `pin` command is the REAL one (the repo's own
-# mcp/newton_mcp/rpcd_cli.py): the pin is computed from the bytes of the
+# mcp/newton_mcp/openwrt/rpcd_cli.py): the pin is computed from the bytes of the
 # certificate file, so a transport that loses a byte shows up in the pin.
 REAL_PIN_STUB_TEMPLATE = '''#!__PYTHON__
 """The fake newton-rpcd with the REAL pin command of the repo."""
@@ -159,7 +159,7 @@ import sys
 
 sys.path.insert(0, __MCP_DIR__)
 
-from newton_mcp.rpcd_cli import main as rpcd_main
+from newton_mcp.openwrt.rpcd_cli import main as rpcd_main
 
 GROUPS = __GROUPS__
 
@@ -519,6 +519,99 @@ def test_no_install_names_a_leftover_undo_file_and_the_way_out(setup_env):
         "the router right now, reboot it, or as root run: rm -rf "
         "/var/run/rpcd/snapshot-files"
     ), lines
+
+
+def _skew_router_clock(env, seconds_behind):
+    """The router's `date +%s` answers the host's time minus a skew.
+
+    The router runs its commands with its own bin first on the path, so
+    a `date` there is the router's clock; the host's clock is untouched.
+    """
+    real = env.router.root / "hostbin" / "date"
+    stub = env.router.root / "bin" / "date"
+    stub.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "+%s" ]; then\n'
+        "  echo $(( $(" + str(real) + " +%s) - " + str(int(seconds_behind)) + " ))\n"
+        "else\n"
+        '  exec ' + str(real) + ' "$@"\n'
+        "fi\n"
+    )
+    stub.chmod(0o755)
+
+
+def test_no_install_reads_the_age_of_an_undo_file_on_the_routers_clock(
+    setup_env,
+):
+    """A router clock two days behind the host does not age a live window.
+
+    The age of the undo file is the router's own clock minus the file's
+    mtime, both read on the router; the host's clock is never mixed in.
+    A 20 second old file is a window that is still young.
+    """
+    env = setup_env
+    prepare_router(env)
+    snapshot = env.router.path("var/run/rpcd/snapshot-files")
+    snapshot.mkdir(parents=True, exist_ok=True)
+    undo = snapshot / "dhcp"
+    undo.write_text("staged")
+    behind = 2 * 86400
+    young = time.time() - behind - 20
+    os.utime(undo, (young, young))
+    _skew_router_clock(env, behind)
+    r = run_noinstall(env)
+    assert r.rc == 1
+    lines = r.out.splitlines()
+    assert lines[-1] == (
+        "STOPPED no-install r1: an apply is pending on the router (LuCI or "
+        "Newton); wait for it to finish"
+    ), lines
+
+
+def test_no_install_finds_a_real_leftover_when_the_routers_clock_is_ahead(
+    setup_env,
+):
+    """A leftover that is two hours old on the router's clock is named.
+
+    The router's clock is a day ahead of the host: the file is 2 hours
+    older than the router's now, and it still reads as a leftover.
+    """
+    env = setup_env
+    prepare_router(env)
+    snapshot = env.router.path("var/run/rpcd/snapshot-files")
+    snapshot.mkdir(parents=True, exist_ok=True)
+    undo = snapshot / "dhcp"
+    undo.write_text("staged")
+    ahead = 86400
+    old = time.time() + ahead - 7200
+    os.utime(undo, (old, old))
+    _skew_router_clock(env, -ahead)
+    r = run_noinstall(env)
+    assert r.rc == 1
+    assert (
+        "STOPPED no-install r1: the router has a leftover undo file from "
+        "2 hours ago"
+    ) in r.out.splitlines()[-1], r.out
+
+
+def test_no_install_treats_an_undo_file_from_the_routers_future_as_young(
+    setup_env,
+):
+    """An mtime after the router's own now has no age: the young message."""
+    env = setup_env
+    prepare_router(env)
+    snapshot = env.router.path("var/run/rpcd/snapshot-files")
+    snapshot.mkdir(parents=True, exist_ok=True)
+    undo = snapshot / "dhcp"
+    undo.write_text("staged")
+    future = time.time() + 7200
+    os.utime(undo, (future, future))
+    r = run_noinstall(env)
+    assert r.rc == 1
+    assert r.out.splitlines()[-1] == (
+        "STOPPED no-install r1: an apply is pending on the router (LuCI or "
+        "Newton); wait for it to finish"
+    ), r.out
 
 
 def test_no_install_goes_on_with_an_empty_leftover_directory(setup_env):

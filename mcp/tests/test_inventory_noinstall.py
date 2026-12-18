@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 import newton_mcp.server as server
-from newton_mcp import noinstall_read
+from newton_mcp.openwrt import noinstall_read
 from newton_mcp.adapters import registry
 from noinstall_answers import data
 from noinstall_fakes import FakeRouter

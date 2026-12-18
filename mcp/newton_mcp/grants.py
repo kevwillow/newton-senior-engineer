@@ -19,6 +19,7 @@ are made by :mod:`newton_mcp.change_classes`, from the staged lines.
 from __future__ import annotations
 
 import json
+import math
 import time
 from collections.abc import Iterable
 from datetime import datetime, timezone
@@ -33,6 +34,8 @@ from . import change_classes
 # The lengths a grant may be opened for, in hours.  A grant is short by
 # design: the owner re-opens it when they want it again.
 GRANT_HOURS = (1, 4, 8)
+# 9999-12-31T23:59:59Z, the last moment _iso can show.
+_LAST_STAMP = 253402300799.0
 
 # The directory under the state dir the grant records live in.
 _GRANTS_DIR = "grants"
@@ -62,7 +65,7 @@ def _read_record(device: str) -> dict[str, Any] | None:
         return None
     try:
         record = json.loads(raw)
-    except (json.JSONDecodeError, ValueError):
+    except (ValueError, RecursionError):
         return None
     if not isinstance(record, dict):
         return None
@@ -83,6 +86,20 @@ def _well_formed(record: dict[str, Any]) -> bool:
         number = record.get(key)
         if isinstance(number, bool) or not isinstance(number, (int, float)):
             return False
+        try:
+            finite = math.isfinite(float(number))
+        except OverflowError:
+            finite = False
+        if not finite:
+            return False
+    # A grant lasts one of GRANT_HOURS from the moment it was opened, at a
+    # UNIX time a UTC stamp can show; a record outside that was not written
+    # by open_grant.  The second of slack covers until rounding one ULP up.
+    granted_at, until = float(record["granted_at"]), float(record["until"])
+    if not 0 <= granted_at < until <= _LAST_STAMP:
+        return False
+    if until - granted_at > max(GRANT_HOURS) * 3600 + 1:
+        return False
     plan_id = record.get("granted_by_plan")
     if not isinstance(plan_id, str) or not approve.PLAN_ID_RE.fullmatch(
         plan_id

@@ -29,6 +29,7 @@ from typing import Any
 import pytest
 
 from newton_mcp import approve
+from newton_mcp.approve import ad_build as approve_build
 from newton_mcp.ad.build import checkpoint as build_checkpoint
 from newton_mcp.ad.build import plan
 from ops_fixture import OPS  # type: ignore[import-not-found]
@@ -226,7 +227,7 @@ def _approve_build(
     """Run the plan approval with a fixed terminal."""
     if confirmation is None:
         confirmation = f"approve {plan_id[:8]}"
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: passphrase, raising=True)
+    monkeypatch.setattr(approve_build, "_getpass", lambda prompt: passphrase, raising=True)
     monkeypatch.setattr("sys.stdin", io.StringIO(confirmation + "\n"), raising=True)
     return approve.approve_ad_build(plan_id, now=NOW)
 
@@ -273,7 +274,7 @@ def _approve_stage(
     """Run the stage approval with a fixed terminal."""
     if confirmation is None:
         confirmation = f"approve stage {stage} of {plan_id[:8]}"
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: passphrase, raising=True)
+    monkeypatch.setattr(approve_build, "_getpass", lambda prompt: passphrase, raising=True)
     monkeypatch.setattr("sys.stdin", io.StringIO(confirmation + "\n"), raising=True)
     if verifier is None:
         verifier = FakeVerifier()
@@ -688,7 +689,7 @@ def test_a_plan_approval_asks_the_passphrase_twice_without_a_fingerprint(
     """
     answers = iter(("typo", PASSPHRASE))
     monkeypatch.setattr(
-        approve, "_getpass", lambda prompt: next(answers), raising=True
+        approve_build, "_getpass", lambda prompt: next(answers), raising=True
     )
     monkeypatch.setattr(
         "sys.stdin", io.StringIO(f"approve {PLAN_ID[:8]}\n"), raising=True
@@ -1327,7 +1328,7 @@ def test_the_stage_approval_refuses_an_expired_plan_approval(
 
     for past in (record["exp"], record["exp"] + 1):
         verifier = FakeVerifier()
-        monkeypatch.setattr(approve, "_getpass", _never_getpass, raising=True)
+        monkeypatch.setattr(approve_build, "_getpass", _never_getpass, raising=True)
         monkeypatch.setattr(
             "sys.stdin",
             io.StringIO(f"approve stage 2 of {PLAN_ID[:8]}\n"),
@@ -1395,7 +1396,7 @@ def test_an_expired_plan_approval_without_a_waiting_checkpoint_says_re_approve(
     assert _approve_build(monkeypatch) == 0
     record = json.loads(_approval_path().read_text(encoding="utf-8"))
     capsys.readouterr()
-    monkeypatch.setattr(approve, "_getpass", _never_getpass, raising=True)
+    monkeypatch.setattr(approve_build, "_getpass", _never_getpass, raising=True)
     later = datetime.fromtimestamp(record["exp"], tz=timezone.utc)
     verifier = FakeVerifier()
 
@@ -1425,7 +1426,7 @@ def test_an_expired_plan_approval_of_another_runs_state_says_re_approve(
     assert _approve_build(monkeypatch) == 0
     record = json.loads(_approval_path().read_text(encoding="utf-8"))
     capsys.readouterr()
-    monkeypatch.setattr(approve, "_getpass", _never_getpass, raising=True)
+    monkeypatch.setattr(approve_build, "_getpass", _never_getpass, raising=True)
     later = datetime.fromtimestamp(record["exp"], tz=timezone.utc)
 
     assert approve.approve_ad_build_stage(
@@ -1781,8 +1782,12 @@ def test_the_stage_approval_refuses_a_locked_server_before_the_passphrase(
     _write_run_state(state_dir, built_plan)
     assert _approve_build(monkeypatch) == 0
     capsys.readouterr()
-    monkeypatch.setattr(approve, "_lock_remaining", lambda device: 600)
-    monkeypatch.setattr(approve, "_getpass", _never_getpass)
+    monkeypatch.setattr(
+        approve_build,
+        "_lock_refusal",
+        lambda device: (600, "too many wrong answers; try again in 10 min"),
+    )
+    monkeypatch.setattr(approve_build, "_getpass", _never_getpass)
     monkeypatch.setattr(
         "sys.stdin", io.StringIO(f"approve stage 2 of {PLAN_ID[:8]}\n")
     )
@@ -1804,8 +1809,12 @@ def test_the_plan_approval_refuses_a_locked_server_before_the_passphrase(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The plan approval honours the lockout of every server too."""
-    monkeypatch.setattr(approve, "_lock_remaining", lambda device: 600)
-    monkeypatch.setattr(approve, "_getpass", _never_getpass)
+    monkeypatch.setattr(
+        approve_build,
+        "_lock_refusal",
+        lambda device: (600, "too many wrong answers; try again in 10 min"),
+    )
+    monkeypatch.setattr(approve_build, "_getpass", _never_getpass)
     monkeypatch.setattr("sys.stdin", io.StringIO(f"approve {PLAN_ID[:8]}\n"))
 
     assert approve.approve_ad_build(PLAN_ID, now=NOW) == 1
@@ -1826,7 +1835,7 @@ def test_a_wrong_stage_passphrase_is_recorded_as_a_failure(
     assert _approve_build(monkeypatch) == 0
     failures: list[str] = []
     monkeypatch.setattr(
-        approve,
+        approve_build,
         "_record_failure",
         lambda device: failures.append(device) or 0,
     )
@@ -1846,7 +1855,7 @@ def test_a_wrong_plan_passphrase_is_recorded_as_a_failure(
     _write_setup_fingerprint("build1", "other")
     failures: list[str] = []
     monkeypatch.setattr(
-        approve,
+        approve_build,
         "_record_failure",
         lambda device: failures.append(device) or 0,
     )

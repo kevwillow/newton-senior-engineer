@@ -60,8 +60,8 @@ Annotations are **hints** for clients, never security controls. Policy is enforc
 `approve`, `set_profile`, `break_glass`, inventory/policy edits, credential rotation, guard install,
 raw shell. These live in the `newton` admin CLI on `newton-ctl` only.
 
-`newton_raw_command` exists behind a feature flag, **lab profile only**, read-only allowlist by default,
-always journaled. Off by default.
+No raw-command tool ships: `newton_raw_command` is not built, and no tool or flag by that
+name exists.
 
 ---
 

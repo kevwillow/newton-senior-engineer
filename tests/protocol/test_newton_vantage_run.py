@@ -1211,3 +1211,20 @@ def test_vc19_13_a_blocked_check_with_a_bad_owner_to_is_refused(tmp_path):
     assert result.returncode == 1
     assert re.fullmatch(r"vantage-check: error [a-z-]+\n", result.stderr)
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    "check,error",
+    [
+        ({"claim": 2, "kind": ["x"]}, "bad-kind"),
+        ({"claim": 2, "kind": {"a": 1}}, "bad-kind"),
+        ({"claim": 2, "kind": "client_blocked", "to": ["router"], "targets": ["192.0.2.1:53"]}, "bad-spec"),
+        ({"claim": 2, "kind": "client_reaches", "to": ["192.0.2.1:53"], "targets": ["192.0.2.1:53"]}, "bad-spec"),
+    ],
+)
+def test_vc03_a_list_where_a_word_belongs_is_a_plain_refusal(tmp_path, check, error):
+    result, calls = _run(tmp_path, [], [_group(tmp_path, [check])])
+
+    assert result.returncode == 1
+    assert result.stderr == f"vantage-check: error {error}\n"
+    assert calls == []

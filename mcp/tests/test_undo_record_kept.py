@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from newton_mcp import server
-from newton_mcp import undo_plan
+from newton_mcp.openwrt import undo_plan
 from test_server import SID, _record, _write_plan, configured_lab  # noqa: F401
 
 HASHES = f"CONFIGHASH {'a' * 32} dhcp\nCONFIGHASH {'b' * 32} network\n"

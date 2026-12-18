@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 import newton_mcp.approve as approve
+from newton_mcp.approve import openwrt as approve_openwrt
 import newton_mcp.envelope as envelope
 import newton_mcp.guided as guided
 import newton_mcp.scans as scans
@@ -108,6 +109,7 @@ def _wifi_reads(
     scan_exit_code: int = 0,
     scan_stderr: str = "",
     hello_version: str = "1.2.0",
+    wireless_status: str | None = None,
 ) -> list[str]:
     """Fake the router's read lane for the wifi scan.
 
@@ -121,6 +123,10 @@ def _wifi_reads(
         calls.append(command)
         if command == "uci show wireless":
             return _sanitised_read_result(command, wireless)
+        if command == "ubus call network.wireless status":
+            if wireless_status is None:
+                return _sanitised_read_result(command, "not found", exit_code=1)
+            return _sanitised_read_result(command, wireless_status)
         if command.startswith("iwinfo "):
             if iwinfo:
                 return _sanitised_read_result(command, iwinfo)
@@ -574,6 +580,86 @@ def test_wifi_run_returns_counts_and_enveloped_findings(tmp_path, monkeypatch):
     assert "02:00:00:00:00:02" not in serialised
 
 
+MEASURED_AP_NAME = "newton-test-lab"
+# The ESSID and ifname come from the measured capture; the "Access Point:"
+# line is the assumed iwinfo shape, not yet measured on a router.
+ASSUMED_IWINFO = (
+    'phy1-ap0  ESSID: "newton-test-lab"\n'
+    "          Access Point: 02:00:00:00:AB:C3\n"
+)
+
+
+def _measured_scan(bssid: str) -> str:
+    entry = {"bssid": bssid, "channel": 36, "signal": -40}
+    entry["ssid"] = MEASURED_AP_NAME
+    return json.dumps({"results": [entry]})
+
+
+def _run_measured(tmp_path, monkeypatch, scan_bssid: str, extra_uci: str = ""):
+    """Run the survey on the measured 25.12 wireless config of radio1."""
+    from blast_measured import CAPTURES
+
+    _write_inventory(tmp_path, monkeypatch, vantages=())
+    record = _wifi_request(interface="radio1")
+    _write_request(tmp_path, record)
+    _write_consent(tmp_path, record)
+    calls = _wifi_reads(
+        monkeypatch,
+        wireless=CAPTURES["uci-wireless"] + extra_uci,
+        wireless_status=CAPTURES["ubus-wireless-status"],
+        iwinfo=ASSUMED_IWINFO,
+        scan=_measured_scan(scan_bssid),
+    )
+    return server.newton_run_scan("router", REQUEST_ID), calls
+
+
+def test_wifi_run_finds_its_own_bssid_on_a_stock_router(tmp_path, monkeypatch):
+    """P9-WIFI-RUN-09: the AP's ifname comes from `network.wireless status`.
+
+    The measured 25.12 uci config has no ifname and no macaddr; the runtime
+    name phy1-ap0 appears only in the wireless status.  A stranger beaconing
+    the owner's exact name from another BSSID is then a same-name finding.
+    """
+    result, calls = _run_measured(tmp_path, monkeypatch, "02:00:00:00:00:01")
+
+    assert "iwinfo phy1-ap0 info" in calls
+    assert [f["rule"] for f in result["findings"]] == ["same_ssid_other_ap"]
+    scan = json.loads(result["scan"]["text"])
+    assert scan["same_name_check"] == "same-name-other-AP check ran"
+
+
+def test_wifi_run_does_not_flag_its_own_ap_in_upper_case(tmp_path, monkeypatch):
+    """P9-WIFI-RUN-10: a scan BSSID in upper case still matches the router's own."""
+    result, _calls = _run_measured(tmp_path, monkeypatch, "02:00:00:00:AB:C3")
+
+    assert result["findings"] == []
+    scan = json.loads(result["scan"]["text"])
+    assert scan["same_name_check"] == "same-name-other-AP check ran"
+
+
+def test_wifi_run_says_so_when_the_own_bssid_cannot_be_read(tmp_path, monkeypatch):
+    """P9-WIFI-RUN-11: an enabled AP whose BSSID is unreadable is not 'radio off'."""
+    from blast_measured import CAPTURES
+
+    _write_inventory(tmp_path, monkeypatch, vantages=())
+    record = _wifi_request(interface="radio1")
+    _write_request(tmp_path, record)
+    _write_consent(tmp_path, record)
+    _wifi_reads(
+        monkeypatch,
+        wireless=CAPTURES["uci-wireless"],
+        wireless_status=CAPTURES["ubus-wireless-status"],
+        iwinfo="",
+        scan=_measured_scan("02:00:00:00:00:01"),
+    )
+
+    result = server.newton_run_scan("router", REQUEST_ID)
+
+    scan = json.loads(result["scan"]["text"])
+    assert "radio is off" not in scan["same_name_check"]
+    assert "could not be read" in scan["same_name_check"]
+
+
 @pytest.mark.parametrize(
     ("payload", "seen"),
     [
@@ -785,7 +871,7 @@ def test_wifi_approve_prints_what_the_owner_is_agreeing_to(
     fp_path = tmp_path / "state" / "approval-fp" / "router"
     fp_path.parent.mkdir(parents=True)
     fp_path.write_text(f"v1 {fingerprint}\n")
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: passphrase)
+    monkeypatch.setattr(approve_openwrt, "_getpass", lambda prompt: passphrase)
     monkeypatch.setattr(
         approve.sys, "stdin", TerminalInput(f"approve {REQUEST_ID[:8]}\n")
     )
@@ -799,7 +885,10 @@ def test_wifi_approve_prints_what_the_owner_is_agreeing_to(
         "look-alike names only." in output
     )
     assert "the client lost its link for about 10 s" in output
-    assert "same-name-other-AP check unavailable while the radio is off" in output
+    assert (
+        "same-name-other-AP check runs only when the router reports its own BSSID"
+        in output
+    )
     assert "channel counts and look-alike network names only" in output
     saved = json.loads(
         (tmp_path / "state" / "scan-consents" / f"{REQUEST_ID}.json").read_text()

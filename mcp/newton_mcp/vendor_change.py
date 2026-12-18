@@ -60,6 +60,7 @@ from .adapters.vendor_write import (
     LintError,
     SessionSpec,
     StageResult,
+    capped_int,
     minutes_for,
     parse_lines,
     render_line,
@@ -172,6 +173,9 @@ _RELOAD_REFUSAL = (
 )
 _SAVED_REFUSAL = "running config differs from saved; save or discard first"
 _PENDING_REFUSAL = "a commit-confirm is already pending on this device"
+# A state that is neither "idle" nor "pending" was not read: the driver
+# refuses it as unread and never as a revert that is pending.
+_UNREAD_PENDING_REFUSAL = "the commit-confirm state of this device could not be read"
 _NO_CHANGES_REFUSAL = (
     "the candidate configuration is the same as the running one; nothing to change"
 )
@@ -229,8 +233,10 @@ def _preflight_refusal(snapshot: Snapshot) -> str | None:
         return _RELOAD_REFUSAL
     if not snapshot.saved_clean:
         return _SAVED_REFUSAL
-    if snapshot.pending != "idle":
+    if snapshot.pending == "pending":
         return _PENDING_REFUSAL
+    if snapshot.pending != "idle":
+        return _UNREAD_PENDING_REFUSAL
     return None
 
 
@@ -317,7 +323,7 @@ def _line_error(outputs: list[RunOut]) -> int | None:
         for line in output.stdout.splitlines():
             match = _LINE_ERROR_RE.fullmatch(line.rstrip())
             if match:
-                return int(match.group(1))
+                return capped_int(match.group(1))
     return None
 
 

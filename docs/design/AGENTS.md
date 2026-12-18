@@ -36,8 +36,8 @@ Open `docs/ROADMAP.md`: it names the released and planned releases. Do not start
    The AD recipe tools (`newton_ad_list_recipes`, `newton_ad_plan_recipe`, `newton_ad_apply_recipe`,
    `newton_ad_recipe_status`, `newton_ad_abort_recipe`) are allowed because an AD recipe is a reviewed file shipped
    with Newton, each of its steps is an AD write verb that arms its undo on the domain controller, and the owner
-   approves every step out of band with `newton-approve ad-recipe`; no tool approves a step. (The only exception is the lab-only,
-   feature-flagged `newton_raw_command`, read-only allowlist by default.)
+   approves every step out of band with `newton-approve ad-recipe`; no tool approves a step. (No raw-command tool ships,
+   and no tool or flag named `newton_raw_command` exists.)
 6. **Every write path arms device-side rollback first** and has a test proving the device reverts when
    confirm is withheld.
 7. **Verification uses a new session.** Never confirm based on the session that applied the change.

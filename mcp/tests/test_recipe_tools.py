@@ -526,7 +526,7 @@ def test_a_no_install_device_gets_preconditions_unchecked(recipe_file, monkeypat
     """A router Newton cannot install on gets the plan once the UCI path
     the recipe needs is read; the packages cannot be read there, and the
     result says what was not checked."""
-    from newton_mcp import noinstall_flow
+    from newton_mcp.openwrt import noinstall_flow
 
     calls = []
     reads = []
@@ -557,7 +557,7 @@ def test_a_no_install_device_is_refused_a_recipe_that_refuses_the_mode(
 ) -> None:
     """A recipe that refuses the no-install mode is refused BEFORE any
     device call: the device is never read and nothing is planned."""
-    from newton_mcp import noinstall_flow
+    from newton_mcp.openwrt import noinstall_flow
 
     (recipe_file / "refuses-no-install.toml").write_text(
         NO_INSTALL_REFUSING_RECIPE, encoding="utf-8"
@@ -588,7 +588,7 @@ def test_a_recipe_without_the_key_plans_as_today_on_a_no_install_device(
 ) -> None:
     """A recipe without the noinstall key routes exactly as today: the
     no-install flow plans it, as it always did."""
-    from newton_mcp import noinstall_flow
+    from newton_mcp.openwrt import noinstall_flow
 
     calls = []
     reads = []
@@ -644,7 +644,7 @@ def test_a_no_install_device_is_not_given_the_rule_it_cannot_run(
     suggests: ``newton-rules`` refuses a no-install device, so the result
     says the rules need the installed mode instead of handing out a
     command that cannot run."""
-    from newton_mcp import noinstall_flow
+    from newton_mcp.openwrt import noinstall_flow
 
     def fake_noinstall_plan(svc, device_name, uci_batch, window_s=180, **kwargs):
         return {"session_id": SID, "plan_hash": "0" * 64, "mode": "auto"}

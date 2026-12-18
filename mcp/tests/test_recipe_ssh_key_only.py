@@ -53,7 +53,7 @@ from exhelp import explained
 import newton_mcp.server as server
 from newton_mcp import probes
 from newton_mcp import recipes as recipes_mod
-from newton_mcp import touched
+from newton_mcp.openwrt import touched
 from newton_mcp.plan import compute_plan_hash
 from newton_mcp.recipes import RecipeError
 import release_answers
@@ -475,7 +475,7 @@ def test_a_no_install_device_is_refused_the_recipe(
     """Only the installed mode can leave a change armed and confirm it later, so
     this recipe is refused on a router Newton cannot install on, before any
     device call."""
-    from newton_mcp import noinstall_flow
+    from newton_mcp.openwrt import noinstall_flow
 
     def fail_if_called(self: Any, *args: Any, **kwargs: Any) -> Any:
         raise AssertionError("a recipe that requires a hold must not reach the device")

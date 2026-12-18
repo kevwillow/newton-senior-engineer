@@ -114,6 +114,9 @@ make_snapshot() {
 	local length actual size cap=104857600 archive tree_verify extra last entry_name component
 	local -a parts
 
+	if [[ -f $repo/.git ]]; then
+		die_inst "$repo is a git worktree (.git is a file); pass the main checkout, whose .git/objects holds the commit"
+	fi
 	object_dir=$(objdir_from_repo "$repo") || die_inst "$repo is not a valid git repository"
 	[[ $object_dir != *:* && $object_dir == "${object_dir//[[:cntrl:]]/}" ]] || die_inst "unsafe object directory path"
 	WORK=$(mktemp -d /root/.newton-bootstrap.XXXXXXXX) || die_inst "could not create a private work directory"

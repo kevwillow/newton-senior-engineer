@@ -408,7 +408,7 @@ def load_vantages(path: Path | None = None) -> dict[str, Vantage]:
         raise ScanError(message)
     try:
         data = tomllib.loads(inventory.read_text(encoding="utf-8"))
-    except (OSError, ValueError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, ValueError, tomllib.TOMLDecodeError, RecursionError) as exc:
         raise ScanError(f"invalid inventory: {exc}") from exc
     raw_vantages = data.get("vantages", {})
     if not isinstance(raw_vantages, dict):
@@ -556,7 +556,7 @@ def load_request(state: Path, request_id: str) -> dict[str, Any]:
         raise ScanError("scan request id must be 32 lowercase hexadecimal characters")
     try:
         value = json.loads(request_path(state, request_id).read_text(encoding="utf-8"))
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise ScanError("scan request not found or invalid") from exc
     if not isinstance(value, dict) or set(value) != REQUEST_KEYS:
         raise ScanError("scan request was modified or is invalid; plan it again")
@@ -602,8 +602,10 @@ def _validate_request_fields(value: dict[str, Any]) -> None:
     if (
         not isinstance(value.get("device"), str)
         or not NAME_RE.fullmatch(value["device"])
-        or value.get("kind") not in KINDS
-        or value.get("profile") not in PROFILES
+        or not isinstance(value.get("kind"), str)
+        or value["kind"] not in KINDS
+        or not isinstance(value.get("profile"), str)
+        or value["profile"] not in PROFILES
         or not isinstance(value.get("interface"), str)
         or not INTERFACE_RE.fullmatch(value["interface"])
         or not isinstance(value.get("vantage"), str)
@@ -758,7 +760,7 @@ def read_json(result: dict[str, Any], what: str) -> dict[str, Any]:
     body = _strip_flag_prefix_at_line_start(raw, envelope_module.FLAG_PREFIX)
     try:
         value = json.loads(body)
-    except (ValueError, json.JSONDecodeError) as exc:
+    except (ValueError, json.JSONDecodeError, RecursionError) as exc:
         raise ScanError(f"could not derive scan target from router {what}") from exc
     if not isinstance(value, dict):
         raise ScanError(f"could not derive scan target from router {what}")
@@ -861,7 +863,7 @@ def parse_wifi_results(text: str) -> list[dict[str, Any]]:
     """
     try:
         value = json.loads(text)
-    except (ValueError, json.JSONDecodeError) as exc:
+    except (ValueError, json.JSONDecodeError, RecursionError) as exc:
         raise ScanError(WIFI_ERROR_NOT_UNDERSTOOD) from exc
     if not isinstance(value, dict):
         raise ScanError(WIFI_ERROR_NOT_UNDERSTOOD)
@@ -1068,7 +1070,7 @@ def consume_consent(state: Path, request: dict[str, Any], device: str) -> dict[s
         value = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         raise ScanError(_consent_required(request_id)) from None
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, json.JSONDecodeError, RecursionError) as exc:
         raise ScanError(_invalid("it cannot be read")) from exc
     if not isinstance(value, dict) or set(value) != CONSENT_KEYS:
         raise ScanError(_invalid("its fields are not the fields of a consent"))
@@ -1107,6 +1109,21 @@ def consume_consent(state: Path, request: dict[str, Any], device: str) -> dict[s
             raise ScanError(f"scan consent was already used; {CONSENT_NEXT_STEP}") from None
         raise ScanError(_consent_required(request_id)) from None
     return value
+
+
+def restore_consent(state: Path, request_id: str) -> None:
+    """Give a used consent back when its scan never reached the vantage.
+
+    Phase 3 S2 (ruled 2026-12-15): the same rule as an OpenWrt approval on a
+    pre-router failure.  The next run checks the consent again in full, so
+    an expired one is still refused there.  A failed rename leaves the
+    consent used: the owner approves again, nothing runs unapproved.
+    """
+    path = consent_path(state, request_id)
+    try:
+        os.replace(path.with_suffix(".used"), path)
+    except OSError:
+        pass
 
 
 def run_vantage(

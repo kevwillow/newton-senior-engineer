@@ -47,6 +47,7 @@ import pytest
 from exhelp import make_explanation, record_fields_display, tier_explained
 
 import newton_mcp.approve as approve
+from newton_mcp.approve import screen as approve_screen
 import newton_mcp.server as server
 from newton_mcp import net_rules
 from newton_mcp.explanation import describe_claim
@@ -412,7 +413,8 @@ def test_rip04_01_a_no_install_device_with_a_rule_refuses_the_plan(tmp_path, mon
         plan(server.NewtonService())
     assert str(err.value) == (
         "network rules: quasar has rules, and Newton cannot run them in this mode; "
-        "nothing planned"
+        "nothing planned (rules: " + RULE_DNS["id"] + "; the owner drops one with "
+        "newton-rules remove quasar <id>)"
     )
 
 
@@ -555,7 +557,7 @@ def test_rip06_03_the_label_of_the_approval_text_is_escaped(tmp_path, monkeypatc
         "targets": ["10.0.0.1:22"],
     }
     monkeypatch.setattr(
-        approve, "_rule_labels", lambda rule_ids: {"r-no-admin": label}
+        approve_screen, "_rule_labels", lambda rule_ids: {"r-no-admin": label}
     )
     lines = approve._rule_lines([claim])
     assert len(lines) == 1

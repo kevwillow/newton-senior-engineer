@@ -6,7 +6,7 @@ A TIER scenario is a new scenario kind the lab runner learns:
 
 * it declares ``tier`` (``"standard" | "hardened" | "lockdown"``) instead
   of a literal ``batch`` string.  The runner hands the tier to
-  ``newton_mcp.tiers.split_tier`` which partitions the tier's .uci file
+  ``newton_mcp.openwrt.tiers.split_tier`` which partitions the tier's .uci file
   into probe-safe batches in manifest order; the runner then plans +
   applies every batch in turn (minting approval tokens when required,
   with the same BASEHASH/APPLYBASE check the normal path runs).
@@ -43,8 +43,8 @@ from unittest import mock
 import pytest
 
 import newton_lab_test as nl
-import newton_mcp.tiers as tiers
-import newton_mcp.touched as newton_touched
+import newton_mcp.openwrt.tiers as tiers
+import newton_mcp.openwrt.touched as newton_touched
 
 
 SID = "0123456789abcdef0123456789abcdef"

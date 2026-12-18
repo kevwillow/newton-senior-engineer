@@ -273,7 +273,14 @@ def _recursive_rm_args(args: list[str], after_cd: bool, fed: bool = False) -> bo
     return recursive and any(_system_target(a) or _unknowable_target(a, after_cd) for a in targets)
 
 
+# A console line buffer holds 4096 characters, and the guard's patterns
+# rescan a long line over and over, so a longer line is refused unjudged.
+MAX_COMMAND_CHARS = 4096
+
+
 def safe_command(command: str, approved: bool) -> str | None:
+    if len(command) > MAX_COMMAND_CHARS:
+        return f"refusing a command line that is too long (over {MAX_COMMAND_CHARS} characters)"
     if recursive_rm_of_system_dir(command):
         return "refusing hard-blocked destructive command"
     for rule in HARD_RULES:
@@ -652,6 +659,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.timeout <= 0 or (args.subcommand == "read" and args.seconds < 0):
         print("timeouts must be positive", file=sys.stderr)
         return 2
+    for flag, pattern in (("--prompt", args.prompt), ("--expect", getattr(args, "expect", None))):
+        if pattern:
+            try:
+                re.compile(pattern, re.M)
+            except re.error as exc:
+                print(f"{flag} is not a valid regular expression: {exc}", file=sys.stderr)
+                return 2
     capture_s = args.seconds if args.subcommand == "read" else args.wait if args.subcommand == "send" else 0
     if not 0 <= capture_s <= MAX_CAPTURE_S:
         print(f"--seconds and --wait must be between 0 and {MAX_CAPTURE_S}", file=sys.stderr)

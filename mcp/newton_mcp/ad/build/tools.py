@@ -51,7 +51,7 @@ def _find_run_of(digest: str) -> str | None:
             record = json.loads(path.read_text(encoding="utf-8"))
             if _plan.digest(record) != digest:
                 continue
-        except (OSError, ValueError, _plan.BuildPlanRefused):
+        except (OSError, ValueError, _plan.BuildPlanRefused, RecursionError):
             continue
         try:
             state = _approve._load_build_run_state(name)
@@ -114,7 +114,7 @@ def _plan_of(digest: str) -> Mapping[str, Any] | None:
             record = json.loads(path.read_text(encoding="utf-8"))
             if _plan.digest(record) == digest:
                 return record
-        except (OSError, ValueError, _plan.BuildPlanRefused):
+        except (OSError, ValueError, _plan.BuildPlanRefused, RecursionError):
             continue
     return None
 

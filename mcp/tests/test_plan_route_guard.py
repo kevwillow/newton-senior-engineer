@@ -20,7 +20,7 @@ import pytest
 from exhelp import explained
 
 import newton_mcp.server as server
-from newton_mcp import noinstall_flow
+from newton_mcp.openwrt import noinstall_flow
 from newton_mcp.server import NewtonError
 
 import noinstall_fakes
@@ -505,6 +505,86 @@ def test_noinstall_the_controller_address_is_looked_up_toward_the_https_host(
     result, _router, _state_dir = _ni_plan(tmp_path, monkeypatch, batch, device=device, lookups=lookups)
     assert not isinstance(result, NewtonError), result
     assert lookups == [expected]
+
+
+UNRELATED_ROUTE = (
+    "set network.m0=route\nset network.m0.target='172.16.6.0/24'\n"
+    "set network.m0.gateway='203.0.113.9'\n"
+)
+
+
+def test_noinstall_a_route_from_off_the_routers_networks_carries_the_route_note(
+    tmp_path, monkeypatch
+):
+    """Phase 3 D1b (ruled 2026-12-15): this machine's address is on none of
+    the router's networks, so NAT or a VPN may hide the address the router
+    sees: the plan warns and names the rollback window, and still plans."""
+    result, _router, _state_dir = _ni_plan(tmp_path, monkeypatch, UNRELATED_ROUTE)
+    assert not isinstance(result, NewtonError), result
+    assert result["route_note"] == noinstall_flow.ROUTE_NOTE.format(
+        controller="198.51.100.7", window=180
+    )
+    assert "198.51.100.7" in result["route_note"] and "180 seconds" in result["route_note"]
+
+
+@pytest.mark.parametrize("controller", ["10.109.0.50", "203.0.113.77"])
+def test_noinstall_a_route_from_a_routers_own_network_has_no_route_note(
+    tmp_path, monkeypatch, controller
+):
+    result, _router, _state_dir = _ni_plan(
+        tmp_path, monkeypatch, UNRELATED_ROUTE, controller=controller
+    )
+    assert not isinstance(result, NewtonError), result
+    assert "route_note" not in result
+
+
+def test_noinstall_a_loopback_controller_gets_the_route_note(tmp_path, monkeypatch):
+    """A router reached through a tunnel on this machine (https_host
+    127.0.0.1) sees another address: the router's own loopback network does
+    not count (cold review F2a)."""
+    dump = {"interface": [*DUMP["interface"], {
+        "interface": "loopback",
+        "ipv4-address": [{"address": "127.0.0.1", "mask": 8}],
+    }]}
+    result, _router, _state_dir = _ni_plan(
+        tmp_path, monkeypatch, UNRELATED_ROUTE, controller="127.0.0.1", dump=dump
+    )
+    assert not isinstance(result, NewtonError), result
+    assert "127.0.0.1" in result["route_note"]
+
+
+def test_noinstall_a_network_the_plan_adds_does_not_hide_the_route_note(
+    tmp_path, monkeypatch
+):
+    """The note is judged on the networks the router HAS: one the same
+    plan gives an interface is not one yet (cold review F2b)."""
+    batch = UNRELATED_ROUTE + (
+        "set network.lab2=interface\nset network.lab2.proto='static'\n"
+        "set network.lab2.device='eth9'\nset network.lab2.ipaddr='198.51.100.1/24'\n"
+    )
+    result, _router, _state_dir = _ni_plan(tmp_path, monkeypatch, batch)
+    assert not isinstance(result, NewtonError), result
+    assert "198.51.100.7" in result["route_note"]
+
+
+def test_noinstall_a_batch_without_a_route_has_no_route_note(tmp_path, monkeypatch):
+    result, _router, _state_dir = _ni_plan(tmp_path, monkeypatch, RESERVATION)
+    assert not isinstance(result, NewtonError), result
+    assert "route_note" not in result
+
+
+def test_noinstall_a_network_line_newton_cannot_parse_is_refused_before_any_record(
+    tmp_path, monkeypatch
+):
+    """Phase 3 D1a (ruled 2026-12-15): no-install has no unreadable-line step
+    of its own because Newton parses the batch itself; a network line it
+    cannot parse is refused there, before a write or a record."""
+    batch = f"set network.{'a' * 65}=route\nset network.{'a' * 65}.target='10.109.0.0/24'\n"
+    result, router, state = _ni_plan(tmp_path, monkeypatch, batch)
+    assert isinstance(result, NewtonError)
+    assert "the section name fails the UCI grammar" in str(result)
+    assert _writes(router) == []
+    _nothing_kept(state)
 
 
 # ---- a change the check cannot parse, and subnets the same plan gives an interface ----

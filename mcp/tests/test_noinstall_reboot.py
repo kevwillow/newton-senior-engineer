@@ -25,12 +25,13 @@ import pytest
 
 from newton_mcp import approval_proof
 from newton_mcp import approve
+from newton_mcp.approve import proof as approve_proof
 from newton_mcp import change_classes
 from newton_mcp import elicit_approval
-from newton_mcp import noinstall_flow
-from newton_mcp import owner_flow
-from newton_mcp import owner_records
-from newton_mcp import owner_script
+from newton_mcp.openwrt import noinstall_flow
+from newton_mcp.openwrt import owner_flow
+from newton_mcp.openwrt import owner_records
+from newton_mcp.openwrt import owner_script
 from newton_mcp.plan import compute_plan_hash
 
 import noinstall_answers
@@ -247,7 +248,7 @@ def test_the_terminal_shows_the_reboot_line_once(
     k = approve.derive_k(PASSPHRASE.encode("utf-8"), DEVICE)
     write_fingerprint(state, DEVICE, k)
     monkeypatch.setattr(
-        approve, "_getpass", lambda prompt: PASSPHRASE
+        approve_proof, "_getpass", lambda prompt: PASSPHRASE
     )
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {sid[:8]}\n"))
 
@@ -266,7 +267,7 @@ def test_the_terminal_says_what_it_cannot_check(
     state = _write_plan(tmp_path, monkeypatch, record, sid)
     k = approve.derive_k(PASSPHRASE.encode("utf-8"), DEVICE)
     write_fingerprint(state, DEVICE, k)
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: PASSPHRASE)
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: PASSPHRASE)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {sid[:8]}\n"))
 
     assert approve.main([sid]) == 0
@@ -284,7 +285,7 @@ def test_the_terminal_of_an_installed_plan_shows_no_reboot_line(
     state = _write_plan(tmp_path, monkeypatch, _installed_plan(record), sid)
     k = approve.derive_k(PASSPHRASE.encode("utf-8"), DEVICE)
     write_fingerprint(state, DEVICE, k)
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: PASSPHRASE)
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: PASSPHRASE)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {sid[:8]}\n"))
 
     assert approve.main([sid]) == 0

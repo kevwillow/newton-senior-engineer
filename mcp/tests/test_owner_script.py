@@ -27,8 +27,9 @@ from pathlib import Path
 
 import pytest
 
-from newton_mcp import owner_script, rpcd_txn
-from newton_mcp.owner_script import ScriptError, ScriptPlan
+from newton_mcp.openwrt import owner_script
+from newton_mcp.openwrt import rpcd_txn
+from newton_mcp.openwrt.owner_script import ScriptError, ScriptPlan
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "owner"
 
@@ -250,6 +251,28 @@ def test_a_removed_line_is_caught():
     """A missing line is refused."""
     data = (FIXTURES / "apply.sh").read_bytes()
     edited = data.replace(b"umask 077\n", b"")
+    with pytest.raises(ScriptError):
+        owner_script.parse_script(edited)
+
+
+@pytest.mark.parametrize("name", ["apply.sh", "restore.sh"])
+@pytest.mark.parametrize(
+    "line, written",
+    [
+        (b"WINDOW=180\n", b"WINDOW=0180\n"),
+        (b"WINDOW=180\n", b"WINDOW=00180\n"),
+        (b"undo timer of 180 s.\n", b"undo timer of 0180 s.\n"),
+        (b"in those 180 s,", b"in those 0180 s,"),
+    ],
+)
+def test_a_window_with_a_leading_zero_is_refused(name, line, written):
+    """The script names its window as Newton writes it, with no leading
+    zero, in the variable and in both header lines.  The router's shell
+    reads 0180 in $((WINDOW + 120)) as an octal number, so a script that
+    says 0180 is not the script of a 180 s plan."""
+    data = (FIXTURES / name).read_bytes()
+    edited = data.replace(line, written)
+    assert edited != data
     with pytest.raises(ScriptError):
         owner_script.parse_script(edited)
 

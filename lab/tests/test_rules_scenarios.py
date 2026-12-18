@@ -25,7 +25,7 @@ from unittest import mock
 import pytest
 
 import newton_lab_test as nl
-from newton_mcp import client_checks
+from newton_mcp.openwrt import client_checks
 from newton_mcp import explanation
 
 LAB_DIR = Path(__file__).resolve().parent.parent

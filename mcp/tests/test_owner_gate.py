@@ -21,8 +21,8 @@ from pathlib import Path
 import pytest
 
 import newton_mcp.server as server
-from newton_mcp import noinstall_read
-from newton_mcp import owner_verify
+from newton_mcp.openwrt import noinstall_read
+from newton_mcp.openwrt import owner_verify
 
 from noinstall_answers import data
 from noinstall_fakes import FakeRouter
@@ -129,7 +129,7 @@ def test_the_read_the_plan_and_the_list_work_on_a_no_install_device(
 
 
 def _tree(name: str) -> ast.Module:
-    return ast.parse((PACKAGE / name).read_text(encoding="utf-8"))
+    return ast.parse((PACKAGE / "openwrt" / name).read_text(encoding="utf-8"))
 
 
 def _identifiers(tree: ast.Module):
@@ -254,7 +254,10 @@ def test_a_failing_read_back_never_writes(tmp_path) -> None:
 
 def test_the_package_never_mentions_luci_uploads() -> None:
     """Nothing in the package writes to the router's upload directory."""
-    for path in sorted(PACKAGE.glob("*.py")):
+    # the top-level modules and the subpackages the refactor moved them into
+    for path in sorted(
+        p for d in (PACKAGE, PACKAGE / "service", PACKAGE / "openwrt", PACKAGE / "approve") for p in d.glob("*.py")
+    ):
         text = path.read_text(encoding="utf-8")
         assert "luci-uploads" not in text, path.name
         assert "cgi-io" not in text, path.name

@@ -322,7 +322,8 @@ def check_param_pattern(
         _refuse(platform, f"slot {slot}: parameter pattern shape is invalid", getter_id)
     try:
         compiled = re.compile(pattern)
-    except re.error:
+    except (re.error, OverflowError, RecursionError):
+        # A repeat count past the C int range raises OverflowError, not re.error.
         _refuse(platform, f"slot {slot}: parameter pattern does not compile", getter_id)
     if any(compiled.fullmatch(probe) is not None for probe in _PARAM_PROBES):
         _refuse(platform, f"slot {slot}: parameter pattern admits an unsafe probe", getter_id)
@@ -535,7 +536,7 @@ def _validate_row(
             _refuse(platform, "error marker length must be from 1 through 200", getter_id)
         try:
             own_markers.append(re.compile(marker))
-        except re.error:
+        except (re.error, OverflowError, RecursionError):
             _refuse(platform, "error marker does not compile", getter_id)
 
     why = row["why"]
@@ -601,7 +602,7 @@ def load_getters(platform: str, path: Path | None = None) -> dict[str, Getter]:
         _refuse(platform, "getter file is not UTF-8")
     try:
         data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+    except (tomllib.TOMLDecodeError, ValueError, RecursionError):
         _refuse(platform, "getter file is not valid TOML")
 
     if set(data) != _TOP_ALLOWED_KEYS:

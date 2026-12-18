@@ -490,7 +490,8 @@ def test_a_stored_placeholder_record_with_a_dropped_step_is_refused_at_apply(env
 
 
 def test_plan_tier_requires_the_same_fields_and_names_the_expected_count(env, monkeypatch):
-    from newton_mcp import explanation as ex, tiers
+    from newton_mcp import explanation as ex
+    from newton_mcp.openwrt import tiers
 
     tmp, calls = env
     monkeypatch.setattr(server.NewtonService, "read", release_answers.fake_read())

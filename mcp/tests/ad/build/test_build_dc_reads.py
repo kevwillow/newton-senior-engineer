@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 
 from newton_mcp import approve
+from newton_mcp.approve import ad_build as approve_build
 from newton_mcp.ad.build import checkpoint, plan, transport
 from newton_mcp.ad.build import config as build_config
 from test_build_approve import (  # type: ignore[import-not-found]
@@ -331,7 +332,7 @@ DC1_GENID = "msDS-GenerationId on CN=DC1,OU=Domain Controllers,DC=ad,DC=example,
 
 
 def _approve_dc_stage(monkeypatch: pytest.MonkeyPatch, fake: ReadTransport, reads: transport.HelperDcReads) -> int:
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: PASSPHRASE)
+    monkeypatch.setattr(approve_build, "_getpass", lambda prompt: PASSPHRASE)
     monkeypatch.setattr("sys.stdin", io.StringIO(f"approve {PLAN_ID[:8]}\n"))
     assert approve.approve_ad_build(PLAN_ID, now=datetime(2026, 12, 31, 22, tzinfo=timezone.utc)) == 0
     monkeypatch.setattr("sys.stdin", io.StringIO(f"approve stage 3 of {PLAN_ID[:8]}\n"))

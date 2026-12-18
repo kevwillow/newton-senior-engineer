@@ -29,6 +29,7 @@ from pathlib import Path
 import pytest
 
 import newton_mcp.approve as approve
+from newton_mcp.approve import openwrt as approve_openwrt
 import newton_mcp.envelope as envelope
 import newton_mcp.redact as redact
 import newton_mcp.scans as scans
@@ -525,7 +526,7 @@ def test_approve_scan_screen_prints_target_source_line(tmp_path, monkeypatch, ca
     _write_inventory(tmp_path, monkeypatch, vantages=(("outside-a", "outside"),))
     record = _outside_request(target="198.51.100.9")
     _write_request(tmp_path, record)
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: pytest.fail("getpass must not be called"))
+    monkeypatch.setattr(approve_openwrt, "_getpass", lambda prompt: pytest.fail("getpass must not be called"))
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput("no\n"))
     assert approve.main([REQUEST_ID]) == 1
     out = capsys.readouterr().out

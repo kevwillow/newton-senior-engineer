@@ -289,3 +289,16 @@ def test_install_needs_the_full_commit_id(tmp_path):
     rc, out, err = go(fr, boot, "/src", cid, "install " + cid)
     assert rc == 0, (rc, out, err)
     assert "SNAPSHOT-INSTALLER" in out, out
+
+
+def test_a_git_worktree_is_refused_with_the_cause_and_the_fix(tmp_path):
+    fr = FakeRoot(tmp_path)
+    boot = fr.install_bootstrap()
+    cid, _ = make_repo(fr.stage / "src")
+    wt = fr.stage / "wt"
+    wt.mkdir()
+    (wt / ".git").write_text("gitdir: /src/.git/worktrees/wt\n")
+    rc, out, err = go(fr, boot, "/wt", cid, "install " + cid)
+    assert rc == 1, (rc, out, err)
+    assert "git worktree" in err and "main checkout" in err, err
+    assert "SNAPSHOT-INSTALLER" not in out, out

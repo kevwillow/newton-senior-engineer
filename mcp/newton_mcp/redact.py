@@ -23,6 +23,7 @@ import re
 import secrets as _secrets
 import stat
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -330,6 +331,28 @@ URL_USERINFO_RE = re.compile(
 JSON_PREFIX_RE = re.compile(r'"(?P<name>[A-Za-z0-9_-]+)"\s*:\s*')
 
 
+_LINE_ENDING_RE = re.compile(r"(?:\r\n|[\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029])\Z")
+
+
+def _physical_lines(text: str) -> list[tuple[str, str]]:
+    """The lines of the text, each as (body, ending), split at every break
+    str.splitlines knows (a lone CR, a form feed, U+2028 and the others).
+
+    The ending is kept out of the body: a line pass that took a lone break
+    into the value it replaced glued the next part of the line to the
+    placeholder, which a second pass redacted again (found by fuzzing).
+    Split at newlines only, a part after a lone break was judged mid-line
+    and a quoted value there was redacted only to its closing quote (found
+    by review).
+    """
+    out = []
+    for physical in text.splitlines(keepends=True):
+        m = _LINE_ENDING_RE.search(physical)
+        cut = m.start() if m else len(physical)
+        out.append((physical[:cut], physical[cut:]))
+    return out
+
+
 def _line_end(text: str, start: int) -> tuple[int, str]:
     pos = text.find("\n", start)
     if pos < 0:
@@ -501,9 +524,8 @@ def _redact_file_form(text: str, key: bytes, placeholder_fmt: str) -> str:
 
 def _redact_kv_lines(text: str, key: bytes, placeholder_fmt: str) -> str:
     out: list[str] = []
-    for physical in text.splitlines(keepends=True):
-        ending = "\r\n" if physical.endswith("\r\n") else ("\n" if physical.endswith("\n") else "")
-        line = physical[:-len(ending)] if ending else physical
+    for line, ending in _physical_lines(text):
+        physical = line + ending
         m = KV_LINE_RE.match(line)
         if not m or not (
             _looks_like_secret_option(m.group("name")) or _is_allow_switch_name(m.group("name"))
@@ -525,9 +547,8 @@ def _redact_kv_lines(text: str, key: bytes, placeholder_fmt: str) -> str:
 
 def _redact_colon_lines(text: str, key: bytes, placeholder_fmt: str) -> str:
     out: list[str] = []
-    for physical in text.splitlines(keepends=True):
-        ending = "\r\n" if physical.endswith("\r\n") else ("\n" if physical.endswith("\n") else "")
-        line = physical[:-len(ending)] if ending else physical
+    for line, ending in _physical_lines(text):
+        physical = line + ending
         m = COLON_LINE_RE.match(line)
         if not m or not (
             _is_catalog_secret_name(m.group("name"))
@@ -692,11 +713,21 @@ def _redact_colon_anywhere(text: str, key: bytes, placeholder_fmt: str) -> str:
 
 
 def _scan_json_string(text: str, pos: int) -> tuple[int, str, bool]:
+    """Scan the JSON string that opens at text[pos].
+
+    The string may run over newlines (a broken value is redacted whole,
+    fail closed), but a quote that opens a member name ('"psk":') does not
+    close it: the string ends, unclosed, just before that quote, so the
+    member is judged on its own.  Read as a close, that quote hid the
+    member and its value was shown.
+    """
     i = pos + 1
     while i < len(text):
         if text[i] == "\\":
             i += 2
         elif text[i] == '"':
+            if JSON_PREFIX_RE.match(text, i):
+                return i, text[pos + 1:i], False
             return i + 1, text[pos + 1:i], True
         else:
             i += 1
@@ -704,6 +735,19 @@ def _scan_json_string(text: str, pos: int) -> tuple[int, str, bool]:
 
 
 _JSON_SCALAR_RE = re.compile(r"[^\s,}\]]+")
+_JSON_NAME_END_RE = re.compile(r"\s*:")
+# what may follow a JSON string or bare value on its line; anything else (a
+# colon, a member name, other text) makes the value malformed, and the rest
+# of its line goes with it up to the next secret name (_json_colon_cut)
+_JSON_VALUE_END_OK_RE = re.compile(r"[ \t]*(?:[,}\]\r\n]|\Z)")
+_JSON_BLANKS_RE = re.compile(r"[ \t]*")
+
+
+def _placeholder_then_member(text: str, end: int) -> bool:
+    """A placeholder value followed, glued on or after blanks, by the next
+    member's name: the redactor's own output, which must stay as it is so a
+    second round changes nothing (found by a timing test)."""
+    return bool(JSON_PREFIX_RE.match(text, _JSON_BLANKS_RE.match(text, end).end()))
 
 
 def _scan_json_container(text: str, pos: int) -> int:
@@ -734,9 +778,77 @@ def _scan_json_container(text: str, pos: int) -> int:
     return n
 
 
+def _json_resume(text: str, end: int) -> int:
+    """Where the member search goes on after a value that ends at `end`.
+
+    A closing quote can also open the next member's name ('""key":'), so
+    the search starts again on it; started after it, that member was never
+    seen and its value was shown.
+    """
+    return end - 1 if end > 0 and text[end - 1] == '"' else end
+
+
+def _is_json_secret_member(name: str) -> bool:
+    return (
+        _looks_like_secret_option(name)
+        or _is_header_only_secret_name(name)
+        or _is_allow_switch_name(name)
+    )
+
+
+def _secret_member_within(text: str, start: int, stop: int) -> int:
+    """The start of the first secret member name ('"psk":') that begins in
+    text[start:stop], or stop when none does."""
+    i = start
+    while True:
+        m = JSON_PREFIX_RE.search(text, i)
+        if not m or m.start() >= stop:
+            return stop
+        if _is_json_secret_member(m.group("name")):
+            return m.start()
+        i = m.start() + 1
+
+
+def _json_colon_cut(text: str, pos: int, end: int, line_end_at: Callable[[int], int]) -> int:
+    """Where a malformed value (text[pos:end], with a colon or other text
+    after it) stops being redacted.
+
+    The value may be the next member's name or this member's value, so the
+    rest of the line its end is on goes with it; but a secret member name
+    inside that rest ends the cut, so the member is judged on its own and a
+    value of it on the next line is still redacted (found by review).  When
+    the value is itself a secret member's name whose value is on a later
+    line, or is a string that runs past this line, the cut runs to the end
+    of that line or string (found by fuzzing).
+    """
+    stop = line_end_at(end)
+    own = JSON_PREFIX_RE.match(text, pos)
+    if own and _is_json_secret_member(own.group("name")):
+        if own.end() > stop:
+            stop = line_end_at(own.end())
+        if text.startswith('"', own.end()):
+            # its value is a string that opens on this line: if it runs on
+            # past the line end (or never closes), the cut runs with it
+            string_end = _scan_json_string(text, own.end())[0]
+            if string_end > stop:
+                stop = line_end_at(string_end)
+    return _secret_member_within(text, end, stop)
+
+
 def _redact_json(text: str, key: bytes, placeholder_fmt: str) -> str:
     out: list[str] = []
     cursor = 0
+    known_end = -1
+
+    def line_end_at(i: int) -> int:
+        # positions only move forward, so the last line end found holds
+        # until a position passes it; found again for every value, a long
+        # line made the pass quadratic (found by a timing test)
+        nonlocal known_end
+        if i > known_end:
+            known_end = _line_end(text, i)[0]
+        return known_end
+
     search_at = 0
     while True:
         m = JSON_PREFIX_RE.search(text, search_at)
@@ -744,11 +856,7 @@ def _redact_json(text: str, key: bytes, placeholder_fmt: str) -> str:
             out.append(text[cursor:])
             break
         name = m.group("name")
-        if not (
-            _looks_like_secret_option(name)
-            or _is_header_only_secret_name(name)
-            or _is_allow_switch_name(name)
-        ):
+        if not _is_json_secret_member(name):
             search_at = m.end()
             continue
         pos = m.end()
@@ -756,8 +864,18 @@ def _redact_json(text: str, key: bytes, placeholder_fmt: str) -> str:
         raw = ""
         if pos < len(text) and text[pos] == '"':
             end, raw, closed = _scan_json_string(text, pos)
-            if PLACEHOLDER_RE.fullmatch(raw) and closed:
-                search_at = end
+            if closed and not (
+                _JSON_VALUE_END_OK_RE.match(text, end)
+                or (PLACEHOLDER_RE.fullmatch(raw) and _placeholder_then_member(text, end))
+            ):
+                # a string with a colon (or other text) after it on its line
+                # may name the next member, or be this one's value: either
+                # way the rest of the line is redacted, so neither reading
+                # shows a value
+                end = _json_colon_cut(text, pos, end, line_end_at)
+                raw = text[pos:end]
+            elif PLACEHOLDER_RE.fullmatch(raw) and closed:
+                search_at = _json_resume(text, end)
                 continue
         elif pos < len(text) and text[pos] in "[{":
             end = _scan_json_container(text, pos)
@@ -768,18 +886,29 @@ def _redact_json(text: str, key: bytes, placeholder_fmt: str) -> str:
             # partially emitted JSON before a parser can validate it.
             scalar = _JSON_SCALAR_RE.match(text, pos)
             if scalar:
-                end = scalar.end()
-                raw = scalar.group(0)
+                # a malformed scalar can run into the next secret member's
+                # name; it ends there, so that member is judged on its own
+                # (found by fuzzing)
+                end = _secret_member_within(text, pos + 1, scalar.end())
+                raw = text[pos:end]
         if end is None:
             search_at = m.end()
             continue
+        if _JSON_NAME_END_RE.match(text, end) or (
+            raw and raw[0] not in "[{" and not _JSON_VALUE_END_OK_RE.match(text, end)
+        ):
+            # any value with a colon after it on its line, or a bare value
+            # with other text after it: the rest of the line is redacted
+            # with it, as for a string above
+            end = _json_colon_cut(text, pos, end, line_end_at)
+            raw = text[pos:end]
         if _is_allow_switch_name(name) and _allow_switch_value_shown(raw):
-            search_at = end
+            search_at = _json_resume(text, end)
             continue
         fp = fingerprint(f"json:{name}", raw, key)
         out.append(text[cursor:m.start()] + f'"{name}": "{_placeholder(placeholder_fmt, fp)}"')
         cursor = end
-        search_at = end
+        search_at = _json_resume(text, end)
     return "".join(out)
 
 
@@ -842,10 +971,30 @@ def _redact_wireguard(text: str, key: bytes, placeholder_fmt: str) -> str:
 
 # ---- main entry points -----------------------------------------------------
 
+#: The most times the passes run over one text (see redact_text).
+MAX_ROUNDS = 4
+
+
 def redact_text(text: str, key: bytes | None = None, *, placeholder_fmt: str = "<redacted:{fp}>") -> str:
-    """Redact secrets in OpenWrt-style text without exposing intermediate data."""
+    """Redact secrets in OpenWrt-style text without exposing intermediate data.
+
+    The passes run again until the text stops changing (at most MAX_ROUNDS
+    times): one pass's placeholder can make the text around it read as a
+    new secret form (found by fuzzing), and the result must be one a second
+    call leaves as it is.
+    """
     if key is None:
         key = get_key()
+    for _ in range(MAX_ROUNDS):
+        redacted = _redact_once(text, key, placeholder_fmt)
+        if redacted == text:
+            break
+        text = redacted
+    return text
+
+
+def _redact_once(text: str, key: bytes, placeholder_fmt: str) -> str:
+    """One run of every pass, in order."""
     text = _redact_pem(text, key, placeholder_fmt)
     text = _redact_dotted(text, key, placeholder_fmt)
     text = _redact_file_form(text, key, placeholder_fmt)

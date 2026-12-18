@@ -447,6 +447,17 @@ def test_uac_clear_refuses_a_bit_that_is_not_set() -> None:
     assert caught.value.code == "denied"
 
 
+@pytest.mark.parametrize("field", ["before", "after"])
+@pytest.mark.parametrize("image", [0, 4260352, None, "uac", ["uac"], True])
+def test_an_image_that_is_not_an_object_is_refused(field: str, image: Any) -> None:
+    """A before or after image that is not an object is a schema refusal,
+    as the Samba helper answers, never a TypeError (found by fuzzing)."""
+    with pytest.raises(request.RequestRefused) as caught:
+        request.parse_request(raw(**{field: image}))
+
+    assert caught.value.code == "schema"
+
+
 def test_uac_clear_refuses_an_after_image_that_keeps_the_bit() -> None:
     """The after-image is the before-image without the bit."""
     with pytest.raises(request.RequestRefused) as caught:

@@ -24,7 +24,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import probes, tiers
+from . import probes
+from .openwrt import tiers
 from . import envelope as envelope_module
 from . import receipts as _receipts
 from .adapters.getters import enabled_getters

@@ -92,7 +92,7 @@ def write_inventory(tmp_path, *, text=INVENTORY):
     return inventory
 
 
-def run_rules(tmp_path, *args, inventory=True, env_extra=None):
+def run_rules(tmp_path, *args, inventory=True, env_extra=None, interpreter=None):
     env = os.environ.copy()
     if inventory:
         if isinstance(inventory, bool):
@@ -103,7 +103,7 @@ def run_rules(tmp_path, *args, inventory=True, env_extra=None):
     if env_extra:
         env.update(env_extra)
     return subprocess.run(
-        [sys.executable, str(RULES), *args],
+        [interpreter or sys.executable, str(RULES), *args],
         text=True,
         capture_output=True,
         env=env,
@@ -699,3 +699,100 @@ def test_nr20_37_a_comment_copy_that_cannot_be_written_refuses_the_write(tmp_pat
     rc = mod.main(["add", "pulsar", "r-two", "iot", "dns"])
     assert rc == 1
     assert path.read_text() == before
+
+
+# ---- argv and file edge cases: a refusal line, never a traceback ----------------
+
+
+SYSTEM_PYTHON = "/usr/bin/python3"
+
+
+@pytest.mark.skipif(not os.access(SYSTEM_PYTHON, os.X_OK), reason="no system python3")
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("add", "x", "--", "--", "--", "--"),
+        ("add", "--", "--", "--", "--", "--", "--"),
+    ],
+)
+def test_nr25_01_a_double_dash_value_is_refused_not_a_traceback(tmp_path, args):
+    # the script runs under the system python3 (its shebang); only some
+    # python versions hand a list to the handlers for "--", so the test
+    # uses that interpreter and not the one that runs the gate
+    result = run_rules(tmp_path, *args, interpreter=SYSTEM_PYTHON)
+    assert "Traceback" not in result.stderr, result.stderr
+    assert result.returncode in (1, 2), result.stderr
+    assert not rules_path(tmp_path).exists()
+
+
+def test_nr25_02_a_zone_name_that_is_a_list_is_refused_not_a_traceback(tmp_path):
+    text = INVENTORY.replace('zones = [{ name = "iot", src = "10.0.0.50", canary = "10.0.0.1:53" }]\ncheck_targets',
+                             'zones = [{ name = ["iot"] }]\ncheck_targets', 1)
+    assert text != INVENTORY
+    result = add(tmp_path, "pulsar", "r-one", "iot", "dns", inventory=write_inventory(tmp_path, text=text))
+    assert "Traceback" not in result.stderr, result.stderr
+    assert result.returncode == 1
+    assert result.stderr.startswith("newton-rules: ")
+
+
+def test_nr25_03_a_deeply_nested_inventory_is_refused_not_a_traceback(tmp_path):
+    text = "[devices.pulsar]\nx = " + "[" * 2000 + "]" * 2000 + "\n"
+    result = add(tmp_path, "pulsar", "r-one", "iot", "dns", inventory=write_inventory(tmp_path, text=text))
+    assert "Traceback" not in result.stderr, result.stderr
+    assert result.returncode == 1
+    assert result.stderr.startswith("newton-rules: ")
+
+
+def test_nr25_04_a_deeply_nested_rules_file_is_refused_not_a_traceback(tmp_path):
+    write_inventory(tmp_path)
+    path = rules_path(tmp_path)
+    path.write_text("[[rule]]\nx = " + "[" * 2000 + "]" * 2000 + "\n")
+    path.chmod(0o600)
+    result = run_rules(tmp_path, "list")
+    assert "Traceback" not in result.stderr, result.stderr
+    assert result.returncode == 1
+    assert result.stderr.startswith("newton-rules: ")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_nr25_05_an_unwritable_directory_is_refused_not_a_traceback(tmp_path):
+    inventory = write_inventory(tmp_path)
+    tmp_path.chmod(0o500)
+    try:
+        result = add(tmp_path, "pulsar", "r-one", "iot", "dns", inventory=inventory)
+    finally:
+        tmp_path.chmod(0o700)
+    assert "Traceback" not in result.stderr, result.stderr
+    assert result.returncode == 1
+    assert result.stderr.startswith("newton-rules: ")
+    assert not rules_path(tmp_path).exists()
+
+
+# ---- add refuses a device whose plans cannot run network rules --------------------
+
+VENDOR_INVENTORY = INVENTORY + """
+[devices.vy1]
+platform = "vyos"
+host = "192.0.2.20"
+user = "vyos"
+known_hosts = "/tmp/synthetic-vy1.hosts"
+vendor_write = true
+
+[devices.dc1]
+platform = "samba-ad"
+host = "192.0.2.30"
+user = "newton"
+known_hosts = "/tmp/synthetic-dc1.hosts"
+"""
+
+
+@pytest.mark.parametrize("device", ["vy1", "dc1"])
+def test_nr26_01_add_refuses_a_device_that_is_not_an_openwrt_router(tmp_path, device):
+    inventory = write_inventory(tmp_path, text=VENDOR_INVENTORY.replace(
+        'devices = ["pulsar"]\nzones = [{ name = "iot", src = "10.0.0.50"',
+        f'devices = ["pulsar", "{device}"]\nzones = [{{ name = "iot", src = "10.0.0.50"', 1))
+    result = add(tmp_path, device, "r-dns", "iot", "dns", inventory=inventory)
+    assert result.returncode == 1, result.stdout
+    assert "only on OpenWrt" in result.stderr
+    assert "platform" in result.stderr
+    assert not rules_path(tmp_path).exists()

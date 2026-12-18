@@ -66,7 +66,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from . import redact as _redact
 from .adapters import vendor_write
-from .client_checks import CLIENT_KINDS, MAX_TARGETS, is_client_claim
+from .openwrt.client_checks import CLIENT_KINDS, MAX_TARGETS, is_client_claim
 from .net_rules import MAX_RULES_PER_DEVICE, RULE_ID_RE
 from .probes import PROBE_NAMES, validate_probes
 from .scans import ZONE_RE
@@ -662,12 +662,17 @@ def _safe_name(part: Any) -> str:
     return text if re.fullmatch(r"[A-Za-z0-9_]{1,32}", text) else "?"
 
 
+_CONTROL_RE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
 def _describe(error: ValidationError) -> str:
     """Field and rule only.  Pydantic's ``input`` (the agent's text) is dropped."""
     seen: list[str] = []
     for item in error.errors(include_input=False, include_url=False, include_context=False):
         where = ".".join(_safe_name(p) for p in item["loc"])
-        message = item["msg"]
+        # the message can quote a tag the agent sent: no control byte of it
+        # reaches the model or the owner's screen
+        message = _CONTROL_RE.sub(" ", item["msg"])
         if message.startswith("Value error, "):
             message = message[len("Value error, "):]
         # a rule text can only be one of ours or pydantic's fixed wording

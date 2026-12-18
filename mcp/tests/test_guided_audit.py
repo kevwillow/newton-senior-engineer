@@ -321,20 +321,19 @@ def test_tool_registration_schema_list_and_audit_log_are_pinned(
     assert len(server.TOOL_NAMES) == 36
     assert "newton_guided_audit" in server.TOOL_NAMES
 
-    from mcp.shared.memory import create_connected_server_and_client_session
+    from mcp_client import connected_client
 
     async def listed():
-        async with create_connected_server_and_client_session(
-            server.mcp._mcp_server
+        async with connected_client(
+            server.mcp
         ) as session:
-            await session.initialize()
             return await session.list_tools()
 
     response = asyncio.run(listed())
     assert {tool.name for tool in response.tools} == server.TOOL_NAMES
     tool = next(tool for tool in response.tools if tool.name == "newton_guided_audit")
-    assert set(tool.inputSchema["properties"]) == {"device"}
-    assert set(tool.inputSchema.get("required", [])) == {"device"}
+    assert set(tool.input_schema["properties"]) == {"device"}
+    assert set(tool.input_schema.get("required", [])) == {"device"}
     assert "untrusted-device-data" in tool.description
 
     result = server.newton_guided_audit("quasar")

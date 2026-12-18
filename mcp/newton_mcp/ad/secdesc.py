@@ -29,7 +29,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .values import guid_from_bytes, sid_from_bytes
+from .values import MAX_SUB_AUTHORITIES, guid_from_bytes, sid_from_bytes
 
 
 # The rights the checks compare against.
@@ -176,6 +176,8 @@ def _read_sid(data: bytes, offset: int, end: int) -> tuple[str, int]:
     if offset < 0 or offset + 2 > end or end > len(data):
         raise _invalid("an offset is outside the descriptor")
     count = data[offset + 1]
+    if count > MAX_SUB_AUTHORITIES:
+        raise _invalid("the sid is malformed")
     stop = offset + 8 + 4 * count
     if stop > end:
         raise _invalid("the sid is malformed")
@@ -186,8 +188,13 @@ def _read_sid(data: bytes, offset: int, end: int) -> tuple[str, int]:
     return text, stop
 
 
-def _read_ace(data: bytes, offset: int) -> tuple[Ace | UnknownAce, int]:
-    """The ACE at an offset and the offset just after it."""
+def _read_ace(
+    data: bytes, offset: int, limit: int
+) -> tuple[Ace | UnknownAce, int]:
+    """The ACE at an offset and the offset just after it.
+
+    The ACE may not run past ``limit``, the end of its ACL.
+    """
     if offset < 0 or offset + 4 > len(data):
         raise _invalid("an offset is outside the descriptor")
     ace_type = data[offset]
@@ -196,7 +203,7 @@ def _read_ace(data: bytes, offset: int) -> tuple[Ace | UnknownAce, int]:
     if size < 4:
         raise _invalid("the ace is malformed")
     end = offset + size
-    if end > len(data):
+    if end > limit:
         raise _invalid("the ace is malformed")
     if ace_type not in (
         ACCESS_ALLOWED_ACE,
@@ -265,7 +272,7 @@ def _read_acl(data: bytes, offset: int) -> tuple[Ace | UnknownAce, ...]:
     for _ in range(ace_count):
         if cursor >= end:
             raise _invalid("the acl is malformed")
-        ace, cursor = _read_ace(data, cursor)
+        ace, cursor = _read_ace(data, cursor, end)
         aces.append(ace)
     return tuple(aces)
 

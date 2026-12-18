@@ -21,6 +21,9 @@ import harness
 import pytest
 
 from newton_mcp import approve
+from newton_mcp.approve import ad_recipe as approve_recipe
+from newton_mcp.approve import ad_change as approve_change
+from newton_mcp.approve import terminal as approve_terminal
 from newton_mcp.ad.write import plan, recipe, recipe_apply, request, store
 from newton_mcp.ad.write import transport
 
@@ -293,10 +296,10 @@ def _one_sitting(
             the_dc.knows(txid)
 
     terminal.after_passphrase = learn
-    monkeypatch.setattr(approve, "_confirm_typed", terminal.typed)
-    monkeypatch.setattr(approve, "_getpass", terminal.getpass)
+    monkeypatch.setattr(approve_recipe, "_confirm_typed", terminal.typed)
+    monkeypatch.setattr(approve_change, "_getpass", terminal.getpass)
     monkeypatch.setattr(
-        approve,
+        approve_recipe,
         "_read_the_typed_line",
         second if second is not None else terminal.second,
     )
@@ -556,12 +559,12 @@ def test_the_one_sitting_forbids_the_core_dump_before_the_passphrase(
         dc.knows(str(parent["steps"][0]["txid"]))
         return OWNER_PHRASE
 
-    monkeypatch.setattr(approve, "_set_the_core_limit", core_limit)
-    monkeypatch.setattr(approve, "_set_the_dumpable", dumpable)
-    monkeypatch.setattr(approve, "_getpass", getpass)
-    monkeypatch.setattr(approve, "_confirm_typed", lambda expected: None)
+    monkeypatch.setattr(approve_terminal, "_set_the_core_limit", core_limit)
+    monkeypatch.setattr(approve_terminal, "_set_the_dumpable", dumpable)
+    monkeypatch.setattr(approve_change, "_getpass", getpass)
+    monkeypatch.setattr(approve_recipe, "_confirm_typed", lambda expected: None)
     monkeypatch.setattr(
-        approve, "_read_the_typed_line", lambda timeout: f"approve stage 2 of {recipe_id[:8]}"
+        approve_recipe, "_read_the_typed_line", lambda timeout: f"approve stage 2 of {recipe_id[:8]}"
     )
 
     ok, refusal = approve.approve_ad_recipe_one_sitting(
@@ -593,8 +596,8 @@ def test_a_record_that_is_not_a_stage_one_is_refused_before_the_passphrase(
     child_id = _write_record(child)
     _write_fingerprint(harness.DOMAIN)
     terminal = Terminal(recipe_id)
-    monkeypatch.setattr(approve, "_confirm_typed", terminal.typed)
-    monkeypatch.setattr(approve, "_getpass", terminal.getpass)
+    monkeypatch.setattr(approve_recipe, "_confirm_typed", terminal.typed)
+    monkeypatch.setattr(approve_change, "_getpass", terminal.getpass)
 
     ok, refusal = approve.approve_ad_recipe_one_sitting(child_id, now=NOW)
 
@@ -620,8 +623,8 @@ def test_a_recipe_of_one_stage_is_refused_before_the_passphrase(
     recipe_id = str(result["recipe_id"])
     _write_fingerprint(harness.DOMAIN)
     terminal = Terminal(recipe_id)
-    monkeypatch.setattr(approve, "_confirm_typed", terminal.typed)
-    monkeypatch.setattr(approve, "_getpass", terminal.getpass)
+    monkeypatch.setattr(approve_recipe, "_confirm_typed", terminal.typed)
+    monkeypatch.setattr(approve_change, "_getpass", terminal.getpass)
 
     ok, refusal = approve.approve_ad_recipe_one_sitting(recipe_id, now=NOW)
 
@@ -680,7 +683,7 @@ def test_the_one_sitting_drops_the_key_before_it_ends(
             super().drop()
             kept.append(bytes(self.buffer))
 
-    monkeypatch.setattr(approve, "_KeyBuffer", Watched)
+    monkeypatch.setattr(approve_recipe, "_KeyBuffer", Watched)
 
     ok, refusal, _terminal = _one_sitting(recipe_id, monkeypatch)
 
@@ -706,8 +709,8 @@ def test_the_command_of_the_one_sitting_refuses_a_record_that_is_not_a_stage_one
     _write_fingerprint(harness.DOMAIN)
     monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=True)
     terminal = Terminal(child_id)
-    monkeypatch.setattr(approve, "_confirm_typed", terminal.typed)
-    monkeypatch.setattr(approve, "_getpass", terminal.getpass)
+    monkeypatch.setattr(approve_recipe, "_confirm_typed", terminal.typed)
+    monkeypatch.setattr(approve_change, "_getpass", terminal.getpass)
 
     code = approve.main(["ad-recipe", child_id, "--one-sitting"])
 
@@ -788,8 +791,8 @@ def test_the_one_sitting_without_the_login_of_the_owner_is_refused(
         "NEWTON_AD_APPROVE_CONFIG", str(tmp_path / "there-is-no-config.toml")
     )
     terminal = Terminal(recipe_id)
-    monkeypatch.setattr(approve, "_confirm_typed", terminal.typed)
-    monkeypatch.setattr(approve, "_getpass", terminal.getpass)
+    monkeypatch.setattr(approve_recipe, "_confirm_typed", terminal.typed)
+    monkeypatch.setattr(approve_change, "_getpass", terminal.getpass)
 
     ok, refusal = approve.approve_ad_recipe_one_sitting(recipe_id, now=NOW)
 
@@ -885,11 +888,11 @@ def test_the_one_sitting_drops_the_key_when_the_wait_fails(
             super().__init__(k_hex)
             held.append(self)
 
-    monkeypatch.setattr(approve, "_KeyBuffer", Watched)
+    monkeypatch.setattr(approve_recipe, "_KeyBuffer", Watched)
     terminal = Terminal(recipe_id)
-    monkeypatch.setattr(approve, "_confirm_typed", terminal.typed)
-    monkeypatch.setattr(approve, "_getpass", terminal.getpass)
-    monkeypatch.setattr(approve, "_read_the_typed_line", terminal.second)
+    monkeypatch.setattr(approve_recipe, "_confirm_typed", terminal.typed)
+    monkeypatch.setattr(approve_change, "_getpass", terminal.getpass)
+    monkeypatch.setattr(approve_recipe, "_read_the_typed_line", terminal.second)
 
     def boom(seconds: float) -> None:
         raise RuntimeError("the wait of the stage 2 failed")
@@ -1155,15 +1158,15 @@ def test_the_one_sitting_drops_the_key_when_the_stage_one_approval_fails(
             super().__init__(k_hex)
             held.append(self)
 
-    monkeypatch.setattr(approve, "_KeyBuffer", Watched)
+    monkeypatch.setattr(approve_recipe, "_KeyBuffer", Watched)
 
     def boom(k_hex: str, digest: str, not_before: int, not_after: int) -> str:
         raise RuntimeError("the approval of stage 1 failed")
 
     monkeypatch.setattr(request, "token", boom)
     terminal = Terminal(recipe_id)
-    monkeypatch.setattr(approve, "_confirm_typed", terminal.typed)
-    monkeypatch.setattr(approve, "_getpass", terminal.getpass)
+    monkeypatch.setattr(approve_recipe, "_confirm_typed", terminal.typed)
+    monkeypatch.setattr(approve_change, "_getpass", terminal.getpass)
 
     with pytest.raises(RuntimeError):
         approve.approve_ad_recipe_one_sitting(
@@ -1199,15 +1202,15 @@ def test_the_one_sitting_drops_the_key_when_the_stage_one_approval_is_cut(
             super().__init__(k_hex)
             held.append(self)
 
-    monkeypatch.setattr(approve, "_KeyBuffer", Watched)
+    monkeypatch.setattr(approve_recipe, "_KeyBuffer", Watched)
 
     def boom(k_hex: str, digest: str, not_before: int, not_after: int) -> str:
         raise KeyboardInterrupt
 
     monkeypatch.setattr(request, "token", boom)
     terminal = Terminal(recipe_id)
-    monkeypatch.setattr(approve, "_confirm_typed", terminal.typed)
-    monkeypatch.setattr(approve, "_getpass", terminal.getpass)
+    monkeypatch.setattr(approve_recipe, "_confirm_typed", terminal.typed)
+    monkeypatch.setattr(approve_change, "_getpass", terminal.getpass)
 
     with pytest.raises(KeyboardInterrupt):
         approve.approve_ad_recipe_one_sitting(
@@ -1292,7 +1295,7 @@ def test_the_one_sitting_refuses_a_stage_two_aborted_before_its_lock(
         taken.append(target)
         return real(target)
 
-    monkeypatch.setattr(approve, "_take_the_lock_of_the_child", lock_after_the_abort)
+    monkeypatch.setattr(approve_recipe, "_take_the_lock_of_the_child", lock_after_the_abort)
 
     ok, refusal, _terminal = _one_sitting(recipe_id, monkeypatch)
 

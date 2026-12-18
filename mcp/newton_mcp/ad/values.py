@@ -88,7 +88,7 @@ _GENTIME_RE = re.compile(
 ZERO_GUID = "00000000-0000-0000-0000-000000000000"
 
 
-# The userAccountControl bits (MS-ADTS 2.2.6.1.1).  The table is the
+# The userAccountControl bits (MS-ADTS 2.2.16).  The table is the
 # whole attribute: every named bit of the 32-bit value.  There is no
 # bit of the value 0x400: the trust-account bits are 0x800 (interdomain
 # trust), 0x1000 (workstation trust) and 0x2000 (server trust).
@@ -114,6 +114,7 @@ UAC_FLAGS: dict[int, str] = {
     0x00400000: "DONT_REQUIRE_PREAUTH",
     0x00800000: "PASSWORD_EXPIRED",
     0x01000000: "TRUSTED_TO_AUTH_FOR_DELEGATION",
+    0x02000000: "NO_AUTH_DATA_REQUIRED",
     0x04000000: "PARTIAL_SECRETS_ACCOUNT",
 }
 
@@ -143,10 +144,12 @@ DS_HEURISTICS_BLOCK_ANONYMOUS_OPS = 7
 DS_HEURISTICS_ADMINSD_EXCLUSION_MASK = 16
 
 # The check characters of MS-ADTS 6.1.1.2.4.1.2: once the string is 10
-# (20) characters long, the server rejects an update whose tenthChar is
-# not "1" (whose twentiethChar is not "2").  They carry no heuristic.
+# (20, 30) characters long, the server rejects an update whose tenthChar
+# is not "1" (whose twentiethChar is not "2", whose thirtiethChar is not
+# "3").  They carry no heuristic.
 DS_HEURISTICS_TENTH_CHAR = 10
 DS_HEURISTICS_TWENTIETH_CHAR = 20
+DS_HEURISTICS_THIRTIETH_CHAR = 30
 
 # The access mask of a directory ACE (MS-DTYP 2.4.6.2, MS-ADTS
 # 6.1.1.2.4.1).  The bits Newton compares a stored ACE against.
@@ -199,15 +202,13 @@ EXTENDED_RIGHT_GET_CHANGES_IN_FILTERED_SET = (
 # schema (MS-ADTS 6.1.1.1.4).  The value of msDS-Behavior-Version.
 FUNCTIONAL_LEVELS: dict[int, str] = {
     0: "Windows 2000",
-    1: "Windows XP",
+    1: "Windows Server 2003 interim (mixed domains)",
     2: "Windows Server 2003",
     3: "Windows Server 2008",
     4: "Windows Server 2008 R2",
     5: "Windows Server 2012",
     6: "Windows Server 2012 R2",
     7: "Windows Server 2016",
-    8: "Windows Server 2019",
-    9: "Windows Server 2022",
     10: "Windows Server 2025",
 }
 
@@ -252,6 +253,8 @@ def sid_from_bytes(data: bytes) -> str:
         raise ValueError("the sid blob is too short")
     revision = data[0]
     count = data[1]
+    if count > MAX_SUB_AUTHORITIES:
+        raise ValueError("the sid blob has more than 15 sub-authorities")
     if len(data) != 8 + 4 * count:
         raise ValueError("the sid blob has the wrong length")
     authority = int.from_bytes(data[2:8], "big")
@@ -611,6 +614,34 @@ def parse_gentime(text: str) -> datetime:
         )
     except ValueError as exc:
         raise ValueError("the generalized time is not a real time") from exc
+
+
+# An integer of the directory is a number of 32 bits: signed, or the same
+# 32 bits read unsigned, the way the flags of an account can come back.  A
+# number written with more is no value of the attribute.
+_INTEGER_MIN = -(2**31)
+_INTEGER_MAX = 2**32 - 1
+
+
+def directory_integer(text: str) -> int | None:
+    """The number of a value the directory writes as an integer.
+
+    An integer of the directory is a number of 32 bits; a number written
+    with more reads as None, and so does text that is no number.  Nothing
+    raises: a collector reports every value as a string, and a check that
+    cannot read one says so instead of failing.
+
+    ``int()`` alone also reads a padded, signed or underscored number,
+    which the directory never writes.  The number it reads is the one the
+    text names, so such a value is judged by that number.
+    """
+    try:
+        number = int(text)
+    except (ValueError, TypeError):
+        return None
+    if not _INTEGER_MIN <= number <= _INTEGER_MAX:
+        return None
+    return number
 
 
 def uac_flag_names(value: int) -> tuple[str, ...]:

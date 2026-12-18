@@ -83,14 +83,17 @@ def test_second_unexpected_exception_appends_a_second_entry(configured):
 
 def test_unwritable_state_dir_still_returns_generic_error(configured, tmp_path, monkeypatch):
     """When ``NEWTON_STATE_DIR`` cannot be a directory the helper is allowed
-    to fail silently; the tool still returns the standard error.
+    to fail silently; the tool still returns an answer and no log is written.
+    The answer names the state directory (the redaction key cannot be loaded
+    there), not the bare standard error.
     """
     blocker = tmp_path / "blocker"
     blocker.write_text("i am a regular file, not a directory\n")
     monkeypatch.setenv("NEWTON_STATE_DIR", str(blocker))
 
     result = server.call_tool("newton_read", "quasar", _raise_runtime)
-    assert result == {"error": "internal server error"}
+    assert result == {"error": "state directory unsafe: state directory must be a directory"}
+    assert blocker.read_text().startswith("i am a regular file")
 
 
 def test_newton_error_does_not_write_mcp_errors_log(configured):

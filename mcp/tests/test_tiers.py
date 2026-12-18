@@ -3,7 +3,7 @@
 The whole tier file exceeds the router's 32-line / 4096-byte sealed-probe
 cap (standard seals 19, hardened seals 31, lockdown seals 30), so one plan
 cannot carry the whole tier unless the lab-bound blocks are excluded.
-``newton_mcp.tiers.split_tier`` partitions the non-skipped blocks in
+``newton_mcp.openwrt.tiers.split_tier`` partitions the non-skipped blocks in
 MANIFEST order into ordered batches that each fit the cap, so the MCP
 server can ship the tier as a sequence of ``plan`` calls.  The router cap
 does NOT change: ``tiers`` reads ``probes.MAX_PROBE_LINES`` and
@@ -37,8 +37,8 @@ from pathlib import Path
 import pytest
 
 import newton_mcp.probes as probes
-import newton_mcp.tiers as tiers
-import newton_mcp.touched as touched
+import newton_mcp.openwrt.tiers as tiers
+import newton_mcp.openwrt.touched as touched
 from newton_mcp.explanation import MAX_CLAIMS
 
 

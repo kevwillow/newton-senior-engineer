@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from . import inventory_file as inventory_file_module
-from .client_checks import valid_target
+from .openwrt.client_checks import valid_target
 from .scans import NAME_RE, ZONE_RE
 
 #: The file name of the rules, next to ``devices.toml``.
@@ -179,7 +179,7 @@ def load_rules(
         raise NetRuleError(message)
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, ValueError, RecursionError, tomllib.TOMLDecodeError) as exc:
         raise NetRuleError(f"invalid rules file: {exc}") from exc
     unknown_top = sorted(set(data) - {"rule"})
     if unknown_top:

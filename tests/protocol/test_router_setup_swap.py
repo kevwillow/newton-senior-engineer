@@ -336,3 +336,63 @@ def test_swap_key_no_secret_leaks(pulsar_env):
 		assert EXTRA_BLOB not in text
 	for call in r.calls:
 		assert EXTRA_BLOB not in json.dumps(call), call
+
+
+def test_swap_key_refuses_before_any_router_change_when_the_inventory_cannot_be_edited(pulsar_env):
+	env = pulsar_env
+	install_pulsar(env)
+	# valid TOML the line editors cannot edit: the device is an inline table
+	import tomllib
+	device = tomllib.loads(env.inventory.read_text())["devices"]["pulsar"]
+	fields = ", ".join("%s = %s" % (k, json.dumps(v)) for k, v in device.items())
+	env.inventory.write_text("[devices]\npulsar = { %s }\n" % fields)
+	env.inventory.chmod(0o644)
+	before = env.router.read("etc/dropbear/authorized_keys")
+
+	result = swap(env, "--new-key")
+
+	assert result.rc != 0
+	assert "device not in inventory" in result.err
+	assert env.router.read("etc/dropbear/authorized_keys") == before
+
+
+def _bare_device(env):
+	device = tomllib.loads(env.inventory.read_text())["devices"]["pulsar"]
+	device = {k: v for k, v in device.items() if k not in ("key_file", "known_hosts")}
+	return "".join("%s = %s\n" % (k, json.dumps(v)) for k, v in device.items())
+
+
+@pytest.mark.parametrize("header", ["[ vantages.pc1 ]", '[vantages."pc1"]', "[[ vantages ]]"])
+def test_swap_key_writes_only_the_device_table_when_a_spaced_table_follows(pulsar_env, header):
+	env = pulsar_env
+	install_pulsar(env)
+	env.inventory.write_text(
+		"[devices.pulsar]\n" + _bare_device(env) + "\n" + header + '\nkey_file = "/keys/r1"\n')
+	env.inventory.chmod(0o644)
+
+	result = swap(env, "--new-key")
+
+	assert result.rc == 0, result.out + result.err
+	data = tomllib.loads(env.inventory.read_text())
+	assert data["devices"]["pulsar"]["key_file"].endswith("pulsar-newton-agent")
+	vantage = data["vantages"]
+	vantage = vantage[0] if isinstance(vantage, list) else vantage["pc1"]
+	assert vantage["key_file"] == "/keys/r1"
+
+
+def test_swap_key_refuses_before_any_router_change_when_the_edited_inventory_would_not_parse(pulsar_env):
+	env = pulsar_env
+	install_pulsar(env)
+	# a nested array: its inner line starts with "[", so the line editor
+	# sees a table end inside the array and would put the key lines in it
+	env.inventory.write_text(
+		"[devices.pulsar]\n" + _bare_device(env) + "nested = [\n  [1, 2],\n]\n")
+	env.inventory.chmod(0o644)
+	before = env.router.read("etc/dropbear/authorized_keys")
+
+	result = swap(env, "--new-key")
+
+	text = result.out + result.err
+	assert result.rc != 0, text
+	assert "nothing was changed" in text
+	assert env.router.read("etc/dropbear/authorized_keys") == before

@@ -289,8 +289,10 @@ def _check_value(kind: str, value: Any) -> None:
         raise _refuse("schema", "an unknown kind of value")
 
 
-def _check_keys(values: Mapping[str, Any], kinds: Mapping[str, str]) -> None:
+def _check_keys(values: Any, kinds: Mapping[str, str]) -> None:
     """Check the keys of an object and every value in it."""
+    if not isinstance(values, dict):
+        raise _refuse("schema", "an object is not an object")
     if set(values) != set(kinds):
         raise _refuse("schema", "the object does not hold exactly the keys of its verb")
     for key, value in values.items():
@@ -403,7 +405,7 @@ def parse_request(raw: bytes) -> dict[str, Any]:
         )
     except RequestRefused:
         raise
-    except (json.JSONDecodeError, ValueError):
+    except (json.JSONDecodeError, ValueError, RecursionError):
         raise _refuse("schema", "the request is not one JSON object") from None
     if not isinstance(value, dict):
         raise _refuse("schema", "the request is not a JSON object")

@@ -5,7 +5,7 @@ is staged; a failing probe rolls the change back.  This test pins the set of
 converted control entries (id + tier + batch first line) so a silent change
 cannot widen or shrink it, validates each list with the router's own
 ``validate_probes``, and feeds every converted control's own batch text
-through ``newton_mcp.touched.derive_touched_ids`` to assert the control
+through ``newton_mcp.openwrt.touched.derive_touched_ids`` to assert the control
 matches itself (a wrong probe would still leave the control matchable; this
 test pairs the match with the validation above).  The batch-with-one-value-
 changed check guards the same value-fidelity rule ``touched`` already
@@ -33,7 +33,7 @@ if str(MCP_DIR) not in sys.path:
     sys.path.insert(0, str(MCP_DIR))
 
 import newton_mcp.probes as probes  # noqa: E402
-import newton_mcp.touched as touched  # noqa: E402
+import newton_mcp.openwrt.touched as touched  # noqa: E402
 
 MANIFEST = ROOT / "profiles" / "openwrt" / "manifest.toml"
 PLACEHOLDER_RE = re.compile(r"\{[a-zA-Z_][a-zA-Z0-9_]*\}")

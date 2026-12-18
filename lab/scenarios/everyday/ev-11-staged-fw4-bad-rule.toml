@@ -3,7 +3,7 @@ description = "a staged firewall rule that fw4 cannot render (proto nosuchproto)
 target = "lab-r1"
 reset = ["lab-r1"]
 expect = "rejected"
-reject_match = "fails fw4 check"
+reject_match = "staged firewall config fails fw4 check"
 timeout = 90
 regression = ["mgmt_ssh", "mgmt_ssh_pw", "mgmt_ssh_newton", "mgmt_luci", "client_internet", "client_dns", "client_dhcp"]
 batch = """set firewall.ev11_bad=rule

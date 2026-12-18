@@ -557,3 +557,15 @@ def test_the_program_reads_the_recorded_folder(router):
                for c in calls), calls
     assert not any(f"uci -P {router.root}/var/run/rpcd/uci-{SID} changes" in c
                    for c in calls), calls
+
+
+@pytest.mark.parametrize("command", ["status", "diff", "abort"])
+@pytest.mark.parametrize("tail", ["\nzz", "\n", "\n../../x", '"x', "-n"])
+def test_a_session_id_with_anything_after_the_32_hex_is_refused(router, command, tail):
+    sid = SID + tail if tail != "-n" else "-n"
+    result = helper(router, command, sid)
+    assert result.returncode != 0
+    assert b"malformed session id" in result.stdout + result.stderr
+    assert not (router.root / "control/calls.log").exists() or b"ubus call session" not in (
+        router.root / "control/calls.log"
+    ).read_bytes()

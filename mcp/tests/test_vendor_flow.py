@@ -852,3 +852,209 @@ def test_a_vyos_apply_with_an_expired_approval_is_refused(
         vendor_lab.service.apply("vy1", planned["session_id"])
 
     assert vendor_lab.runner.calls == []
+
+
+def test_backup_with_an_ssh_that_cannot_start_is_a_clean_refusal(
+    vendor_lab: VendorLab,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A RunnerRefused from the session runner reaches the owner as an error, not a traceback."""
+    from newton_mcp import vendor_flow
+    from newton_mcp.adapters.ssh_cli import RunnerRefused
+
+    def refuse(device: Any) -> Any:
+        def run(spec: Any) -> Any:
+            raise RunnerRefused("vy1: refused: ssh could not be started")
+
+        return run
+
+    monkeypatch.setattr(vendor_flow, "_runner", refuse)
+    with pytest.raises(server.NewtonError, match="ssh could not be started"):
+        vendor_lab.service.backup("vy1")
+
+
+def _refusing_runner(vendor_lab: VendorLab, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The session runner, but a stopped phase is a RunnerRefused (ssh cannot start)."""
+    from newton_mcp import vendor_flow
+    from newton_mcp.adapters.ssh_cli import RunnerRefused
+
+    inner = vendor_lab.runner
+
+    def make(device: Any) -> Any:
+        def run(spec: Any) -> Any:
+            try:
+                return inner(spec)
+            except RuntimeError as exc:
+                raise RunnerRefused(f"vy1: refused: {exc}") from exc
+
+        return run
+
+    monkeypatch.setattr(vendor_flow, "_runner", make)
+
+
+def test_plan_with_an_ssh_that_cannot_start_is_a_clean_refusal(
+    vendor_lab: VendorLab,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A RunnerRefused while staging reaches the owner as an error, not a traceback."""
+    _refusing_runner(vendor_lab, monkeypatch)
+    vendor_lab.runner.raise_at = "preflight config"
+
+    with pytest.raises(server.NewtonError, match="refused"):
+        _plan(vendor_lab)
+
+
+ARMED_NOTE = (
+    "The change may be on the device with its revert armed: "
+    "read newton_change_status before anything else."
+)
+
+
+@pytest.mark.parametrize(
+    "phase",
+    ["verify config", "verify saved", "verify timer", "confirm"],
+)
+def test_apply_with_an_ssh_that_cannot_start_is_a_clean_refusal(
+    vendor_lab: VendorLab,
+    monkeypatch: pytest.MonkeyPatch,
+    phase: str,
+) -> None:
+    """A RunnerRefused inside apply is an error that says the revert may be armed.
+
+    The apply session ran, so the change is on the device behind its own
+    revert, and the refusal is one message: the reason, a full stop and a
+    space, then the note.
+    """
+    planned = _plan(vendor_lab)
+    record = _record(vendor_lab, planned["session_id"])
+    _write_approval(vendor_lab, planned["session_id"], record)
+    _refusing_runner(vendor_lab, monkeypatch)
+    vendor_lab.runner.raise_at = phase
+
+    with pytest.raises(server.NewtonError) as excinfo:
+        vendor_lab.service.apply("vy1", planned["session_id"])
+
+    assert str(excinfo.value) == f"vy1: refused: {phase} stopped. {ARMED_NOTE}"
+    assert vendor_lab.runner.pending == "pending"
+    approvals = vendor_lab.state / "approvals"
+    assert (approvals / f"{planned['session_id']}.used").exists()
+    assert not (approvals / f"{planned['session_id']}.json").exists()
+
+
+def test_apply_with_an_ssh_that_cannot_start_in_a_probe_names_the_note(
+    vendor_lab: VendorLab,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A RunnerRefused in the ping probe of the verify comes after the apply."""
+    planned = _plan(vendor_lab, _explanation("ping"))
+    record = _record(vendor_lab, planned["session_id"])
+    _write_approval(vendor_lab, planned["session_id"], record)
+    _refusing_runner(vendor_lab, monkeypatch)
+    vendor_lab.runner.raise_at = "ping"
+
+    with pytest.raises(server.NewtonError) as excinfo:
+        vendor_lab.service.apply("vy1", planned["session_id"])
+
+    assert str(excinfo.value) == f"vy1: refused: ping stopped. {ARMED_NOTE}"
+    assert vendor_lab.runner.pending == "pending"
+    approvals = vendor_lab.state / "approvals"
+    assert (approvals / f"{planned['session_id']}.used").exists()
+
+
+def test_apply_with_an_ssh_that_cannot_start_in_the_apply_session_names_the_note(
+    vendor_lab: VendorLab,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A RunnerRefused in the apply session itself: the apply was entered.
+
+    The flow records only that the apply was entered, not which of its
+    sessions was refused, so the note is given and the approval is spent.
+    """
+    planned = _plan(vendor_lab)
+    record = _record(vendor_lab, planned["session_id"])
+    _write_approval(vendor_lab, planned["session_id"], record)
+    _refusing_runner(vendor_lab, monkeypatch)
+    vendor_lab.runner.raise_at = "apply"
+
+    with pytest.raises(server.NewtonError) as excinfo:
+        vendor_lab.service.apply("vy1", planned["session_id"])
+
+    assert str(excinfo.value) == f"vy1: refused: apply stopped. {ARMED_NOTE}"
+    approvals = vendor_lab.state / "approvals"
+    assert (approvals / f"{planned['session_id']}.used").exists()
+    assert not (approvals / f"{planned['session_id']}.json").exists()
+
+
+@pytest.mark.parametrize(
+    "phase",
+    ["preflight config", "preflight saved", "preflight timer"],
+)
+def test_apply_refused_before_the_apply_is_a_plain_refusal(
+    vendor_lab: VendorLab,
+    monkeypatch: pytest.MonkeyPatch,
+    phase: str,
+) -> None:
+    """A RunnerRefused before the apply is the refusal alone.
+
+    The apply was never entered, so nothing is on the device and no
+    revert is armed: the error says the refusal and nothing about an
+    armed revert, and the approval is given back for the next apply.
+    """
+    planned = _plan(vendor_lab)
+    record = _record(vendor_lab, planned["session_id"])
+    approval = _write_approval(vendor_lab, planned["session_id"], record)
+    written = approval.read_text(encoding="utf-8")
+    _refusing_runner(vendor_lab, monkeypatch)
+    vendor_lab.runner.raise_at = phase
+    vendor_lab.runner.calls.clear()
+
+    with pytest.raises(server.NewtonError) as excinfo:
+        vendor_lab.service.apply("vy1", planned["session_id"])
+
+    assert str(excinfo.value) == f"vy1: refused: {phase} stopped"
+    phases = [called for called, _ in vendor_lab.runner.calls]
+    assert "apply" not in phases
+    assert "confirm" not in phases
+    assert vendor_lab.runner.pending == "idle"
+    assert vendor_lab.runner.config == BASE_CONFIG
+    approvals = vendor_lab.state / "approvals"
+    assert not (approvals / f"{planned['session_id']}.used").exists()
+    assert not (approvals / f"{planned['session_id']}.claimed").exists()
+    assert approval.read_text(encoding="utf-8") == written
+
+
+def _runner_that_cannot_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A session runner whose ssh cannot start: every session is refused."""
+    from newton_mcp import vendor_flow
+    from newton_mcp.adapters.ssh_cli import RunnerRefused
+
+    def make(device: Any) -> Any:
+        def run(spec: Any) -> Any:
+            raise RunnerRefused("vy1: refused: ssh could not be started")
+
+        return run
+
+    monkeypatch.setattr(vendor_flow, "_runner", make)
+
+
+def test_apply_with_an_ssh_that_cannot_start_at_the_preflight_is_one_sentence(
+    vendor_lab: VendorLab,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An ssh that cannot start on the first session refuses before the apply.
+
+    The refusal is one sentence with no armed-revert note after it, and
+    the approval is given back, not spent.
+    """
+    planned = _plan(vendor_lab)
+    record = _record(vendor_lab, planned["session_id"])
+    approval = _write_approval(vendor_lab, planned["session_id"], record)
+    _runner_that_cannot_start(monkeypatch)
+
+    with pytest.raises(server.NewtonError) as excinfo:
+        vendor_lab.service.apply("vy1", planned["session_id"])
+
+    assert str(excinfo.value) == "vy1: refused: ssh could not be started"
+    approvals = vendor_lab.state / "approvals"
+    assert not (approvals / f"{planned['session_id']}.used").exists()
+    assert approval.is_file()

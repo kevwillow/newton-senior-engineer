@@ -1054,7 +1054,7 @@ class HyperVAdapter:
             raise CheckpointUnverified("the Hyper-V host did not take the checkpoint")
         try:
             made = _hv_checkpoint(json.loads(out))
-        except ValueError:
+        except (ValueError, RecursionError):
             made = None
         if made is None or made["name"] != name or made["vm"] != target.vm:
             raise CheckpointUnverified("the Hyper-V host answered no checkpoint of the design")
@@ -1081,7 +1081,7 @@ class HyperVAdapter:
             return False
         try:
             listed = json.loads(out)
-        except ValueError:
+        except (ValueError, RecursionError):
             return False
         # The forced command answers a list as an array, even of one.
         if not isinstance(listed, list):

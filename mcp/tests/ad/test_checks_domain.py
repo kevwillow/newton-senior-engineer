@@ -139,6 +139,8 @@ def test_constants() -> None:
     assert values.DS_HEURISTICS_TENTH_CHAR == 10
     assert values.DS_HEURISTICS_ADMINSD_EXCLUSION_MASK == 16
     assert values.DS_HEURISTICS_TWENTIETH_CHAR == 20
+    # 30 thirtiethChar (must be "3").
+    assert values.DS_HEURISTICS_THIRTIETH_CHAR == 30
     assert values.ds_heuristics_positions("0010001001") == {
         1: 0,
         2: 0,
@@ -779,6 +781,35 @@ def test_ad_a_36_does_not_read_a_gpo_of_a_link_that_is_disabled() -> None:
     assert result.status == model.Status.UNKNOWN
 
 
+@pytest.mark.parametrize("status", ["denied", "error", "not_collected", "truncated", "unsupported"])
+@pytest.mark.parametrize(
+    "check_id, path, name, good",
+    [
+        ("AD-A-36", "Services\\NTDS\\Parameters", "LDAPServerIntegrity", "2"),
+        ("AD-A-37", "Services\\NTDS\\Parameters", "LdapEnforceChannelBinding", "2"),
+    ],
+)
+def test_a_gpo_value_does_not_stand_in_for_a_host_value_that_failed_to_read(
+    status: str, check_id: str, path: str, name: str, good: str
+) -> None:
+    """The registry of the host wins over the GPO; when the host's read
+    failed, the GPO says nothing about what the host really uses."""
+    raw = measured.audit_json()
+    measured.set_setting(raw, name, "", status)
+    raw["files"]["gpttmpl"]["items"].append(
+        {
+            "gpo": DC_GPO,
+            "section": "Registry Values",
+            "key": f"HKLM\\SYSTEM\\CurrentControlSet\\{path}\\{name}",
+            "value": good,
+        }
+    )
+
+    result = run_check(check_id, measured.parse(raw))
+
+    assert result.status == model.Status.UNKNOWN, result.note
+
+
 def test_ad_a_36_the_registry_of_the_host_wins_over_the_gpo() -> None:
     """The value of the collector host is the one that counts."""
     raw = measured.audit_json()
@@ -800,28 +831,81 @@ def test_ad_a_36_the_registry_of_the_host_wins_over_the_gpo() -> None:
     assert result.status == model.Status.PASS
 
 
-def test_ad_a_37_is_unknown_when_the_channel_binding_was_not_read() -> None:
-    """The measured host does not report the channel binding setting."""
-    result = run_check("AD-A-37", measured.audit_document())
+def test_ad_a_37_finds_a_host_that_holds_no_channel_binding_value() -> None:
+    """The measured host holds no LdapEnforceChannelBinding and no GPO sets it.
+
+    The rule of this check: 2 passes, 1 is a lower-severity finding, and 0
+    or no value is a finding.
+    """
+    result = assert_the_fix_is_clean("AD-A-37", measured.audit_document())
+
+    assert result.status == model.Status.FINDING
+    assert len(result.findings) == 1
+    assert result.findings[0].severity == model.Severity.HIGH
+    assert "holds no value of LdapEnforceChannelBinding" in (
+        result.findings[0].objects[0].evidence
+    )
+
+
+@pytest.mark.parametrize("status", ["denied", "error", "not_collected"])
+def test_ad_a_37_is_unknown_when_the_channel_binding_was_not_read(status: str) -> None:
+    """A value the collector could not read is no verdict at all."""
+    raw = measured.audit_json()
+    measured.set_setting(raw, "LdapEnforceChannelBinding", "", status)
+
+    result = run_check("AD-A-37", measured.parse(raw))
 
     assert result.status == model.Status.UNKNOWN
-    assert result.reason == model.UnknownReason.UNAVAILABLE
 
 
-def test_ad_a_37_passes_when_the_channel_binding_is_enforced() -> None:
-    """A channel binding setting of one enforces the binding."""
+def test_ad_a_37_is_unknown_when_no_value_and_a_template_file_was_refused() -> None:
+    """A refused GPO template may set the value: no value is not proven."""
     raw = measured.audit_json()
-    measured.set_setting(raw, "LdapEnforceChannelBinding", "1")
+    raw["files"]["gpttmpl"]["parse_refused"] = 1
+
+    result = run_check("AD-A-37", measured.parse(raw))
+
+    assert result.status == model.Status.UNKNOWN
+    assert result.reason == model.UnknownReason.PARSE_REFUSED
+
+
+def test_ad_a_37_passes_when_the_channel_binding_is_always_required() -> None:
+    """A channel binding setting of two requires the binding on every bind.
+
+    KB4034879: "DWORD value:2 indicates enabled, always ... All clients must
+    provide channel binding information."
+    """
+    raw = measured.audit_json()
+    measured.set_setting(raw, "LdapEnforceChannelBinding", "2")
 
     result = run_check("AD-A-37", measured.parse(raw))
 
     assert result.status == model.Status.PASS
 
 
+def test_ad_a_37_finds_a_binding_required_only_when_the_client_supports_it() -> None:
+    """A channel binding setting of one still accepts a client without it.
+
+    KB4034879: "DWORD value:1 indicates enabled, when supported", the
+    intermediate option for compatibility.  The finding is of a lower
+    severity than a setting of zero and says so.
+    """
+    raw = measured.audit_json()
+    measured.set_setting(raw, "LdapEnforceChannelBinding", "1")
+
+    result = assert_the_fix_is_clean("AD-A-37", measured.parse(raw))
+
+    assert result.status == model.Status.FINDING
+    assert len(result.findings) == 1
+    finding = result.findings[0]
+    assert finding.severity == model.Severity.MEDIUM
+    assert "only when the client supports it" in finding.objects[0].evidence
+
+
 def test_ad_a_37_is_unknown_when_a_template_file_was_refused() -> None:
     """A template the collector refused is not a proof of anything."""
     raw = measured.audit_json()
-    measured.set_setting(raw, "LdapEnforceChannelBinding", "1")
+    measured.set_setting(raw, "LdapEnforceChannelBinding", "2")
     raw["files"]["gpttmpl"]["parse_refused"] = 1
 
     result = run_check("AD-A-37", measured.parse(raw))
@@ -839,6 +923,7 @@ def test_ad_a_37_finds_a_host_that_does_not_enforce_channel_binding() -> None:
 
     assert result.status == model.Status.FINDING
     assert len(result.findings) == 1
+    assert result.findings[0].severity == model.Severity.HIGH
 
 
 def test_ad_a_38_finds_the_measured_host_that_does_not_restrict_anonymous_access() -> None:
@@ -965,6 +1050,18 @@ def test_ad_a_38_treats_an_absent_allow_list_as_the_good_state() -> None:
     result = run_check("AD-A-38", measured.parse(raw))
 
     assert result.status == model.Status.PASS
+
+
+@pytest.mark.parametrize("status", ["denied", "error"])
+def test_ad_a_38_does_not_pass_an_allow_list_it_could_not_read(status: str) -> None:
+    """A failed read of the allow list is not the absent, good state."""
+    raw = measured.audit_json()
+    ntlm_host(raw)
+    measured.set_setting(raw, "VulnerableChannelAllowList", "", status)
+
+    result = run_check("AD-A-38", measured.parse(raw))
+
+    assert result.status == model.Status.UNKNOWN, result.note
 
 
 def test_ad_a_38_finds_an_allow_list_of_the_vulnerable_channels() -> None:
@@ -1129,6 +1226,24 @@ def test_ad_a_43_passes_a_long_heuristics_string_the_server_accepts() -> None:
     assert result.status == model.Status.PASS
     assert result.findings == ()
     assert "10 is" not in result.note and "20 is" not in result.note
+
+
+def test_ad_a_43_does_not_report_the_thirtieth_character_as_unread() -> None:
+    """Position 30 is a check character too.
+
+    MS-ADTS 6.1.1.2.4.1.2: "When setting dSHeuristics to a value that is 30
+    or more Unicode characters long, if the value of thirtiethChar is not
+    character "3", the server rejects the update."  It carries no heuristic.
+    """
+    raw = measured.audit_json()
+    raw["queries"]["dir_service"]["rows"][0]["a"]["dSHeuristics"] = [
+        _heuristics() + "0000000003"
+    ]
+
+    result = run_check("AD-A-43", measured.parse(raw))
+
+    assert result.status == model.Status.PASS
+    assert "30 is" not in result.note
 
 
 @pytest.mark.parametrize("mask", ["1", "f"])
@@ -1316,6 +1431,17 @@ def test_ad_a_46_is_unknown_when_the_schema_was_not_read() -> None:
     assert result.reason == model.UnknownReason.ACCESS_DENIED
 
 
+def test_a_negative_functional_level_is_not_read() -> None:
+    """A level that is not a level is a level the audit did not read."""
+    raw = measured.audit_json()
+    raw["queries"]["domain_head"]["rows"][0]["a"]["msDS-Behavior-Version"] = ["-1"]
+
+    result = run_check("AD-A-45", measured.parse(raw))
+
+    assert result.status == model.Status.UNKNOWN
+    assert result.reason == model.UnknownReason.NOT_COLLECTED
+
+
 # ---- AD-A-48: the trusts -----------------------------------------------------
 
 
@@ -1343,22 +1469,16 @@ def trust_row(attributes: str | None) -> dict[str, Any]:
     return row
 
 
-def test_ad_a_48_finds_a_trust_that_does_not_filter_the_sids() -> None:
-    """A trust without the quarantined attribute does not filter the SIDs."""
+def test_ad_a_48_passes_a_forest_trust_without_the_quarantine_bit() -> None:
+    """A forest trust is not quarantined: Microsoft says not to apply it.
+
+    MS-PAC 4.1.2.2: a CrossForest trust "does not allow SIDs that are local
+    to its forest to come over a cross-forest trust".  Microsoft, Configuring
+    SID Filter Quarantining: "SID filter quarantining should not be applied
+    to forest trusts."  So FOREST_TRANSITIVE alone (8) passes.
+    """
     raw = measured.audit_json()
     raw["queries"]["trusts"]["rows"] = [trust_row("8")]
-
-    result = assert_the_fix_is_clean("AD-A-48", measured.parse(raw))
-
-    assert result.status == model.Status.FINDING
-    assert len(result.findings) == 1
-    assert "SIDs" in result.findings[0].title
-
-
-def test_ad_a_48_passes_when_the_trust_filters_the_sids() -> None:
-    """A trust that quarantines the other domain filters its SIDs."""
-    raw = measured.audit_json()
-    raw["queries"]["trusts"]["rows"] = [trust_row("12")]
 
     result = run_check("AD-A-48", measured.parse(raw))
 
@@ -1366,16 +1486,71 @@ def test_ad_a_48_passes_when_the_trust_filters_the_sids() -> None:
     assert result.findings == ()
 
 
-def test_ad_a_48_finds_a_forest_trust_that_treats_the_domain_as_external() -> None:
-    """A forest trust that treats the other domain as external is a finding."""
+def test_ad_a_48_finds_an_external_trust_that_does_not_filter_the_sids() -> None:
+    """An external trust without the quarantined attribute does not filter."""
     raw = measured.audit_json()
-    raw["queries"]["trusts"]["rows"] = [trust_row("76")]
+    raw["queries"]["trusts"]["rows"] = [trust_row("0")]
+
+    result = assert_the_fix_is_clean("AD-A-48", measured.parse(raw))
+
+    assert result.status == model.Status.FINDING
+    assert len(result.findings) == 1
+    assert "SIDs" in result.findings[0].title
+    report = runner.run(
+        measured.parse(raw), "ad-windows", checks=[check_of("AD-A-48")]
+    )
+    fix = render.render(report)["results"][0]["findings"][0]["fix"]
+    assert "to 4, the quarantined-domain bit" in fix["windows"]["summary"]
+
+
+def test_ad_a_48_passes_when_the_external_trust_filters_the_sids() -> None:
+    """An external trust that quarantines the other domain filters its SIDs."""
+    raw = measured.audit_json()
+    raw["queries"]["trusts"]["rows"] = [trust_row("4")]
+
+    result = run_check("AD-A-48", measured.parse(raw))
+
+    assert result.status == model.Status.PASS
+    assert result.findings == ()
+
+
+def test_ad_a_48_passes_a_trust_inside_the_forest() -> None:
+    """A trust inside the forest (0x20) is not asked to quarantine."""
+    raw = measured.audit_json()
+    raw["queries"]["trusts"]["rows"] = [trust_row("32")]
+
+    result = run_check("AD-A-48", measured.parse(raw))
+
+    assert result.status == model.Status.PASS
+
+
+@pytest.mark.parametrize("attributes, cleared", [("72", 8), ("76", 12)])
+def test_ad_a_48_finds_a_forest_trust_that_treats_the_domain_as_external(
+    attributes: str, cleared: int
+) -> None:
+    """TREAT_AS_EXTERNAL weakens SID filtering of a forest trust.
+
+    MS-ADTS 6.1.6.7.9: TREAT_AS_EXTERNAL "relaxes those cross-forest trusts
+    to be equivalent to external trusts".  One finding, one fix: clear 0x40.
+    """
+    raw = measured.audit_json()
+    raw["queries"]["trusts"]["rows"] = [trust_row(attributes)]
 
     result = assert_the_fix_is_clean("AD-A-48", measured.parse(raw))
 
     assert result.status == model.Status.FINDING
     assert len(result.findings) == 1
     assert "external" in result.findings[0].title
+    evidence = result.findings[0].objects[0].evidence
+    assert "weaker" in evidence
+    assert "where they must not be" not in evidence
+    report = runner.run(
+        measured.parse(raw), "ad-windows", checks=[check_of("AD-A-48")]
+    )
+    fix = render.render(report)["results"][0]["findings"][0]["fix"]
+    assert "clear 0x40" in fix["windows"]["summary"]
+    assert f"so that it is {cleared}." in fix["windows"]["summary"]
+    assert fix["windows"] == fix["samba"]
 
 
 def test_ad_a_48_is_unknown_when_a_trust_carries_no_attributes() -> None:
@@ -1387,6 +1562,34 @@ def test_ad_a_48_is_unknown_when_a_trust_carries_no_attributes() -> None:
 
     assert result.status == model.Status.UNKNOWN
     assert result.reason == model.UnknownReason.NOT_COLLECTED
+
+
+def test_ad_a_48_counts_a_trust_without_attributes_and_keeps_the_other_findings() -> None:
+    """One trust whose attributes cannot be read does not hide another
+    trust that does not filter the SIDs; the note says one was not judged."""
+    raw = measured.audit_json()
+    other = trust_row("0")
+    other["dn"] = "CN=other.test,CN=System,DC=win,DC=newton,DC=test"
+    other["a"]["trustPartner"] = ["other.test"]
+    raw["queries"]["trusts"]["rows"] = [trust_row(None), other]
+
+    result = run_check("AD-A-48", measured.parse(raw))
+
+    assert result.status == model.Status.FINDING, result.note
+    assert len(result.findings) == 1
+    assert "1 trust" in (result.note or "")
+    assert "trustAttributes" in (result.note or "")
+
+
+@pytest.mark.parametrize("bad", ["abc", "9" * 25])
+def test_ad_a_48_is_unknown_when_the_only_trust_has_unreadable_attributes(bad: str) -> None:
+    """An unreadable trustAttributes never lets the check pass."""
+    raw = measured.audit_json()
+    raw["queries"]["trusts"]["rows"] = [trust_row(bad)]
+
+    result = run_check("AD-A-48", measured.parse(raw))
+
+    assert result.status == model.Status.UNKNOWN, result.note
 
 
 def test_ad_a_48_is_unknown_when_the_trusts_were_not_read() -> None:
@@ -1574,7 +1777,7 @@ def test_the_fix_of_the_heuristics_explains_the_change() -> None:
 def test_the_fix_of_a_trust_explains_the_change() -> None:
     """No documented cmdlet writes the trust attributes of a trust."""
     raw = measured.audit_json()
-    raw["queries"]["trusts"]["rows"] = [trust_row("8")]
+    raw["queries"]["trusts"]["rows"] = [trust_row("0")]
 
     report = runner.run(measured.parse(raw), "ad-windows", checks=[check_of("AD-A-48")])
     payload = render.render(report)

@@ -3,7 +3,7 @@
 Test IDs: P9-WIFI-LOOK-01..06, P9-WIFI-SUM-01..10, P9-WIFI-UCI-01..04.
 
 Every input is a literal: no device, no network, no state directory.  The
-module under test is ``newton_mcp.wifiscan``; it never touches a router.
+module under test is ``newton_mcp.openwrt.wifiscan``; it never touches a router.
 
 Two properties hold everywhere and are asserted here:
 
@@ -19,7 +19,7 @@ import json
 import pytest
 
 import newton_mcp.envelope as envelope
-import newton_mcp.wifiscan as wifiscan
+import newton_mcp.openwrt.wifiscan as wifiscan
 
 
 OWN_BSSID = "aa:bb:cc:dd:ee:ff"
@@ -425,9 +425,27 @@ def test_wifi_summary_says_when_the_same_name_check_cannot_run():
         source="router:wifi-scan",
     )
     assert summary["same_name_check"] == (
-        "same-name-other-AP check unavailable while the radio is off"
+        "same-name-other-AP check unavailable: the router's own BSSID "
+        "could not be read"
     )
     assert summary["findings"] == []
+
+
+def test_wifi_summary_says_no_access_point_is_enabled_when_no_own_ssid_is_enabled():
+    """P9-WIFI-SUM-13: the text names what was found (no enabled AP), not a radio state."""
+    summary = wifiscan.summarise(
+        radio="radio0",
+        results=_networks(("virgin", NEIGHBOUR_BSSID, 6, -40)),
+        own_ssids=[],
+        own_channel=6,
+        own_bssids=set(),
+        source="router:wifi-scan",
+    )
+    assert summary["same_name_check"] == (
+        "same-name-other-AP check unavailable: the radio has no enabled "
+        "access point"
+    )
+    assert "radio is off" not in summary["same_name_check"]
 
 
 def test_wifi_summary_says_the_same_name_check_ran():
@@ -530,3 +548,71 @@ def test_wifi_uci_ignores_a_macaddr_that_is_not_a_mac():
     assert wifiscan.normalise_mac("not-a-mac") == ""
     assert wifiscan.normalise_mac("12:34:56:78:9a:bc") == "12:34:56:78:9a:bc"
     assert wifiscan.normalise_mac("12-34-56-78-9a-bc") == "12:34:56:78:9a:bc"
+
+
+def test_wifi_uci_decodes_an_apostrophe_in_an_ssid():
+    """P9-WIFI-UCI-05: uci writes an embedded quote as '\\'' and it decodes to one quote."""
+    text = "\n".join(
+        [
+            "wireless.default_radio0=wifi-iface",
+            "wireless.default_radio0.device='radio0'",
+            "wireless.default_radio0.mode='ap'",
+            "wireless.default_radio0.ssid='newton-test'\\''s net'",
+        ]
+    )
+    assert wifiscan.own_ssids(text, "radio0") == ["newton-test's net"]
+    assert (
+        wifiscan.classify_lookalike(
+            seen_ssid="newton-test's net",
+            own_ssid="newton-test's net",
+            seen_bssid=NEIGHBOUR_BSSID,
+            own_bssids=KNOWN_BSSIDS,
+        )
+        == "same_ssid_other_ap"
+    )
+
+
+def test_wifi_status_gives_the_up_ap_ifnames_of_the_radio():
+    """P9-WIFI-UCI-06: the runtime AP names come from `network.wireless status`."""
+    from blast_measured import CAPTURES
+
+    status = CAPTURES["ubus-wireless-status"]
+    assert wifiscan.up_ap_ifnames_from_status(status, "radio1") == ["phy1-ap0"]
+    assert wifiscan.up_ap_ifnames_from_status(status, "radio0") == []
+    assert wifiscan.up_ap_ifnames_from_status("not json", "radio1") == []
+    assert wifiscan.up_ap_ifnames_from_status("[]", "radio1") == []
+
+
+def test_wifi_summary_compares_bssids_without_case():
+    """P9-WIFI-SUM-11: an upper-case scan BSSID is the router's own AP."""
+    results = _networks(("virgin", OWN_BSSID.upper(), 6, -40))
+    summary = wifiscan.summarise(
+        radio="radio0",
+        results=results,
+        own_ssids=["virgin"],
+        own_channel=6,
+        own_bssids=KNOWN_BSSIDS,
+        source="router:wifi-scan",
+    )
+    assert summary["findings"] == []
+
+
+def test_wifi_summary_says_when_the_own_bssid_could_not_be_read():
+    """P9-WIFI-SUM-12: an enabled own SSID without a BSSID is not 'radio is off'."""
+    results = _networks(("virgin", NEIGHBOUR_BSSID, 6, -40))
+    summary = wifiscan.summarise(
+        radio="radio0",
+        results=results,
+        own_ssids=["virgin"],
+        own_channel=6,
+        own_bssids=set(),
+        source="router:wifi-scan",
+    )
+    assert "radio is off" not in summary["same_name_check"]
+    assert "could not be read" in summary["same_name_check"]
+
+
+def test_a_status_text_nested_too_deep_gives_no_names():
+    """Router text nested past the JSON reader's depth is not that shape."""
+    assert wifiscan.up_ap_ifnames_from_status("[" * 200000, "radio1") == []
+    assert wifiscan.up_ap_ifnames_from_status("1" * 6000, "radio1") == []

@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from newton_mcp import rpcd_txn
+from newton_mcp.openwrt import rpcd_txn
 from newton_mcp.adapters import openwrt_rpcd as rpcd
 
 import noinstall_answers

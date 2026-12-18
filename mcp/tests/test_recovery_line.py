@@ -23,7 +23,10 @@ import pytest
 from exhelp import make_explanation
 
 from newton_mcp import approve
-from newton_mcp import owner_flow
+from newton_mcp.approve import ad_change as approve_change
+from newton_mcp.approve import ad_build as approve_build
+from newton_mcp.approve import proof as approve_proof
+from newton_mcp.openwrt import owner_flow
 from newton_mcp.ad.build import plan as build_plan
 from newton_mcp.adapters.routeros_write import _window_s
 from newton_mcp.adapters.vendor_write import minutes_for
@@ -113,7 +116,7 @@ def _terminal(tmp_path: Path, monkeypatch: Any, capsys: Any, **fields: Any) -> s
 
 def _show(monkeypatch: Any, capsys: Any) -> str:
     """The text the terminal shows for the plan that is on record."""
-    monkeypatch.setattr(approve, "_getpass", refuse_getpass)
+    monkeypatch.setattr(approve_proof, "_getpass", refuse_getpass)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput("no\n"))
     assert approve.main([SID]) == 1
     return capsys.readouterr().out
@@ -266,7 +269,7 @@ def _ad_approval(
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(plan), encoding="utf-8")
     monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.setattr(approve, "_getpass", refuse_getpass)
+    monkeypatch.setattr(approve_change, "_getpass", refuse_getpass)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput("no\n"))
     ok, _refusal = approve.approve_ad_change(AD_PLAN_ID)
     assert ok is False
@@ -439,7 +442,7 @@ def test_the_ad_build_stage_approval_shows_the_stage_line_once_before_the_prompt
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(built), encoding="utf-8")
     monkeypatch.setattr(
-        approve, "_getpass", lambda prompt: BUILD_PASSPHRASE, raising=True
+        approve_build, "_getpass", lambda prompt: BUILD_PASSPHRASE, raising=True
     )
     monkeypatch.setattr(
         approve.sys, "stdin", TerminalInput(f"approve {BUILD_PLAN_ID[:8]}\n")

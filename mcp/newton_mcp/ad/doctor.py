@@ -781,7 +781,7 @@ def check(*, inventory: Path, state_dir: Path, setup_command: str,
         c.fail("ad-inventory", "", f"the inventory {inventory} does not exist.",
                "docs/INSTALL.md step 7 adds the first device")
         data = None
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         c.fail("ad-inventory", "", f"the inventory {inventory} cannot be read: {exc}",
                c.fix_inventory())
         data = None

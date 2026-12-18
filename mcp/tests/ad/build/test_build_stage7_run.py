@@ -25,6 +25,7 @@ import pytest
 
 from fake_build_helper import FAKE_ODJ  # type: ignore[import-not-found]
 from newton_mcp import approve
+from newton_mcp.approve import ad_build as approve_build
 from newton_mcp.ad.build import plan
 from newton_mcp.ad.build import run as build_run
 from newton_mcp.ad.build import transport as build_transport
@@ -94,6 +95,7 @@ def test_the_blob_is_never_written_under_the_state_directory(
         written.append(Path(path).read_bytes())
 
     monkeypatch.setattr(approve, "_atomic_write", spy)
+    monkeypatch.setattr(approve_build, "_atomic_write", spy)
     build = Build(monkeypatch, two=True)
     assert build.drive()["state"] == "done"
     assert written
@@ -717,7 +719,7 @@ def test_a_dc2_that_answers_done_after_the_diag_wait_and_a_margin_completes_stag
     the margin of one pass on top of that wait, so the result is read and
     the stage ends done.  The stage token's own window is widened here, so
     that the bound of the runner is what decides."""
-    monkeypatch.setattr(approve, "BUILD_STAGE_WINDOW_S", 60 * 60)
+    monkeypatch.setattr(approve_build, "BUILD_STAGE_WINDOW_S", 60 * 60)
     build = Build(monkeypatch, two=True)
     build.helpers["build2"].dc_s = build_run.REBOOT_TIMEOUT_S + 900 + 60
     state = build.drive()

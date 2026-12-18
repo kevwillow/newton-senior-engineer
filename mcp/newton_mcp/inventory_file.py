@@ -48,6 +48,8 @@ def check(path: Path) -> str | None:
         return None
     except OSError as exc:
         return f"inventory file cannot be inspected: {exc.strerror}"
+    except ValueError:
+        return "inventory file path is not valid"
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
         return "inventory file must be a regular file, not a symlink"
     if stat.S_IMODE(info.st_mode) & 0o022:

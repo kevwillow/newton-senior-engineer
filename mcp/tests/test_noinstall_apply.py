@@ -38,9 +38,9 @@ from typing import Any
 
 import pytest
 
-from newton_mcp import owner_records
-from newton_mcp import noinstall_flow
-from newton_mcp import noinstall_read
+from newton_mcp.openwrt import owner_records
+from newton_mcp.openwrt import noinstall_flow
+from newton_mcp.openwrt import noinstall_read
 from newton_mcp import server as _server
 
 import noinstall_answers
@@ -850,6 +850,95 @@ def test_a_settle_that_cannot_read_gives_unknown_and_a_run_record(
     assert list((state / "receipts").glob(f"*-{sid}.md"))
 
 
+def test_a_settle_that_could_not_read_the_window_does_not_say_it_is_open(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The link is down through the whole settle: the window state was
+    never read, so Newton does not say the window is still open."""
+    router, clock = _setup(tmp_path, monkeypatch)
+    plan = _plan(tmp_path, monkeypatch)
+    sid = plan["session_id"]
+    state = _state(tmp_path)
+    _approve(state, sid, _record(state, sid))
+    router.unreachable_after_apply = True
+    router.login_fails_after_apply = True
+
+    result = _apply(tmp_path, monkeypatch, router, clock, sid)
+
+    assert result["result"] == "unknown", result
+    notes = " | ".join(result["notes"])
+    assert "still waiting for confirmation" not in notes, notes
+    assert "could not read the router's confirmation window" in notes, notes
+
+
+def test_an_unread_window_with_the_values_back_is_rolled_back(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The window listing keeps failing, the values read fine and are back
+    to what they were: the router put the change back, and the owner is
+    not told it is still waiting."""
+    from newton_mcp.adapters import openwrt_rpcd as rpcd
+
+    router, clock = _setup(tmp_path, monkeypatch)
+    plan = _plan(tmp_path, monkeypatch)
+    sid = plan["session_id"]
+    state = _state(tmp_path)
+    _approve(state, sid, _record(state, sid))
+    router.exec_fails = True  # a check fails: no confirm
+    original = router.call
+
+    def call(session, obj, fn, args=None):
+        if router._applied and obj == "file" and fn == "list":
+            raise rpcd.RpcdTransportError("the router is gone", sent=False)
+        return original(session, obj, fn, args)
+
+    router.call = call
+
+    def sleep(seconds: float) -> None:
+        clock.advance(seconds)
+        router._window_entries()  # the router's own timer runs
+
+    result = noinstall_flow.apply(
+        _server.NewtonService(), "lab-r1", sid, now=clock, sleep=sleep
+    )
+
+    notes = " | ".join(result["notes"])
+    assert "still waiting for confirmation" not in notes, notes
+    assert result["result"] == "rolled_back", result
+
+
+def test_an_unread_window_with_the_change_still_on_the_router_does_not_name_a_cause(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The window listing keeps failing and the values read back as
+    changed: Newton says the change stayed, and it does not claim the
+    web service restarted, because it never saw the window."""
+    from newton_mcp.adapters import openwrt_rpcd as rpcd
+
+    router, clock = _setup(tmp_path, monkeypatch)
+    router.never_close = True
+    plan = _plan(tmp_path, monkeypatch)
+    sid = plan["session_id"]
+    state = _state(tmp_path)
+    _approve(state, sid, _record(state, sid))
+    original = router.call
+
+    def call(session, obj, fn, args=None):
+        if router._applied and obj == "file" and fn == "list":
+            raise rpcd.RpcdTransportError("the router is gone", sent=False)
+        return original(session, obj, fn, args)
+
+    router.call = call
+
+    result = _apply(tmp_path, monkeypatch, router, clock, sid)
+
+    assert result["result"] == "unknown", result
+    notes = " | ".join(result["notes"])
+    assert "web service" not in notes, notes
+    assert "most likely" not in notes, notes
+    assert "the change stayed" in notes, notes
+
+
 # ---- the record must agree with itself ----------------------
 
 
@@ -1451,7 +1540,7 @@ def test_the_status_of_an_owner_script_run_answers_its_verdict(
     "outcome": a run that confirmed is a confirmed change, not a
     "not applied" one.
     """
-    from newton_mcp import owner_records
+    from newton_mcp.openwrt import owner_records
 
     router, clock = _setup(tmp_path, monkeypatch)
     router.sections[("wireless", "default_radio0")] = (
@@ -1490,7 +1579,7 @@ def test_the_owner_cleanup_removes_the_auto_plans_of_the_device(
     An auto plan leaves a plan record and a run directory behind, and
     an uninstall that leaves them is an uninstall that half happened.
     """
-    from newton_mcp import rpcd_cli
+    from newton_mcp.openwrt import rpcd_cli
 
     router, clock = _setup(tmp_path, monkeypatch)
     plan = _plan(tmp_path, monkeypatch)
@@ -1517,7 +1606,7 @@ def test_the_owner_cleanup_does_not_read_the_inventory(
     nothing else: one entry of another device that cannot be read must
     not stop this device from being cleaned up.
     """
-    from newton_mcp import rpcd_cli
+    from newton_mcp.openwrt import rpcd_cli
 
     router, clock = _setup(tmp_path, monkeypatch)
     plan = _plan(tmp_path, monkeypatch)
@@ -1549,7 +1638,7 @@ def test_the_owner_cleanup_keeps_the_records_of_another_device(
     tmp_path: Path, monkeypatch
 ) -> None:
     """The cleanup removes this device's plans and nobody else's."""
-    from newton_mcp import rpcd_cli
+    from newton_mcp.openwrt import rpcd_cli
 
     router, clock = _setup(tmp_path, monkeypatch)
     plan = _plan(tmp_path, monkeypatch)
@@ -1576,7 +1665,7 @@ def test_the_owner_cleanup_of_a_bad_device_name_fails(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     """A name that is not a device name is refused."""
-    from newton_mcp import rpcd_cli
+    from newton_mcp.openwrt import rpcd_cli
 
     _setup(tmp_path, monkeypatch)
 
@@ -2150,7 +2239,10 @@ def test_a_used_approval_is_not_replayed_by_a_second_apply(
 
     message = _apply_error(tmp_path, monkeypatch, router, clock, sid)
 
-    assert message == "approval already used; ask the user to approve the plan again"
+    assert message == (
+        "approval already used; ask the user to approve the plan again with "
+        f"`sudo -u newton /usr/local/bin/newton-approve {sid}` in their own terminal"
+    )
     assert router.calls[calls_before:] == [], router.calls[calls_before:]
     assert router.count("uci", "apply") == 1
 

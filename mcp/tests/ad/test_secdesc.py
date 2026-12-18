@@ -545,3 +545,27 @@ def test_a_trustee_that_runs_past_its_ace_is_refused() -> None:
 
     with pytest.raises(secdesc.SecDescError):
         secdesc.parse(bytes(raw))
+
+
+def _descriptor_with_acl(acl_declared: int, ace_bytes: bytes) -> bytes:
+    acl = bytes([2, 0]) + struct.pack("<HHH", acl_declared, 1, 0) + ace_bytes
+    return bytes([1, 0]) + struct.pack("<H", 0x8004) + struct.pack("<IIII", 0, 0, 0, 20) + acl
+
+
+def test_an_ace_that_runs_past_the_declared_acl_size_is_refused() -> None:
+    # MS-DTYP 2.4.5: the ACEs of an ACL lie inside its AclSize.
+    sid = bytes([1, 1, 0, 0, 0, 0, 0, 1]) + struct.pack("<I", 0)
+    one = bytes([0, 0]) + struct.pack("<H", 8 + len(sid)) + struct.pack("<I", 1) + sid
+    with pytest.raises(secdesc.SecDescError):
+        secdesc.parse(_descriptor_with_acl(12, one))
+    assert secdesc.parse(_descriptor_with_acl(8 + len(one), one)).dacl_state == "present"
+
+
+def test_a_sid_with_more_than_fifteen_sub_authorities_is_refused() -> None:
+    # MS-DTYP 2.4.2: a SID has at most 15 sub-authorities.
+    too_many = bytes([1, 16, 0, 0, 0, 0, 0, 5]) + b"\x01\x00\x00\x00" * 16
+    data = bytearray(
+        bytes([1, 0]) + struct.pack("<H", 0x8000) + struct.pack("<IIII", 20, 0, 0, 0)
+    ) + too_many
+    with pytest.raises(secdesc.SecDescError):
+        secdesc.parse(bytes(data))

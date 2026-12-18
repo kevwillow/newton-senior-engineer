@@ -126,9 +126,9 @@ class _Clock:
 
 def sdk_validate(schema: type[Any]) -> None:
     """Run the pinned SDK's own elicitation-schema check, as ctx.elicit does."""
-    from mcp.server.elicitation import _validate_elicitation_schema
+    from mcp.server.elicitation import render_elicitation_schema
 
-    _validate_elicitation_schema(schema)
+    render_elicitation_schema(schema)
 
 
 class _FakeContext:
@@ -153,11 +153,7 @@ class _FakeContext:
         self.sleep_s = sleep_s
         self.messages: list[str] = []
         self.schemas: list[type[Any]] = []
-        self.session = SimpleNamespace(
-            client_params=SimpleNamespace(
-                capabilities=SimpleNamespace(elicitation=capability)
-            )
-        )
+        self.client_capabilities = SimpleNamespace(elicitation=capability)
 
     async def elicit(self, message: str, schema: type[Any]) -> Any:
         self.messages.append(message)
@@ -442,6 +438,41 @@ def test_wrong_passphrase_is_wrong_and_counts_a_miss(clock):
     )
     assert not _approval_path().exists()
     assert _lockout_record()["misses"] == 1
+
+
+def test_an_empty_passphrase_field_counts_no_miss_as_in_the_terminal(clock):
+    """newton-approve answers an empty field with 'must not be empty' and counts
+    nothing; the dialog shares its lock, so it counts nothing either."""
+    _write_plan(_plan())
+    _write_fingerprint()
+
+    for _ in range(4):
+        outcome = _run_approval(_FakeContext(clock, secret=""))
+        assert outcome.status == "fallback"
+        assert "empty" in outcome.message
+        assert "wrong" not in outcome.message.lower()
+    assert not _approval_path().exists()
+    assert not (approve.state_dir() / "lockout" / f"{DEVICE}.json").exists()
+
+
+def test_a_client_with_no_back_channel_is_not_blamed(clock):
+    """A 2026-07-28 client declares elicitation but the server has no channel to
+    send the request on: the answer says so and names the terminal command."""
+    from mcp.shared.exceptions import NoBackChannelError
+
+    _write_plan(_plan())
+    _write_fingerprint()
+    ctx = _FakeContext(clock, error=NoBackChannelError("elicitation/create"))
+
+    outcome = _run_approval(ctx)
+
+    assert outcome.status == "fallback"
+    assert "2026-07-28" in outcome.message
+    assert "could not show" not in outcome.message
+    assert outcome.message.endswith(
+        f"sudo -u newton /usr/local/bin/newton-approve {SID}"
+    )
+    assert not (approve.state_dir() / "lockout" / f"{DEVICE}.json").exists()
 
 
 def test_a_damaged_fingerprint_file_is_named_and_counts_no_miss(clock):
@@ -1009,23 +1040,22 @@ def test_the_sync_apply_function_remains_importable_and_callable(
 
 
 def test_the_registered_apply_tool_has_only_device_session_id_and_hold():
-    from mcp.shared.memory import create_connected_server_and_client_session
+    from mcp_client import connected_client
 
     async def listed():
-        async with create_connected_server_and_client_session(
-            server.mcp._mcp_server
+        async with connected_client(
+            server.mcp
         ) as session:
-            await session.initialize()
             return await session.list_tools()
 
     response = asyncio.run(listed())
     tools = [tool for tool in response.tools if tool.name == "newton_apply_change"]
     assert len(tools) == 1
     tool = tools[0]
-    assert set(tool.inputSchema["properties"]) == {"device", "session_id", "hold"}
-    assert "ctx" not in tool.inputSchema["properties"]
-    assert "approval" not in json.dumps(tool.inputSchema).lower()
-    assert "secret" not in json.dumps(tool.inputSchema).lower()
+    assert set(tool.input_schema["properties"]) == {"device", "session_id", "hold"}
+    assert "ctx" not in tool.input_schema["properties"]
+    assert "approval" not in json.dumps(tool.input_schema).lower()
+    assert "secret" not in json.dumps(tool.input_schema).lower()
     assert (
         "If approval is needed the owner is shown a dialog in their client and "
         "answers it; if the client cannot show one, tell the owner to run the "

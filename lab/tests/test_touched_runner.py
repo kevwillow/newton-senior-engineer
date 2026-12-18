@@ -19,7 +19,7 @@ import pytest
 
 import newton_lab_test as nl
 import newton_mcp.probes as newton_probes
-import newton_mcp.touched as newton_touched
+import newton_mcp.openwrt.touched as newton_touched
 
 
 SID = "0123456789abcdef0123456789abcdef"

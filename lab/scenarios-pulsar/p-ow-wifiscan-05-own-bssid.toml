@@ -1,0 +1,95 @@
+# The router's own access point is up on radio1 (the p-ow-wifiscan-04 batch), and
+# the host's own code reads the router's BSSID the way newton_run_scan does: from
+# the running AP names in `ubus call network.wireless status` and `iwinfo <name> info`,
+# because a stock router's uci holds no ifname or macaddr.  The post prints counts
+# only: never an SSID beyond the lab's own name, never a BSSID.
+name = "p-ow-wifiscan-05-own-bssid"
+description = "the router's own access point on radio1 (the p-ow-wifiscan-04 batch, SSID newton-test-lab), then the host's own Wi-Fi survey code reads the router's own BSSID the way newton_run_scan does: uci show wireless gives the SSID and no BSSID on a stock router, ubus call network.wireless status gives the running AP names, iwinfo <name> info gives each one's BSSID. One wifiscan radio1 is then summarised with that BSSID set, and the same-name check must say it ran. The post prints one line of counts and never a BSSID."
+target = "pulsar"
+reset = ["pulsar"]
+reset_after = ["pulsar"]
+after_reset = ["p_radios_off", "p_panda_ap_off"]
+approval = true
+expect = "confirmed"
+timeout = 420
+setup = ["wifi_script_install", "wifi_key_install", "wifi_prep"]
+cleanup = ["wifi_cleanup"]
+regression = ["mgmt_ssh", "mgmt_ssh_newton", "p_internet"]
+probes = [["iface-field", "wlan", "up", "true"], ["uci-equals", "wireless.default_radio1.disabled", "0"]]
+batch = '''
+set network.wlan=interface
+set network.wlan.proto='static'
+set network.wlan.ipaddr='192.168.152.1'
+set network.wlan.netmask='255.255.255.0'
+set dhcp.wlan=dhcp
+set dhcp.wlan.interface='wlan'
+set dhcp.wlan.start='100'
+set dhcp.wlan.limit='50'
+set dhcp.wlan.leasetime='1h'
+set firewall.wlz=zone
+set firewall.wlz.name='wlz'
+set firewall.wlz.network='wlan'
+set firewall.wlz.input='ACCEPT'
+set firewall.wlz.output='ACCEPT'
+set firewall.wlz.forward='ACCEPT'
+set firewall.wlz_wan=forwarding
+set firewall.wlz_wan.src='wlz'
+set firewall.wlz_wan.dest='wan'
+set wireless.radio1.country='US'
+set wireless.radio1.channel='36'
+set wireless.radio1.htmode='HE20'
+set wireless.radio1.txpower='3'
+set wireless.default_radio1.disabled='0'
+set wireless.default_radio1.network='wlan'
+set wireless.default_radio1.ssid='newton-test-lab'
+set wireless.default_radio1.encryption='sae-mixed'
+set wireless.default_radio1.ieee80211w='1'
+set wireless.default_radio1.key='{wifi_psk}'
+'''
+
+[[post]]
+device = "local"
+timeout = 200
+cmd = '''
+sleep 8
+python3 -I -c '
+import subprocess, sys
+sys.path.insert(0, "{repo_root}/mcp")
+from newton_mcp import scans
+from newton_mcp.openwrt import wifiscan as W
+SSH = ["timeout", "40", "ssh", "-i", "{pulsar_runner_key}", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+       "-o", "ConnectTimeout=8", "-o", "UserKnownHostsFile={pulsar_known_hosts}", "-o", "StrictHostKeyChecking=yes",
+       "-o", "LogLevel=ERROR", "root@192.168.1.1"]
+def read(*words):
+    p = subprocess.run(SSH + [" ".join(["/usr/libexec/newton/newton-router", "read"] + list(words))],
+                       capture_output=True, text=True)
+    return p.returncode, p.stdout
+rc, wireless = read("uci", "show", "wireless")
+if rc != 0:
+    sys.exit("own-bssid: uci show wireless failed")
+if W.own_ssids(wireless, "radio1") != ["newton-test-lab"]:
+    sys.exit("own-bssid: the router does not show its own SSID on radio1")
+rc, status = read("ubus", "call", "network.wireless", "status")
+names = W.up_ap_ifnames_from_status(status if rc == 0 else "", "radio1")
+if not names:
+    sys.exit("own-bssid: no running AP name in network.wireless status")
+own = set(W.own_bssids_from_uci(wireless, "radio1"))
+for name in names:
+    if not scans.INTERFACE_RE.fullmatch(name):
+        sys.exit("own-bssid: an AP name is not an interface name")
+    rc, info = read("iwinfo", name, "info")
+    if rc == 0:
+        own |= W.bssids_from_iwinfo(info)
+if not own:
+    sys.exit("own-bssid: no BSSID read from iwinfo")
+rc, scan = read("wifiscan", "radio1")
+if rc != 0:
+    sys.exit("own-bssid: the router refused the scan")
+rows = scans.parse_wifi_results(scan)
+summary = W.summarise(radio="radio1", results=rows, own_ssids=["newton-test-lab"], own_channel=36, own_bssids=own, source="router-radio")
+ownap = [f for f in summary["findings"] if f.get("finding") == "same_ssid_other_ap"]
+ran = summary["same_name_check"] == W.SAME_NAME_CHECK_RAN
+print("own-bssid: names=%d bssids=%d check_ran=%s own_ap_findings=%d" % (len(names), len(own), ran, len(ownap)))
+'
+'''
+expect_stdout = '^own-bssid: names=[1-9][0-9]* bssids=[1-9][0-9]* check_ran=True own_ap_findings=0$'

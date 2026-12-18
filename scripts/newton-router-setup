@@ -748,9 +748,14 @@ parse_lab_snapshot_args() {
 	[[ -z "$GATES_CMD" && $SKIP_GATES -eq 0 ]] && usage_error "lab-snapshot needs --gates-cmd CMD or --skip-gates"
 	[[ -n "$GATES_CMD" && $SKIP_GATES -eq 1 ]] && usage_error "--gates-cmd and --skip-gates are mutually exclusive"
 	labels="$LABELS"
-	local IFS=','
-	# the expansion must word-split on the commas
-	for item in $labels; do
+	# a label list is at least one label, with no empty entry
+	[[ -n "$labels" && "$labels" != ,* && "$labels" != *, && "$labels" != *,,* \
+		&& "$labels" != *[$'\r\n']* ]] \
+		|| usage_error "bad label list: give at least one label, separated by single commas"
+	local -a items
+	# read splits on the commas without expanding a glob
+	IFS=',' read -ra items <<<"$labels"
+	for item in "${items[@]}"; do
 		valid_label "$item" || usage_error "bad label: $item"
 	done
 }
@@ -2342,18 +2347,21 @@ if not val_re.fullmatch(KNOWN_HOSTS):
 text = sys.stdin.read()
 lines = text.splitlines(keepends=True)
 
-table_re = re.compile(r"^(\[\[?)([A-Za-z_][A-Za-z0-9_.\-]*)(\]\]?)\s*(#.*)?$")
-target = "[devices." + DEVICE + "]"
+# a device header in every form TOML allows: spaces, a quoted name, a comment.
+# Any other line that starts with "[" (spaced or quoted too) ends the table.
+device_re = re.compile(
+    r"^\s*\[\s*devices\s*\.\s*(?:\"([^\"]*)\"|'([^']*)'|([A-Za-z0-9_.-]+))\s*\]\s*(?:#.*)?$"
+)
 
 start = None
 end = len(lines)
 for i, line in enumerate(lines):
     stripped = line.rstrip("\n").rstrip()
-    m = table_re.match(stripped)
-    if not m:
+    device_match = device_re.match(stripped)
+    if not stripped.lstrip().startswith("["):
         continue
     if start is None:
-        if stripped == target:
+        if device_match and next(g for g in device_match.groups() if g is not None) == DEVICE:
             start = i
     else:
         end = i
@@ -2411,6 +2419,50 @@ PYEOF
 )" "$1" "$2" "$3"
 }
 
+# Contract: inventory_validate_new NEW OLD DEVICE -- re-parses the edited
+# inventory NEW with tomllib: DEVICE must have a key_file and a known_hosts,
+# and every other device must parse to the same values as in OLD.  Returns
+# non-zero (with an error line) when it does not.  inventory_set_key runs it
+# on the real write and action_swap_key on a dry run before the router changes.
+inventory_validate_new() {
+	python3 - "$1" "$2" "$3" <<'PYEOF'
+import sys
+import tomllib
+
+inv_new = sys.argv[1]
+inv_old = sys.argv[2]
+device = sys.argv[3]
+
+
+def err(msg):
+    print("error: " + msg, file=sys.stderr)
+    sys.exit(2)
+
+
+with open(inv_new, "rb") as fh:
+    new_data = tomllib.load(fh)
+devs = new_data.get("devices", {})
+if not isinstance(devs, dict) or device not in devs:
+    err("device missing after write: " + device)
+entry = devs[device]
+if not isinstance(entry, dict):
+    err("device is not a table after write: " + device)
+for k in ("key_file", "known_hosts"):
+    if not isinstance(entry.get(k), str) or not entry[k]:
+        err("device " + device + " has no " + k)
+
+with open(inv_old, "rb") as fh:
+    old_data = tomllib.load(fh)
+old_devs = old_data.get("devices", {}) or {}
+for d, old_entry in old_devs.items():
+    if d == device:
+        continue
+    new_entry = devs.get(d)
+    if new_entry != old_entry:
+        err("device " + d + " values changed")
+PYEOF
+}
+
 # Contract: inventory_set_key DEVICE KEYFILE KNOWN_HOSTS -- reads
 # $INVENTORY, runs the pure inventory_set_key_text core, writes the
 # result to $INVENTORY.new in the same directory (mode copied from the
@@ -2451,42 +2503,7 @@ inventory_set_key() {
 			return 1
 		fi
 	fi
-	if ! python3 - "$inv_new" "$INVENTORY" "$device" <<'PYEOF'
-import sys
-import tomllib
-
-inv_new = sys.argv[1]
-inv_old = sys.argv[2]
-device = sys.argv[3]
-
-
-def err(msg):
-    print("error: " + msg, file=sys.stderr)
-    sys.exit(2)
-
-
-with open(inv_new, "rb") as fh:
-    new_data = tomllib.load(fh)
-devs = new_data.get("devices", {})
-if not isinstance(devs, dict) or device not in devs:
-    err("device missing after write: " + device)
-entry = devs[device]
-if not isinstance(entry, dict):
-    err("device is not a table after write: " + device)
-for k in ("key_file", "known_hosts"):
-    if not isinstance(entry.get(k), str) or not entry[k]:
-        err("device " + device + " has no " + k)
-
-with open(inv_old, "rb") as fh:
-    old_data = tomllib.load(fh)
-old_devs = old_data.get("devices", {}) or {}
-for d, old_entry in old_devs.items():
-    if d == device:
-        continue
-    new_entry = devs.get(d)
-    if new_entry != old_entry:
-        err("device " + d + " values changed")
-PYEOF
+	if ! inventory_validate_new "$inv_new" "$INVENTORY" "$device"
 	then
 		rm -f "$inv_new"
 		printf 'error: inventory re-parse failed\n' >&2
@@ -2553,6 +2570,15 @@ action_swap_key() {
 			stopped "the router already has a Newton key line for label $LABEL; revoke it first (sudo -u newton /usr/local/bin/newton-router-setup $DEVICE revoke $LABEL)"
 		fi
 	fi
+	# the inventory must take the key lines before the router changes
+	local precheck
+	precheck=$(mktemp "${TMP_DIR:-/tmp}/inv-precheck.XXXXXX") || die 'cannot create a temp file'
+	if ! inventory_set_key_text "$DEVICE" "$KEYFILE" "$(known_hosts_file)" <"$INVENTORY" >"$precheck" \
+		|| ! inventory_validate_new "$precheck" "$INVENTORY" "$DEVICE" >/dev/null; then
+		rm -f "$precheck"
+		die "the inventory cannot be edited for $DEVICE; nothing was changed"
+	fi
+	rm -f "$precheck"
 	swap_prepare
 	if swap_router_done; then
 		if [[ "$DEV_KEY_FILE" == "$KEYFILE" ]]; then
@@ -3696,7 +3722,7 @@ read_secret() {
 	if [[ $SEAMS -eq 1 && -n "${NEWTON_SETUP_TTY:-}" ]]; then
 		IFS= read -r -u "$TTY_FD" line || die "no line left in the typed-input file"
 	else
-		[[ -r /dev/tty ]] || die 'needs a terminal'
+		has_terminal || die 'needs a terminal'
 		IFS= read -rs line </dev/tty || die 'no line read from the terminal'
 		printf '\n' >&2
 	fi
@@ -3742,7 +3768,7 @@ read_answer() {
 	if [[ $SEAMS -eq 1 && -n "${TTY_FD:-}" ]]; then
 		IFS= read -r -t "$timeout" -u "$TTY_FD" line || line=''
 	else
-		if [[ -r /dev/tty ]]; then
+		if has_terminal; then
 			IFS= read -r -t "$timeout" line </dev/tty || line=''
 		fi
 	fi
@@ -6442,9 +6468,11 @@ rpcd_groups() {
 # (measured on lab-r1), so the directory alone must not stop the setup
 # or the uninstall for good.
 #
-# When a window is open the mtime of the NEWEST undo file (epoch
-# seconds) is printed on stdout.  It is 0 when the age cannot be read:
-# an undo file of an unknown age is treated as a live window.
+# When a window is open the mtime of the NEWEST undo file and the
+# router's own clock, both epoch seconds read on the router in the same
+# call, are printed on stdout as "MTIME NOW".  The mtime is 0 when the
+# age cannot be read: an undo file of an unknown age is treated as a
+# live window.  The host's clock is never part of the age.
 rpcd_apply_pending() {
 	local rc=0 out=''
 	out=$(rsh_admin "$(cat <<EOF
@@ -6457,7 +6485,8 @@ for f in "\$d"/*; do
 	case "\$m" in '' | *[!0-9]*) continue ;; esac
 	if [ "\$m" -gt "\$newest" ]; then newest="\$m"; fi
 done
-echo "pending=\$newest"
+now=\$(date +%s 2>/dev/null) || now=''
+echo "pending=\$newest \$now"
 EOF
 )" </dev/null 2>/dev/null)
 	rc=$?
@@ -6487,7 +6516,7 @@ rpcd_age_text() {
 	fi
 }
 
-# Contract: rpcd_pending_window_message MTIME FRESH -- the message for a
+# Contract: rpcd_pending_window_message "MTIME NOW" FRESH -- the message for a
 # window that is open on the router.  A restart of the router's web
 # service forgets the window but leaves the undo file behind for good
 # (measured, a4m-02): an undo file older than 15 minutes is a leftover
@@ -6496,13 +6525,16 @@ rpcd_age_text() {
 # owner gets the router back into a state Newton can work with.  FRESH
 # is the message of a window that is still young.
 rpcd_pending_window_message() {
-	local mtime="$1" fresh="$2" now='' age=0 text=''
+	local mtime='' now='' extra='' fresh="$2" age=0 text=''
+	read -r mtime now extra <<<"$1"
 	case "$mtime" in
 		'' | *[!0-9]*) printf '%s\n' "$fresh"; return 0 ;;
 	esac
 	[[ "$mtime" -gt 0 ]] || { printf '%s\n' "$fresh"; return 0; }
-	now=$(date +%s 2>/dev/null) || now=''
-	[[ -n "$now" ]] || { printf '%s\n' "$fresh"; return 0; }
+	case "$now" in
+		'' | *[!0-9]*) printf '%s\n' "$fresh"; return 0 ;;
+	esac
+	[[ "$extra" == '' && "$now" -ge "$mtime" ]] || { printf '%s\n' "$fresh"; return 0; }
 	age=$((now - mtime))
 	[[ "$age" -ge 900 ]] || { printf '%s\n' "$fresh"; return 0; }
 	text=$(rpcd_age_text "$age")
@@ -6991,8 +7023,11 @@ while index < len(ARGS):
 text = sys.stdin.read()
 lines = text.splitlines(keepends=True)
 
-table_re = re.compile(r"^(\[\[?)([A-Za-z_][A-Za-z0-9_.\-]*)(\]\]?)\s*(#.*)?$")
-target = "[devices." + DEVICE + "]"
+# a device header in every form TOML allows: spaces, a quoted name, a comment.
+# Any other line that starts with "[" (spaced or quoted too) ends the table.
+device_re = re.compile(
+    r"^\s*\[\s*devices\s*\.\s*(?:\"([^\"]*)\"|'([^']*)'|([A-Za-z0-9_.-]+))\s*\]\s*(?:#.*)?$"
+)
 
 
 def table_range(lines):
@@ -7003,10 +7038,11 @@ def table_range(lines):
     end = len(lines)
     for number, line in enumerate(lines):
         stripped = line.rstrip("\n").rstrip()
-        if not table_re.match(stripped):
+        device_match = device_re.match(stripped)
+        if not stripped.lstrip().startswith("["):
             continue
         if start is None:
-            if stripped == target:
+            if device_match and next(g for g in device_match.groups() if g is not None) == DEVICE:
                 start = number
         else:
             end = number

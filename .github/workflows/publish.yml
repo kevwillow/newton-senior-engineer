@@ -1,0 +1,109 @@
+name: publish
+
+# Two steps, so the owner can sign the download files before anything is published:
+#
+# 1. A pushed v* tag builds the newton-mcp wheel and sdist from mcp/, writes their signed
+#    build-provenance bundle and SHA256SUMS over every attached file, and creates the GitHub
+#    release as a DRAFT. It never publishes: the repository has immutable releases, so the
+#    owner's SHA256SUMS.sig has to go on while the release is still a draft.
+# 2. When the owner publishes the release (with their own gh, so the event starts workflows),
+#    the wheel and sdist attached to it are checked against its SHA256SUMS and uploaded to PyPI
+#    through Trusted Publishing (no token), only when SHA256SUMS.sig is the owner's signature over
+#    SHA256SUMS. PyPI gets exactly the files the owner signed.
+#
+# PyPI needs a pending publisher for this repository, workflow publish.yml and environment pypi.
+
+on:
+  push:
+    tags: ["v*"]
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  draft:
+    if: ${{ !github.event.repository.private && github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # a release build never reads a cache another run could have written
+          enable-cache: false
+      - name: Build the wheel and the sdist
+        working-directory: mcp
+        run: uv build --out-dir "$GITHUB_WORKSPACE/dist"
+      - name: Check the metadata PyPI will show
+        run: uvx twine@7.0.0 check --strict dist/*
+      - name: Build provenance for the wheel and the sdist
+        id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      - name: Create the draft release with the files and SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE" "dist/newton-mcp-${TAG}.sigstore.json"
+          cd dist
+          sha256sum -- * > ../SHA256SUMS
+          cd ..
+          cat SHA256SUMS
+          gh release create "$TAG" dist/* SHA256SUMS --draft --verify-tag \
+            --title "$TAG" --notes-from-tag --repo "$GITHUB_REPOSITORY"
+
+  pypi:
+    if: ${{ !github.event.repository.private && github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/project/newton-mcp/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download the published wheel and sdist and check them against SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+          # the maintainer's release signing key, as published at gurutechnology.services/trust#signing
+          SIGNER: >-
+            kev@gurutechnology.services namespaces="file" sk-ssh-ed25519@openssh.com
+            AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIOoVfBN8kYtU6sGAzHGlL4KRgRfKSZG0pjwVd+OCHOl5AAAABHNzaDo=
+        run: |
+          mkdir dist
+          cd dist
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern '*.whl' --pattern '*.tar.gz' --pattern SHA256SUMS --pattern SHA256SUMS.sig
+          printf '%s\n' "$SIGNER" > "$RUNNER_TEMP/release-signers"
+          ssh-keygen -Y verify -f "$RUNNER_TEMP/release-signers" -I kev@gurutechnology.services \
+            -n file -s SHA256SUMS.sig < SHA256SUMS ||
+            { echo "SHA256SUMS.sig is missing or is not the maintainer's signature over SHA256SUMS"; exit 1; }
+          rm SHA256SUMS.sig
+          version="${TAG#v}"
+          wheels=(*.whl)
+          sdists=(*.tar.gz)
+          [ "${#wheels[@]}" -eq 1 ] && [ "${#sdists[@]}" -eq 1 ] ||
+            { echo "the release must hold exactly one wheel and one sdist"; exit 1; }
+          [ "${wheels[0]}" = "newton_mcp-${version}-py3-none-any.whl" ] &&
+            [ "${sdists[0]}" = "newton_mcp-${version}.tar.gz" ] ||
+            { echo "the wheel and sdist do not carry version ${version}"; exit 1; }
+          for f in *.whl *.tar.gz; do
+            awk -v f="$f" '$2 == f || $2 == "*" f { found = 1 } END { exit !found }' SHA256SUMS ||
+              { echo "SHA256SUMS does not list $f"; exit 1; }
+          done
+          grep -E ' [ *]?[^ ]+\.(whl|tar\.gz)$' SHA256SUMS | sha256sum -c -
+          rm SHA256SUMS
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

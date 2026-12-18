@@ -40,7 +40,7 @@ import pytest
 from exhelp import explained, tier_explained
 
 import newton_mcp.server as server
-from newton_mcp import noinstall_read
+from newton_mcp.openwrt import noinstall_read
 
 import noinstall_answers
 import release_answers
@@ -250,7 +250,7 @@ def test_the_measured_bytes_survive_the_read_pipeline():
     a router that is supported.
     """
     from newton_mcp import envelope as envelope_mod
-    from newton_mcp import openwrt_release
+    from newton_mcp.openwrt import openwrt_release
     from newton_mcp import redact as redact_mod
 
     sanitised = envelope_mod.sanitise_text(
@@ -618,7 +618,7 @@ def test_a_non_ascii_hostname_does_not_hide_a_supported_release():
     is not JSON; the gate undoes the marks, so a router named Büro (or one
     whose name holds a literal backslash-u-brace) is read as 25.12.5."""
     from newton_mcp import envelope as envelope_mod
-    from newton_mcp import openwrt_release
+    from newton_mcp.openwrt import openwrt_release
     from newton_mcp import redact as redact_mod
 
     board = release_answers.BOARD_TEXT.replace(
@@ -642,7 +642,7 @@ def test_a_deeply_nested_answer_is_a_release_that_cannot_be_read():
     50,000 levels; 200,000 raise RecursionError.  Through the read lane
     such an answer is over the 64 KiB cap and already refused as
     truncated: this proves the parser's own guard.)"""
-    from newton_mcp import openwrt_release
+    from newton_mcp.openwrt import openwrt_release
 
     deep = "[" * 200_000 + "]" * 200_000
 

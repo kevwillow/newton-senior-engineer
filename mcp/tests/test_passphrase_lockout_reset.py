@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from newton_mcp import approval_proof, approve
+from newton_mcp.approve import proof as approve_proof
 
 
 DEVICE = "lab-r1"
@@ -32,7 +33,7 @@ def _misses(device: str) -> int:
 
 
 def _ask(monkeypatch: pytest.MonkeyPatch, status: str) -> tuple[str | None, str | None]:
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: "some passphrase")
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: "some passphrase")
     key = "ab" * 32 if status == approval_proof.PASS_OK else None
     monkeypatch.setattr(
         approval_proof, "verify_passphrase", lambda *args: (status, key)

@@ -176,6 +176,22 @@ def test_gate_choice_is_required_and_exclusive_before_router_calls(
     assert result.calls == []
 
 
+@pytest.mark.parametrize("labels", ["", ",", "a1,", ",a1", "a1,,b2", "newton-*", "ab\ncd", "ab,cd\n"])
+def test_a_bad_label_list_is_refused_before_router_calls(
+        setup_env, monkeypatch, labels):
+    env = setup_env
+    prepare(env, env.tmp)
+    # a file the glob in "newton-*" would match: the list is never expanded
+    (env.tmp / "newton-agent").write_text("x")
+    monkeypatch.chdir(env.tmp)
+
+    result = snap(env, "--labels", labels, "--skip-gates")
+
+    assert result.rc == 2
+    assert "error:" in result.err
+    assert result.calls == []
+
+
 def test_prod_device_is_rejected_before_router_calls(setup_env):
     env = setup_env
     prepare(env, env.tmp)

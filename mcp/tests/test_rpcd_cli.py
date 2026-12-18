@@ -17,7 +17,9 @@ import os
 import re
 from pathlib import Path
 
-from newton_mcp import rpcd_cli
+import pytest
+
+from newton_mcp.openwrt import rpcd_cli
 from rpcd_helpers import Router, ok, pin_of, self_signed
 
 PASSWORD = "synthetic-rpcd-password-9f3c"
@@ -496,7 +498,7 @@ def test_the_owner_finish_that_never_reached_the_router_clears_the_run(
     run never started: the start of the run is cleared, and the plan
     can be aborted (the abort refuses a plan that already ran).
     """
-    from newton_mcp import owner_records
+    from newton_mcp.openwrt import owner_records
 
     sid = "3f9a1c0be2d44b17a1c3d5e7f9012345"
     state = tmp_path / "state"
@@ -530,7 +532,7 @@ def test_the_owner_finish_of_a_change_that_was_never_applied_writes_no_receipt(
     claim otherwise (``undo_ready``).
     """
     from newton_mcp import change_receipt
-    from newton_mcp import owner_verify
+    from newton_mcp.openwrt import owner_verify
 
     sid = "3f9a1c0be2d44b17a1c3d5e7f9012345"
     state = tmp_path / "state"
@@ -575,7 +577,7 @@ def test_the_owner_finish_of_a_kept_change_writes_a_receipt_that_says_it_is_live
     the owner to a status that can never settle it.
     """
     from newton_mcp import change_receipt
-    from newton_mcp import owner_verify
+    from newton_mcp.openwrt import owner_verify
 
     sid = "3f9a1c0be2d44b17a1c3d5e7f9012345"
     state = tmp_path / "state"
@@ -609,3 +611,34 @@ def test_the_owner_finish_of_a_kept_change_writes_a_receipt_that_says_it_is_live
     assert "Outcome: KEPT" in text, text
     assert "The outcome is not certain" not in text, text
     assert "The change is live" in text, text
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["owner-print", "lab-r1", "0123456789abcdef0123456789abcdef"],
+        ["owner-check", "lab-r1", "0123456789abcdef0123456789abcdef"],
+        ["owner-finish", "lab-r1", "0123456789abcdef0123456789abcdef", "--reached", "yes"],
+    ],
+)
+def test_an_owner_command_with_a_group_writable_inventory_fails_in_one_line(
+    command, capsys, monkeypatch, tmp_path
+) -> None:
+    """An inventory that others can write is refused like every other
+    refusal of this CLI: FAIL and the reason, never a traceback."""
+    import os
+
+    inventory = tmp_path / "devices.toml"
+    inventory.write_text("", encoding="utf-8")
+    os.chmod(inventory, 0o664)
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    monkeypatch.setenv("NEWTON_INVENTORY", str(inventory))
+    monkeypatch.setenv("NEWTON_STATE_DIR", str(state))
+
+    code, output = _run(command, capsys)
+
+    assert code == rpcd_cli.EXIT_FAILED
+    assert output.startswith("FAIL "), output
+    assert "group- or world-writable" in output, output
+    assert "Traceback" not in output

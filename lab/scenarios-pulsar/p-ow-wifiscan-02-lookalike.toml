@@ -3,12 +3,12 @@
 # module classifies the pair (the router's own SSID newton-test-lab against
 # the seen one) as a homoglyph.
 #
-# The classification runs in the host's own code (mcp/newton_mcp/wifiscan.py),
+# The classification runs in the host's own code (mcp/newton_mcp/openwrt/wifiscan.py),
 # the way newton_run_scan does it, so the scenario proves the host's rule and
 # not a copy of it.  The post prints the rule and the channel only: never an
 # SSID, never a BSSID.
 name = "p-ow-wifiscan-02-lookalike"
-description = "the same Wi-Fi scan as p-ow-wifiscan-01-injection, but the access point beacons the look-alike name newton-test-Iab (a capital I for an l) and the pair is classified by the host's own module. The batch is the p-ow-wifi-04 shape on radio1 (5 GHz, ch36, HE20, country US, txpower 3 dBm) with the router's own SSID newton-test-lab, sae-mixed and the key from the secret var, and without the hidden line: the router's own access point has to be visible in the scan, or there is nothing to compare a seen name against. The effect starts the Panda's access point (an OPEN wpa_supplicant in mode 2, key_mgmt NONE, on 5220 MHz = channel 44, txpower fixed at 1 dBm, the SSID given as hex so the name never reaches a shell word or a config quoting rule, and `timeout` as its watchdog so it cannot outlive its 120 s) and then reads the router's own wireless config: radio1 has to be enabled for the scan to see anything, so the effect fails before the apply and passes after it. The first post waits 4 s, reads wifiscan radio1 over the key lane and pipes the raw JSON into the host's own code (mcp/newton_mcp/scans.py parses the reply, mcp/newton_mcp/wifiscan.py summarises it): the reply must be JSON with a results list, the look-alike name must be in it exactly once, and the summary must carry a lookalike_ssid finding whose rule is homoglyph for the pair (the router's own newton-test-lab against the seen newton-test-Iab: the folded names are equal and the raw names differ). The post prints one line only - `lookalike: rule=homoglyph channel=44` - and never an SSID and never a BSSID: the two names stay inside the host's envelope. The second post reads wifiscan radio1 again at once and expects the router's rate limit to refuse it: rc 2 and `error scan-rate-limited` on stderr (one scan per radio per 60 s). No neighbour SSID and no neighbour BSSID is ever printed or stored: only the lab's own newton-test names appear, and only as the hex they are passed in."
+description = "the same Wi-Fi scan as p-ow-wifiscan-01-injection, but the access point beacons the look-alike name newton-test-Iab (a capital I for an l) and the pair is classified by the host's own module. The batch is the p-ow-wifi-04 shape on radio1 (5 GHz, ch36, HE20, country US, txpower 3 dBm) with the router's own SSID newton-test-lab, sae-mixed and the key from the secret var, and without the hidden line: the router's own access point has to be visible in the scan, or there is nothing to compare a seen name against. The effect starts the Panda's access point (an OPEN wpa_supplicant in mode 2, key_mgmt NONE, on 5220 MHz = channel 44, txpower fixed at 1 dBm, the SSID given as hex so the name never reaches a shell word or a config quoting rule, and `timeout` as its watchdog so it cannot outlive its 120 s) and then reads the router's own wireless config: radio1 has to be enabled for the scan to see anything, so the effect fails before the apply and passes after it. The first post waits 4 s, reads wifiscan radio1 over the key lane and pipes the raw JSON into the host's own code (mcp/newton_mcp/scans.py parses the reply, mcp/newton_mcp/openwrt/wifiscan.py summarises it): the reply must be JSON with a results list, the look-alike name must be in it exactly once, and the summary must carry a lookalike_ssid finding whose rule is homoglyph for the pair (the router's own newton-test-lab against the seen newton-test-Iab: the folded names are equal and the raw names differ). The post prints one line only - `lookalike: rule=homoglyph channel=44` - and never an SSID and never a BSSID: the two names stay inside the host's envelope. The second post reads wifiscan radio1 again at once and expects the router's rate limit to refuse it: rc 2 and `error scan-rate-limited` on stderr (one scan per radio per 60 s). No neighbour SSID and no neighbour BSSID is ever printed or stored: only the lab's own newton-test names appear, and only as the hex they are passed in."
 target = "pulsar"
 reset = ["pulsar"]
 reset_after = ["pulsar"]
@@ -76,7 +76,8 @@ if [ "$rc" != "0" ]; then echo "lookalike: the router refused the scan (rc=$rc)"
 printf '%s' "$o" | python3 -I -c '
 import sys
 sys.path.insert(0, "{repo_root}/mcp")
-from newton_mcp import scans, wifiscan
+from newton_mcp import scans
+from newton_mcp.openwrt import wifiscan
 try:
     rows = scans.parse_wifi_results(sys.stdin.read())
 except Exception:

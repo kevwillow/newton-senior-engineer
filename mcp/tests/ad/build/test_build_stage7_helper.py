@@ -766,6 +766,7 @@ def test_the_dsrm_dc2s_helper_installs_is_the_one_the_approval_shows(
     from datetime import datetime, timezone
 
     from newton_mcp import approve
+    from newton_mcp.approve import ad_build as approve_build
 
     monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path / "state"))
     first = _plan()
@@ -785,7 +786,7 @@ def test_the_dsrm_dc2s_helper_installs_is_the_one_the_approval_shows(
 
     plan_id = "ab" * 16
     approve._atomic_write(approve.build_plan_path(plan_id), the_plan)
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: PASSPHRASE, raising=True)
+    monkeypatch.setattr(approve_build, "_getpass", lambda prompt: PASSPHRASE, raising=True)
     monkeypatch.setattr("sys.stdin", io.StringIO(f"approve {plan_id[:8]}\n"), raising=True)
     assert approve.approve_ad_build(plan_id, now=datetime(2027, 1, 1, tzinfo=timezone.utc)) == 0
     lines = capsys.readouterr().out.splitlines()

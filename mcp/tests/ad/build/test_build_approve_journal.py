@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 
 from newton_mcp import approve
+from newton_mcp.approve import ad_build as approve_build
 from newton_mcp.ad.build import checkpoint as build_checkpoint
 from newton_mcp.ad.build import plan
 from test_build_approve import (  # type: ignore[import-not-found]
@@ -167,7 +168,7 @@ def test_the_approval_refuses_without_a_transport(
     _write_run_state(state_dir, built_plan)
     assert _approve_build(monkeypatch) == 0
     capsys.readouterr()
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: PASSPHRASE)
+    monkeypatch.setattr(approve_build, "_getpass", lambda prompt: PASSPHRASE)
     monkeypatch.setattr("sys.stdin", io.StringIO(f"approve stage 2 of {PLAN_ID[:8]}\n"))
     verifier = FakeVerifier()
     assert approve.approve_ad_build_stage(PLAN_ID, "2", verifier=verifier, transport=None, now=NOW) == 1
@@ -231,7 +232,7 @@ def test_a_checkpoint_older_than_the_journal_completion_is_refused_by_the_real_a
     """The checkpoint was taken before stage 1 completed on build1: the
     real adapter, given the journal's bound, refuses it."""
     _write_run_state(state_dir, built_plan)
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: PASSPHRASE)
+    monkeypatch.setattr(approve_build, "_getpass", lambda prompt: PASSPHRASE)
     monkeypatch.setattr("sys.stdin", io.StringIO(f"approve {PLAN_ID[:8]}\n"))
     assert approve.approve_ad_build(PLAN_ID, now=datetime(2026, 12, 31, 22, tzinfo=timezone.utc)) == 0
     capsys.readouterr()
@@ -248,7 +249,7 @@ def test_a_checkpoint_after_the_journal_completion_verifies_through_the_real_ada
     stored_plan: Path, state_dir: Path, built_plan: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _write_run_state(state_dir, built_plan)
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: PASSPHRASE)
+    monkeypatch.setattr(approve_build, "_getpass", lambda prompt: PASSPHRASE)
     monkeypatch.setattr("sys.stdin", io.StringIO(f"approve {PLAN_ID[:8]}\n"))
     assert approve.approve_ad_build(PLAN_ID, now=datetime(2026, 12, 31, 22, tzinfo=timezone.utc)) == 0
     argvs: list[list[str]] = []
@@ -267,7 +268,7 @@ def test_a_checkpoint_of_an_earlier_run_is_refused_by_the_plan_nbf(
     """The journal's completion is old (an earlier run), and the
     checkpoint predates this plan's approval: the NBF refuses it."""
     _write_run_state(state_dir, built_plan)
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: PASSPHRASE)
+    monkeypatch.setattr(approve_build, "_getpass", lambda prompt: PASSPHRASE)
     monkeypatch.setattr("sys.stdin", io.StringIO(f"approve {PLAN_ID[:8]}\n"))
     assert approve.approve_ad_build(PLAN_ID, now=datetime(2026, 12, 31, 23, 55, tzinfo=timezone.utc)) == 0
     argvs: list[list[str]] = []

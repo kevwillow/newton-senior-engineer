@@ -1191,3 +1191,22 @@ def test_mv1_11b_02_vyos_wrapper_does_not_bypass_the_line_break_check(
     known_hosts.write_text("key ssh-ed25519 synthetic\n", encoding="utf-8")
     with pytest.raises(RunnerRefused):
         build_argv(make_target(known_hosts, platform="vyos"), "show version\nreboot")
+
+
+def test_ssh_that_cannot_start_is_a_refusal_not_an_oserror(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed exec of ssh is a RunnerRefused, which the server turns into a clean error."""
+    known_hosts = tmp_path / "known-hosts"
+    known_hosts.write_text("key ssh-ed25519 synthetic\n", encoding="utf-8")
+    fake, _record_path = install_fake(tmp_path, monkeypatch, mode="ok")
+    target = make_target(known_hosts)
+    getters = load_getters("junos", write_getters(tmp_path / "getters.toml"))
+
+    def no_exec(*args: Any, **kwargs: Any) -> Any:
+        raise OSError(11, "Resource temporarily unavailable")
+
+    monkeypatch.setattr(subprocess, "Popen", no_exec)
+    with pytest.raises(RunnerRefused, match="ssh could not be started"):
+        make_runner(tmp_path, fake, FakeClock()).run(target, getters["version"], {})

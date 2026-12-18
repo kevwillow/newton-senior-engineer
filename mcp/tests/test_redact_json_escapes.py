@@ -89,6 +89,7 @@ PERF_CASES = {
     "array_flat": ('"key": [' + "1," * 30000 + "1]", '"key": ['),
     "array_nested": ('"key": [' + "[1]," * 30000 + "[1]]", '"key": ['),
     "object_deep": ('"key": {' * 30000, '"key": {'),
+    "scalar_malformed": ('"key": 1 x ' * 30000, '"key": 1 x'),
 }
 
 

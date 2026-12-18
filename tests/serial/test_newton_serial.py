@@ -1479,3 +1479,38 @@ def test_an_echoed_secret_is_masked_in_the_transcript(tmp_path):
         assert "echoed-secret-value-1234" not in result.stdout + result.stderr
     finally:
         console.close()
+
+
+# ---- a bad regex is refused before anything is typed; a huge line is refused fast ----
+
+
+@pytest.mark.parametrize("flag", ["--expect", "--prompt"])
+def test_a_bad_regex_is_refused_before_the_console_is_touched(console, tmp_path, flag):
+    if flag == "--expect":
+        result = invoke(console, tmp_path, "send", "--wait", "0.1", "--expect", "(", "uci show network")
+    else:
+        result = invoke(console, tmp_path, "--prompt", "(", "probe")
+    time.sleep(0.05)
+    assert result.returncode == 2, result.stderr
+    assert "Traceback" not in result.stderr, result.stderr
+    assert flag in result.stderr
+    assert not console.received
+
+
+@pytest.mark.parametrize("word", ["cp ", "mtd ", "tee ", "dd "])
+def test_a_very_long_command_line_is_refused_at_once(word):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ns", SCRIPT)
+    ns = importlib.util.module_from_spec(spec); spec.loader.exec_module(ns)
+    started = time.monotonic()
+    refusal = ns.safe_command(word * 20000, True)
+    assert time.monotonic() - started < 1
+    assert refusal is not None and "too long" in refusal
+
+
+def test_a_command_line_of_ordinary_length_is_still_judged():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ns", SCRIPT)
+    ns = importlib.util.module_from_spec(spec); spec.loader.exec_module(ns)
+    assert ns.safe_command("uci show network " + "x" * 1000, True) is None
+    assert "hard-blocked" in ns.safe_command("firstboot " + "x" * 1000, True)

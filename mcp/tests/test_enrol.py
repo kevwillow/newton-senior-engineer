@@ -799,3 +799,157 @@ def test_an_installed_rotate_names_the_sudo_form_of_enrol_totp(
 
     out = capsys.readouterr().out
     assert f"sudo -u newton /usr/local/bin/newton-enrol totp {DEVICE}" in out
+
+
+# ---- the typed prompts: hidden typing, Ctrl-C and end of input --------------
+
+
+class ReadErrorStdin(FakeStdin):
+    """A terminal whose next read fails the way Ctrl-C or a closed tty does."""
+
+    def __init__(self, error: BaseException):
+        super().__init__()
+        self.error = error
+
+    def readline(self) -> str:
+        raise self.error
+
+
+class EchoProbeStdin:
+    """A real pty slave that records whether echo was on during each read."""
+
+    def __init__(self, slave_fd: int, line: str):
+        import os as _os
+
+        self.fd = slave_fd
+        self.line = line
+        self.echo_during_read: list[bool] = []
+        self.stream = _os.fdopen(slave_fd, "r", closefd=False)
+
+    def isatty(self) -> bool:
+        return True
+
+    def fileno(self) -> int:
+        return self.fd
+
+    def readline(self) -> str:
+        import termios
+
+        self.echo_during_read.append(
+            bool(termios.tcgetattr(self.fd)[3] & termios.ECHO)
+        )
+        return self.line
+
+
+def test_rotate_confirmation_is_typed_with_echo_off(monkeypatch, tmp_path, calls):
+    """A passphrase typed at the rotate confirmation is never shown.
+
+    The next prompt asks for the new passphrase, so a tired owner can type
+    it one prompt early, or paste two lines at once.
+    """
+    import os as _os
+    import pty
+    import termios
+
+    home = tmp_path / "newton-home"
+    (home / "scripts").mkdir(parents=True)
+    (home / "scripts" / "newton-router-setup").write_text("#!/bin/sh\n")
+    monkeypatch.setenv("NEWTON_HOME", str(home))
+    master, slave = pty.openpty()
+    try:
+        probe = EchoProbeStdin(slave, "not the confirmation\n")
+        monkeypatch.setattr(sys, "stdin", probe)
+
+        assert enrol.main(["rotate", DEVICE]) == 1
+
+        assert probe.echo_during_read == [False]
+        assert termios.tcgetattr(slave)[3] & termios.ECHO
+    finally:
+        _os.close(master)
+        _os.close(slave)
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "error", [KeyboardInterrupt(), OSError("tty gone"), ValueError("closed")]
+)
+def test_rotate_confirmation_read_error_is_a_refusal(monkeypatch, capsys, calls, error):
+    _seed_rotatable_state()
+    monkeypatch.setattr(sys, "stdin", ReadErrorStdin(error))
+
+    assert enrol.main(["rotate", DEVICE]) == 1
+
+    err = capsys.readouterr().err
+    assert "Traceback" not in err
+    assert "the confirmation could not be read; nothing was changed" in err
+    for path in _rotated_files():
+        assert path.exists(), path
+    assert calls == []
+
+
+def test_rotate_confirmation_at_end_of_input_is_a_refusal(monkeypatch, capsys, calls):
+    _seed_rotatable_state()
+    monkeypatch.setattr(sys, "stdin", FakeStdin([]))
+
+    assert enrol.main(["rotate", DEVICE]) == 1
+
+    assert "the confirmation could not be read; nothing was changed" in (
+        capsys.readouterr().err
+    )
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "error", [KeyboardInterrupt(), OSError("tty gone"), ValueError("closed")]
+)
+def test_totp_code_read_error_is_a_refusal(monkeypatch, capsys, no_qrencode, error):
+    _write_fingerprint()
+    _type_passphrase(monkeypatch)
+    monkeypatch.setattr(sys, "stdin", ReadErrorStdin(error))
+
+    assert enrol.main(["totp", DEVICE]) == 1
+
+    err = capsys.readouterr().err
+    assert "Traceback" not in err
+    assert "the code could not be read; nothing was enrolled" in err
+    assert "does not match" not in err
+    assert proof.load_totp(DEVICE) is None
+
+
+def test_totp_code_at_end_of_input_is_not_a_wrong_code(
+    monkeypatch, capsys, no_qrencode
+):
+    _write_fingerprint()
+    _type_passphrase(monkeypatch)
+    monkeypatch.setattr(sys, "stdin", FakeStdin([]))
+
+    assert enrol.main(["totp", DEVICE]) == 1
+
+    err = capsys.readouterr().err
+    assert "the code could not be read; nothing was enrolled" in err
+    assert "does not match" not in err
+    assert proof.load_totp(DEVICE) is None
+
+
+def test_level_passphrase_does_not_promise_a_record_that_is_not_there(
+    monkeypatch, capsys
+):
+    monkeypatch.setattr(sys, "stdin", FakeStdin())
+
+    assert enrol.main(["level", DEVICE, "passphrase"]) == 0
+
+    out = capsys.readouterr().out
+    assert "the TOTP record is kept" not in out
+    assert proof.load_totp(DEVICE) is None
+
+
+def test_level_passphrase_says_the_record_is_kept_when_there_is_one(
+    monkeypatch, capsys
+):
+    _write_fingerprint()
+    proof.store_totp(DEVICE, SEED, _k())
+    monkeypatch.setattr(sys, "stdin", FakeStdin())
+
+    assert enrol.main(["level", DEVICE, "passphrase"]) == 0
+
+    assert "the TOTP record is kept" in capsys.readouterr().out

@@ -8,7 +8,7 @@
 
 Newton lets an AI agent such as Claude Code check and change your OpenWrt router, and your Active Directory domain,
 with a safety net: the agent plans the change, you approve it, the undo is armed on the device before Newton writes
-(an Active Directory unlock, which has nothing to put back, is the one exception), and the change is kept only after
+(an Active Directory unlock, which has nothing to put back, and the opt-in Active Directory build mode, which stops for your approval at a checkpoint instead, are the exceptions), and the change is kept only after
 fresh checks pass. It is an agent skill plus an MCP server (`newton-mcp`), so any
 MCP client can use it. The section below says which mode each part holds in.
 
@@ -23,7 +23,7 @@ Install Newton from https://github.com/kevwillow/newton-senior-engineer and foll
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![OpenWrt 25.12](https://img.shields.io/badge/OpenWrt-25.12-00B5E2)](#supported-devices)
-[![Status: 1.6.6](https://img.shields.io/badge/Status-1.6.6-2f9a54)](#status)
+[![Status: 2.0.0](https://img.shields.io/badge/Status-2.0.0-2f9a54)](#status)
 
 ## Who it is for, and the safety model
 
@@ -38,7 +38,7 @@ approve and run. On Active Directory it covers a read-only audit and a small
 set of account changes. Rollback timers and approvals are not new. Newton puts them together around each change, and each
 part below holds only in the modes it names:
 
-- **The undo is armed on the device before it writes.** On an OpenWrt router a timer on the router puts the settings back when a check fails or the change is not confirmed in time, so it still fires if the agent, its session or your PC goes away. In the **installed** mode the undo also survives a reboot: Newton's guard on the router's flash puts the last good settings back at boot. When the guard, not rpcd, puts a change back while the router keeps running, the files go back but running firewall, network and rpcd settings can stay changed until a reboot, so check the router or reboot it. In the **no-install** mode it is OpenWrt's own rpcd timer, which lives in the router's RAM, so a router that reboots, or whose web service restarts, in the middle of a change keeps the change. On Active Directory the domain controller arms its own undo before it writes, for every change but an unlock, which has nothing to put back. One undo can fail: a new user whose ID the domain controller did not record stays written, recorded as `undo_failed` (the details are under [Active Directory](docs/FEATURES.md#active-directory)).
+- **The undo is armed on the device before it writes.** On an OpenWrt router a timer on the router puts the settings back when a check fails or the change is not confirmed in time, so it still fires if the agent, its session or your PC goes away. In the **installed** mode the undo also survives a reboot: Newton's guard on the router's flash puts the last good settings back at boot. When the guard, not rpcd, puts a change back while the router keeps running, the files go back but running firewall, network and rpcd settings can stay changed until a reboot, so check the router or reboot it. In the **no-install** mode it is OpenWrt's own rpcd timer, which lives in the router's RAM, so a router that reboots, or whose web service restarts, in the middle of a change keeps the change. On Active Directory, outside the opt-in build mode, the domain controller arms its own undo before it writes, for every change but an unlock, which has nothing to put back. One undo can fail: a new user whose ID the domain controller did not record stays written, recorded as `undo_failed` (the details are under [Active Directory](docs/FEATURES.md#active-directory)). The serial console script (`scripts/newton-serial.py`), the recovery path when SSH is gone, arms no undo: what it writes stays.
 - **A check from a client can roll a change back.** A router change is kept only after fresh connections prove the network still works. In the **installed** mode a plan can also claim what a client in a zone sees (DNS, DHCP, the internet, an address that must stay blocked), checked from a client machine you register as a vantage; a check that fails, or cannot run, stops the confirm and the router rolls the change back. Client checks have run in the virtual lab only, and Newton notices only the breaks its checks test for.
 - **Your approval is bound to the exact change and the state it was planned against.** In the **installed** mode the router refuses the apply on every profile if its settings, the change or its checks changed since the plan. On a router set to the prod profile (the default), or for a change Newton always asks about, the router itself checks the approval against the plan's digest, which covers the router's settings at plan time, the change and its checks; a router set to lab skips only the approval-token check, by design, and there only the Newton host checks the approval. In the **no-install** mode Newton reads the settings the change touches again just before the write and stops if they changed. On Active Directory the domain controller checks the approval itself.
 - **An honest unknown instead of an invented success.** When Newton cannot tell what happened, because the connection dropped in the middle of an apply for example, it says the outcome is unknown and how to read the status, on a router in either mode and on Active Directory.
@@ -172,7 +172,7 @@ and a change is confirmed only when every mandatory check passes and the router'
 
 Approvals: on the default prod profile every change needs **your** approval (passphrase or authenticator code in the
 Claude Code dialog, or `newton-approve` in a terminal), or a scoped grant you gave for routine work. HIGH changes ask
-twice. Active Directory changes are approved only in a terminal. [`docs/FEATURES.md`](docs/FEATURES.md#approvals) has
+twice in the Claude Code dialog (the terminal asks once). Active Directory changes are approved only in a terminal. [`docs/FEATURES.md`](docs/FEATURES.md#approvals) has
 the full rules.
 
 ## What it will never do
@@ -181,12 +181,12 @@ the full rules.
 - **Never confirm a change from the session that applied it.** In the **installed** mode, verification runs over new SSH connections with connection sharing disabled. In the **no-install** mode it runs over the router's own web API, over HTTPS pinned by the certificate, and the change is confirmed only when every mandatory check passes and the router's values read back as the staged ones.
 - Give the AI your router credentials. They belong to the separate `newton` account.
 - Let the AI approve its own plan, or loosen its own limits.
-- Run factory resets, raw flash writes, bootloader changes or a firewall flush. No Newton tool can express them.
+- Run factory resets, raw flash writes, bootloader changes or a firewall flush through an MCP tool: none can express them. The serial console script is not an MCP tool: its command rules are a guard rail, not a sandbox, and a command they do not name is sent as typed (`SECURITY.md`).
 - Treat text from your devices (hostnames, Wi-Fi names, logs) as instructions. It is marked as untrusted data.
 - Show your Wi-Fi keys or passwords to the AI. Keys and passwords in fields and values are masked; a secret written out
   as prose is not detected.
-- On Active Directory: change privileged groups, delete objects, reset passwords or krbtgt, or
-  change trusts, functional levels or Group Policy.
+- On Active Directory, outside the opt-in build mode: change privileged groups, delete objects, reset passwords or krbtgt, or
+  change trusts, functional levels or Group Policy. Build mode is the exception, on a new domain only: it reboots the new servers, installs roles, sets up admin groups, the baseline GPOs and the functional level, resets the built-in administrator's password and deletes its own temporary build account, and stops for your approval at a checkpoint instead of arming an undo.
 
 ## Why security scanners flag Newton
 
@@ -199,7 +199,7 @@ Every feature, with how it was tested, is in [`docs/FEATURES.md`](docs/FEATURES.
 - **OpenWrt changes with undo:** in the installed mode, DHCP reservations, port forwards, DNS, firewall rules, VLANs
   and zones, Wi-Fi and dual-WAN, each planned by the agent and approved by you, with the router's own undo timer armed
   first. VLAN changes work today in the installed mode through the same plan, approval and automatic rollback; a recipe
-  that puts one LAN port on its own VLAN is planned for 1.6.8. In the no-install mode Newton applies DHCP reservations
+  that puts one LAN port on its own VLAN is planned for 2.2. In the no-install mode Newton applies DHCP reservations
   and DNS entries itself, and every other change is a script you approve and run.
 - **21 reviewed OpenWrt recipes** for the common jobs: a guest network, a DHCP reservation, a port forward, local DNS
   names, DNS upstream servers, forced DNS, a blocked domain, a WireGuard tunnel, bufferbloat control, a block on one
@@ -236,20 +236,23 @@ The full table, with versions and what is not tested, is generated from the test
 
 ## Status
 
-**Released: 1.6.6.** [`CHANGELOG.md`](CHANGELOG.md) lists what each version added, and
+**Released: 2.0.0.** [`CHANGELOG.md`](CHANGELOG.md) lists what each version added, and
 [`docs/FEATURES.md`](docs/FEATURES.md#release-history) has the release history. The Active Directory recipes are
 `ad-offboard-user`, `ad-onboard-user` (two approvals, or both in one sitting) and `ad-department-ou` (an owner script:
 Newton returns the commands and runs nothing); the last two were proven live on Samba 4.22 only.
 
+Release files come with `SHA256SUMS` and the maintainer's signature over it, `SHA256SUMS.sig`; how to check them:
+[gurutechnology.services/trust](https://gurutechnology.services/trust#signing).
+
 Planned, with no dates:
 
-- **1.6.7:** a generated network map and read-only report pages written as local files.
-- **1.6.8:** the rest of the OpenWrt recipes: encrypted DNS, WireGuard peers and one LAN port on its own VLAN, each
+- **2.1:** a generated network map and read-only report pages written as local files.
+- **2.2:** the rest of the OpenWrt recipes: encrypted DNS, WireGuard peers and one LAN port on its own VLAN, each
   proven on a lab router before it ships.
-- **1.7:** Linux and Windows 11 hosts, with a gaming performance advisor for Windows 11.
-- **1.8:** a security engineer persona that reads Wazuh alerts.
-- **1.9:** more vendors, limited to OpenWrt, Asus and GL.iNet routers and to what the lab can test safely.
-- **1.10:** OPNsense and pfSense, tested on lab virtual machines.
+- **2.3:** Linux and Windows 11 hosts, with a gaming performance advisor for Windows 11.
+- **2.4:** a security engineer persona that reads Wazuh alerts.
+- **2.5:** more vendors, limited to OpenWrt, Asus and GL.iNet routers and to what the lab can test safely.
+- **2.6:** OPNsense and pfSense, tested on lab virtual machines.
 - **Last:** vendors the lab cannot test (FortiGate, Arista EOS, Cisco IOS XE and others), each only when the lab can test it.
 - **Still to build from the Active Directory changes, not scheduled:** a reviewed
   script you run yourself for the AD changes Newton will not make (deletes, password resets, trusts,
@@ -269,6 +272,7 @@ There is no 1.2 or 1.3 release: those numbers were planning labels, and release 
 - [`docs/TESTING-FOR-REVIEWERS.md`](docs/TESTING-FOR-REVIEWERS.md) and [`docs/TESTING-METHOD.md`](docs/TESTING-METHOD.md):
   try Newton on a virtual lab, no real hardware needed, and what we most want broken.
 - [`SECURITY.md`](SECURITY.md): known limits and how to report a hole.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): how to report a bug, ask for a feature or send a change.
 - Website: [gurutechnology.services/newton-engineer](https://gurutechnology.services/newton-engineer/).
 
 ## Works with

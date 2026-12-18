@@ -595,7 +595,7 @@ def e2e(tmp_path):
         "mcp/newton_mcp/probes.py",
         "mcp/newton_mcp/plan.py",
         "mcp/newton_mcp/policy.py",
-        "mcp/newton_mcp/approve.py",
+        "mcp/newton_mcp/approve/__init__.py",
         "mcp/newton_mcp/envelope.py",
         "mcp/newton_mcp/server.py",
         "mcp/newton_mcp/__init__.py",
@@ -957,7 +957,7 @@ def test_c_hash_pins_after_plan_and_mutation_refuses_apply(e2e):
         "mcp/newton_mcp/probes.py",
         "mcp/newton_mcp/plan.py",
         "mcp/newton_mcp/policy.py",
-        "mcp/newton_mcp/approve.py",
+        "mcp/newton_mcp/approve/__init__.py",
         "mcp/newton_mcp/envelope.py",
         "mcp/newton_mcp/server.py",
         "mcp/newton_mcp/__init__.py",
@@ -1165,7 +1165,7 @@ def test_f_approval_positive_and_negative(e2e):
     router's approve.key is written in the fake root as the 64-hex K
     from approve.derive_k(<made-up passphrase bytes>, <device name>);
     the token is minted by the HOST function approve.approval_token(K,
-    digest, NBF, EXP) (import it from mcp/newton_mcp/approve.py; NO
+    digest, NBF, EXP) (import it from mcp/newton_mcp/approve/__init__.py; NO
     second implementation in the test); OWRT_APPROVAL_TOKEN=<token>
     with OWRT_APPROVAL_NBF/OWRT_APPROVAL_EXP = the window it was minted
     over (SW2 Item 2); apply confirms.

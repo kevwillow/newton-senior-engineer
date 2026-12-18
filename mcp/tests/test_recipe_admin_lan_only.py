@@ -29,7 +29,7 @@ import pytest
 
 from newton_mcp import probes
 from newton_mcp import recipes as recipes_mod
-from newton_mcp import touched
+from newton_mcp.openwrt import touched
 from newton_mcp.recipes import RecipeError
 from test_recipe_files import _deletes_without_a_set
 

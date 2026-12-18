@@ -18,6 +18,7 @@ import pytest
 from exhelp import explained, make_explanation, record_fields, record_fields_display
 
 import newton_mcp.approve as approve
+from newton_mcp.approve import proof as approve_proof
 import newton_mcp.server as server
 from newton_mcp import plan
 from newton_mcp.plan import compute_plan_hash
@@ -181,7 +182,7 @@ def _approve_text(tmp_path, monkeypatch, capsys, record):
     (state / "plans" / f"{SID}.json").write_text(json.dumps(record))
     monkeypatch.setenv("NEWTON_STATE_DIR", str(state))
     monkeypatch.setattr(approve.sys, "stdin", TTY("no\n"))
-    monkeypatch.setattr(approve, "_getpass", lambda p: pytest.fail("not reached"))
+    monkeypatch.setattr(approve_proof, "_getpass", lambda p: pytest.fail("not reached"))
     approve.main([SID])
     return capsys.readouterr().out
 

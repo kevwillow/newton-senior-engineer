@@ -79,6 +79,7 @@ from .setupgen import (
     DOMAIN_RE,
     HOST_RE,
     SetupError,
+    _read_public_key,
     validate_public_key,
 )
 
@@ -346,17 +347,6 @@ def validate_ous(ous: Sequence[str], domain: str) -> list[str]:
             raise SetupError("the same delegated location was named twice")
         seen.append(checked)
     return seen
-
-
-def _read_public_key(path: Path) -> str:
-    """The validated public key line of a file."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise SetupError(f"the public key file cannot be read: {path}") from exc
-    except UnicodeDecodeError as exc:
-        raise SetupError("the public key file is not UTF-8") from exc
-    return validate_public_key(text)
 
 
 def _read_helper(path: Path) -> bytes:
@@ -3496,7 +3486,7 @@ def _parse_tables(text: str) -> list[tuple[str, dict[str, Any]]]:
             raise SetupError(f"the table of {name} holds no key = value line")
         try:
             data = tomllib.loads("\n".join([f"[devices.{name}]", *body]))
-        except tomllib.TOMLDecodeError as exc:
+        except (tomllib.TOMLDecodeError, ValueError, RecursionError) as exc:
             raise SetupError(f"the table of {name} does not parse as TOML: {exc}") from None
         entry = data.get("devices", {}).get(name)
         if not isinstance(entry, dict) or not entry:
@@ -3623,7 +3613,7 @@ def _read_inventory(path: Path) -> tuple[str | None, bytes | None, dict[str, Any
         raise SetupError(f"the inventory cannot be read: {exc}") from None
     try:
         data = tomllib.loads(raw)
-    except tomllib.TOMLDecodeError as exc:
+    except (tomllib.TOMLDecodeError, ValueError, RecursionError) as exc:
         raise SetupError(
             f"the inventory does not parse as TOML ({exc}); nothing was written"
         ) from None
@@ -3777,7 +3767,7 @@ def _check_new_text(
     other table changed."""
     try:
         data = tomllib.loads(new_text)
-    except tomllib.TOMLDecodeError as exc:
+    except (tomllib.TOMLDecodeError, ValueError, RecursionError) as exc:
         raise SetupError(
             f"the new inventory does not parse as TOML ({exc}); nothing was written"
         ) from None

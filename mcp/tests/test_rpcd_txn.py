@@ -21,7 +21,7 @@ import time
 
 import pytest
 
-from newton_mcp import rpcd_txn as txn
+from newton_mcp.openwrt import rpcd_txn as txn
 from newton_mcp.adapters import openwrt_rpcd as rpcd
 from rpcd_helpers import ScriptedRouter, self_signed
 
@@ -423,6 +423,45 @@ def test_a_refused_apply_that_applied_nothing_is_refused(engine, router, code) -
 
     assert result.state == txn.REFUSED, result
     assert "refused" in (result.reason or ""), result
+
+
+def test_an_apply_the_router_answers_access_denied_is_read_back(
+    engine, router
+) -> None:
+    """rpcd restarted or the session expired at ``uci apply`` (answer
+    -32002): the method never ran, but the values are still read back in
+    a fresh session, and only a change that is not on the router is a
+    refusal."""
+    real_call = router.call
+
+    def call(session, obj, fn, args=None):
+        if obj == "uci" and fn == "apply":
+            raise rpcd.RpcdAccessDenied("the router refused the session")
+        return real_call(session, obj, fn, args)
+
+    router.call = call
+    result = engine.apply(_ops(), 30, CREDENTIALS)
+
+    assert result.state == txn.REFUSED, result
+    assert "refused" in (result.reason or ""), result
+
+
+def test_an_access_denied_apply_whose_values_are_on_the_router_is_lost(
+    engine, router
+) -> None:
+    real_call = router.call
+
+    def call(session, obj, fn, args=None):
+        if obj == "uci" and fn == "apply":
+            real_call(session, obj, fn, args)
+            raise rpcd.RpcdAccessDenied("the router refused the session")
+        return real_call(session, obj, fn, args)
+
+    router.call = call
+    result = engine.apply(_ops(), 30, CREDENTIALS)
+
+    assert result.state == txn.LOST, result
+    assert result.resolve == txn.OWN, result
 
 
 def test_a_refused_apply_whose_values_are_on_the_router_is_not_a_refusal(

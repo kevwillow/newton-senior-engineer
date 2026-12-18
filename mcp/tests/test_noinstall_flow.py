@@ -30,8 +30,8 @@ from typing import Any
 import pytest
 
 from newton_mcp import grants
-from newton_mcp import noinstall_flow
-from newton_mcp import owner_flow
+from newton_mcp.openwrt import noinstall_flow
+from newton_mcp.openwrt import owner_flow
 from newton_mcp import plan as _plan
 from newton_mcp import server as _server
 from newton_mcp.server import NewtonError
@@ -346,7 +346,7 @@ def test_the_transaction_engine_refuses_a_section_line_that_re_types() -> None:
     A section the router holds is what it is: a line that says another
     type is refused, not carried as "nothing to do".
     """
-    from newton_mcp import owner_ops
+    from newton_mcp.openwrt import owner_ops
 
     ops = [owner_ops.OwnerOp("set", "dhcp", "lan", None, None, "host")]
     carried, why = noinstall_flow.txn_ops(
@@ -767,7 +767,7 @@ def test_a_repeated_section_line_for_the_same_new_section_is_one_add() -> None:
     The transaction engine creates a section and its settings in one
     call, so a batch that says the same thing twice creates it once.
     """
-    from newton_mcp import owner_ops
+    from newton_mcp.openwrt import owner_ops
 
     ops = [
         owner_ops.OwnerOp("set", "dhcp", "laptop", None, None, "host"),
@@ -789,7 +789,7 @@ def test_a_repeated_section_line_with_another_type_is_refused() -> None:
     The engine creates the section with one type, so a batch that names
     another one is a change Newton does not apply by itself.
     """
-    from newton_mcp import owner_ops
+    from newton_mcp.openwrt import owner_ops
 
     ops = [
         owner_ops.OwnerOp("set", "dhcp", "laptop", None, None, "host"),

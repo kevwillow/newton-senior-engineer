@@ -42,6 +42,7 @@ from . import approval_proof as _proof
 from . import approve
 from . import grants
 from .ad.write.inventory import AD_PLATFORMS
+from .approve.terminal import _flush_the_typed_ahead, _typing_hidden
 
 
 USAGE = (
@@ -54,9 +55,29 @@ USAGE = (
 DEFAULT_NEWTON_HOME = "/opt/newton"
 
 
-def _read_line() -> str:
-    """The next line the owner typed, without its newline."""
-    return sys.stdin.readline().rstrip("\r\n")
+def _read_line(hidden: bool = False) -> str | None:
+    """The next line the owner typed, without its newline.
+
+    None when no line could be read: Ctrl-C, a failed terminal or the end
+    of input.  The caller says so and changes nothing.  ``hidden`` turns
+    the terminal echo off while the line is typed, for a prompt that is
+    followed at once by a passphrase prompt: a passphrase typed one prompt
+    early, or the second line of a paste, is then never shown.
+    """
+    try:
+        if hidden:
+            _flush_the_typed_ahead()
+            with _typing_hidden():
+                line = sys.stdin.readline()
+        else:
+            line = sys.stdin.readline()
+    except (KeyboardInterrupt, OSError, ValueError):
+        print(file=sys.stderr)
+        return None
+    if not line:
+        print(file=sys.stderr)
+        return None
+    return line.rstrip("\r\n")
 
 
 def _code_matches(seed: bytes, code: str) -> bool:
@@ -121,13 +142,9 @@ def _enrol_totp(device: str) -> int:
     """
     # the passphrase check honours the wrong-answer lock and counts toward
     # it, as every approval prompt does (blind review B19)
-    remaining = approve._lock_remaining(device)
+    remaining, locked = approve._lock_refusal(device)
     if remaining > 0:
-        print(
-            f"newton-enrol: too many wrong answers; try again in {approve._minutes(remaining)} min; "
-            "nothing was enrolled",
-            file=sys.stderr,
-        )
+        print(f"newton-enrol: {locked}; nothing was enrolled", file=sys.stderr)
         return 1
     try:
         passphrase = approve._getpass(f"approval passphrase for {device}: ")
@@ -189,6 +206,12 @@ def _enrol_totp(device: str) -> int:
         flush=True,
     )
     typed_code = _read_line()
+    if typed_code is None:
+        print(
+            "newton-enrol: the code could not be read; nothing was enrolled",
+            file=sys.stderr,
+        )
+        return 1
     if not _code_matches(seed, typed_code):
         print(
             "newton-enrol: that code does not match the seed; "
@@ -222,7 +245,7 @@ def _set_level(device: str, level: str) -> int:
         return 1
     _proof.set_level(device, level)
     print(f"Approval level for {device}: {level}")
-    if level == _proof.LEVEL_PASSPHRASE:
+    if level == _proof.LEVEL_PASSPHRASE and _proof.load_totp(device) is not None:
         print("the TOTP record is kept; newton-enrol level switches back")
     return 0
 
@@ -246,7 +269,15 @@ def _rotate(device: str) -> int:
         end="",
         flush=True,
     )
-    if _read_line().strip() != expected:
+    typed = _read_line(hidden=True)
+    if typed is None:
+        print(
+            "newton-enrol: the confirmation could not be read; "
+            "nothing was changed",
+            file=sys.stderr,
+        )
+        return 1
+    if typed.strip() != expected:
         print(
             "newton-enrol: confirmation did not match; nothing was changed",
             file=sys.stderr,
@@ -373,7 +404,7 @@ def _known_devices() -> tuple[dict[str, str] | None, str]:
     ).expanduser()
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError, RecursionError):
         return None, f"the inventory {path} cannot be read"
     devices = data.get("devices", {})
     if not isinstance(devices, dict):
@@ -395,6 +426,20 @@ def _unknown(device: str, known: dict[str, str]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run newton-enrol; Ctrl-C anywhere is a refusal, never a traceback."""
+    try:
+        return _main(argv)
+    except KeyboardInterrupt:
+        print(
+            "\nnewton-enrol: interrupted before it finished; a change may "
+            "already have been made (for rotate, the router may already hold "
+            "the new key); check the state, then run the same command again",
+            file=sys.stderr,
+        )
+        return 1
+
+
+def _main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if len(args) < 2:
         print(USAGE, file=sys.stderr)

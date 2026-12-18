@@ -301,6 +301,15 @@ def test_the_account_control_names_are_the_documented_table() -> None:
     assert values.uac_flag_names(0) == ()
 
 
+def test_a_pac_less_account_is_named() -> None:
+    """MS-ADTS 2.2.16: "NA (ADS_UF_NO_AUTH_DATA_REQUIRED, 0x02000000)": the
+    Privilege Attribute Certificate "MUST NOT be included"."""
+    assert values.uac_flag_names(0x02000200) == (
+        "NORMAL_ACCOUNT",
+        "NO_AUTH_DATA_REQUIRED",
+    )
+
+
 def test_the_account_control_table_is_the_documented_one() -> None:
     """Every named bit of userAccountControl is the MS-ADTS one."""
     assert values.UAC_FLAGS == {
@@ -325,6 +334,7 @@ def test_the_account_control_table_is_the_documented_one() -> None:
         0x00400000: "DONT_REQUIRE_PREAUTH",
         0x00800000: "PASSWORD_EXPIRED",
         0x01000000: "TRUSTED_TO_AUTH_FOR_DELEGATION",
+        0x02000000: "NO_AUTH_DATA_REQUIRED",
         0x04000000: "PARTIAL_SECRETS_ACCOUNT",
     }
 
@@ -402,6 +412,28 @@ def test_the_functional_level_names_are_the_documented_table() -> None:
     assert values.functional_level_name(99) == "unknown level 99"
 
 
+def test_the_functional_level_table_is_the_whole_ms_adts_one() -> None:
+    """MS-ADTS msDS-Behavior-Version defines only these values.
+
+    DS_BEHAVIOR_WIN2000 0, DS_BEHAVIOR_WIN2003_WITH_MIXED_DOMAINS 1,
+    DS_BEHAVIOR_WIN2003 2, WIN2008 3, WIN2008R2 4, WIN2012 5, WIN2012R2 6,
+    WIN2016 7, WIN2025 10.  There is no 8 or 9: a Server 2019 or 2022
+    domain stays at 7.
+    """
+    assert values.FUNCTIONAL_LEVELS == {
+        0: "Windows 2000",
+        1: "Windows Server 2003 interim (mixed domains)",
+        2: "Windows Server 2003",
+        3: "Windows Server 2008",
+        4: "Windows Server 2008 R2",
+        5: "Windows Server 2012",
+        6: "Windows Server 2012 R2",
+        7: "Windows Server 2016",
+        10: "Windows Server 2025",
+    }
+    assert values.functional_level_name(8) == "unknown level 8"
+
+
 def test_a_functional_level_that_is_not_an_integer_is_refused() -> None:
     """The decoder does not guess."""
     with pytest.raises(ValueError):
@@ -445,3 +477,48 @@ def test_a_timespan_that_is_not_an_integer_is_refused() -> None:
         values.timespan_seconds("600")
     with pytest.raises(ValueError):
         values.timespan_seconds(None)
+
+
+# ---- the integer of the directory ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "0",
+        "1",
+        "512",
+        "513",
+        "2147483647",
+        "2147483648",
+        "4294967295",
+        "-1",
+        "-2147483648",
+    ],
+)
+def test_a_number_of_32_bits_is_an_integer_of_the_directory(text: str) -> None:
+    """The directory writes an integer as a number of 32 bits: signed, or
+    the same 32 bits read unsigned, the way the flags of an account come
+    back."""
+    assert values.directory_integer(text) == int(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["abc", "", "1e5", "4294967296", "-2147483649", "9" * 25, "9" * 5000],
+)
+def test_a_value_that_is_no_number_of_32_bits_is_no_integer_of_the_directory(
+    text: str,
+) -> None:
+    """Text, nothing at all and a number that does not fit 32 bits read as
+    no integer: None, and never an exception."""
+    assert values.directory_integer(text) is None
+
+
+def test_a_sid_blob_with_more_than_15_sub_authorities_is_refused() -> None:
+    """MS-DTYP 2.4.2: SubAuthorityCount is at most 15, as in canonical_sid."""
+    blob = bytes([1, 16]) + (5).to_bytes(6, "big") + b"\x01\x00\x00\x00" * 16
+    with pytest.raises(ValueError):
+        values.sid_from_bytes(blob)
+    good = bytes([1, 15]) + (5).to_bytes(6, "big") + b"\x01\x00\x00\x00" * 15
+    assert values.sid_from_bytes(good).startswith("S-1-5-1-")

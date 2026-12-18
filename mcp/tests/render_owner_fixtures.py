@@ -17,8 +17,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
 
-from newton_mcp import owner_script  # noqa: E402
-from newton_mcp.owner_script import ScriptPlan  # noqa: E402
+from newton_mcp.openwrt import owner_script  # noqa: E402
+from newton_mcp.openwrt.owner_script import ScriptPlan  # noqa: E402
 
 FIXTURES = HERE / "fixtures" / "owner"
 

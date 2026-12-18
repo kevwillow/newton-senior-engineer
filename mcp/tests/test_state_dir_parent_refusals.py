@@ -37,6 +37,7 @@ import newton_mcp.redact as redact
 import newton_mcp.receipts as receipts
 import newton_mcp.scans as scans
 import newton_mcp.server as server
+import newton_mcp.service.plan as service_plan
 from exhelp import explained
 
 SID = "0123456789abcdef0123456789abcdef"
@@ -322,7 +323,7 @@ def test_plan_whose_classify_fails_aborts_the_stage(configured, monkeypatch):
     def classify(*a, **k):
         raise ValueError("cannot classify")
 
-    monkeypatch.setattr(server, "classify", classify)
+    monkeypatch.setattr(service_plan, "classify", classify)
     result = server.newton_plan_change(
         "quasar", "set dhcp.skilltest=host", **explained("set dhcp.skilltest=host")
     )
@@ -332,9 +333,9 @@ def test_plan_whose_classify_fails_aborts_the_stage(configured, monkeypatch):
 
 def test_a_grant_waived_critical_plan_aborts_the_stage(configured, monkeypatch):
     calls = _staging_calls(monkeypatch)
-    monkeypatch.setattr(server, "_grant_waives_chat", lambda *a, **k: True)
+    monkeypatch.setattr(service_plan, "_grant_waives_chat", lambda *a, **k: True)
     monkeypatch.setattr(
-        server, "classify",
+        service_plan, "classify",
         lambda *a, **k: {"risk": "critical", "requires_approval": True, "reasons": ["mgmt-zone: x"]},
     )
     result = server.newton_plan_change(

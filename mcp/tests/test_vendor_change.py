@@ -883,21 +883,48 @@ def test_meta_a_save_before_the_confirm_is_caught() -> None:
         _assert_save_after_confirm(wrong_apply_plan, wrong_ops)
 
 
+PENDING_REFUSAL = "a commit-confirm is already pending on this device"
+UNREAD_PENDING_REFUSAL = "the commit-confirm state of this device could not be read"
+
+
 def test_an_unknown_pending_state_is_refused_before_any_change() -> None:
-    """Only "idle" passes the preflight; "unknown" and junk do not."""
+    """Only "idle" passes the preflight; "unknown" and junk do not.
+
+    A state the driver could not read is refused as unread.  It is never
+    refused as a commit-confirm that is pending: nothing says one is.
+    """
     for pending in ("unknown", "weird", "", "IDLE"):
         ops = FakeOps(snapshots=[_snapshot(BASE_CONFIG, pending=pending)])
         outcome = vc.apply_plan(ops, FakeRunner(), _plan(), [])
         assert outcome.result == "refused", pending
+        assert outcome.log == UNREAD_PENDING_REFUSAL, pending
         assert "apply" not in ops.events, pending
 
         stage_ops = FakeOps(snapshots=[_snapshot(BASE_CONFIG, pending=pending)])
         with pytest.raises(vc.VendorRefusal) as excinfo:
             vc.stage_plan(stage_ops, FakeRunner(), CHANGE_TEXT, 150)
-        assert str(excinfo.value) == (
-            "a commit-confirm is already pending on this device"
-        )
+        assert str(excinfo.value) == UNREAD_PENDING_REFUSAL, pending
         assert "stage" not in stage_ops.events, pending
+
+
+def test_a_pending_commit_confirm_is_refused_as_pending() -> None:
+    """A revert the device reports as pending is refused as pending.
+
+    "pending" and "unknown" are two states and two refusals: one is
+    reported by the device, the other could not be read.
+    """
+    ops = FakeOps(snapshots=[_snapshot(BASE_CONFIG, pending="pending")])
+    outcome = vc.apply_plan(ops, FakeRunner(), _plan(), [])
+    assert outcome.result == "refused"
+    assert outcome.log == PENDING_REFUSAL
+    assert "could not be read" not in outcome.log
+    assert "apply" not in ops.events
+
+    stage_ops = FakeOps(snapshots=[_snapshot(BASE_CONFIG, pending="pending")])
+    with pytest.raises(vc.VendorRefusal) as excinfo:
+        vc.stage_plan(stage_ops, FakeRunner(), CHANGE_TEXT, 150)
+    assert str(excinfo.value) == PENDING_REFUSAL
+    assert "stage" not in stage_ops.events
 
 
 def test_an_unknown_pending_state_is_refused_by_the_vyos_ops() -> None:
@@ -906,12 +933,25 @@ def test_an_unknown_pending_state_is_refused_by_the_vyos_ops() -> None:
     outcome = vc.apply_plan(vw.VyosOps(), runner, _plan(), [])
 
     assert outcome.result == "refused"
+    assert outcome.log == UNREAD_PENDING_REFUSAL
+    assert "pending" not in outcome.log
     assert not any(_kind(spec) == "apply script" for spec in runner.calls)
 
     stage_runner = FakeRunner(pending="unknown")
-    with pytest.raises(vc.VendorRefusal):
+    with pytest.raises(vc.VendorRefusal) as excinfo:
         vc.stage_plan(vw.VyosOps(), stage_runner, CHANGE_TEXT, 150)
+    assert str(excinfo.value) == UNREAD_PENDING_REFUSAL
     assert not any(_kind(spec) == "stage script" for spec in stage_runner.calls)
+
+
+def test_a_timer_that_is_active_is_refused_as_pending_by_the_vyos_ops() -> None:
+    """The real VyOS adapter reads an active timer as pending."""
+    runner = FakeRunner(pending="pending")
+    outcome = vc.apply_plan(vw.VyosOps(), runner, _plan(), [])
+
+    assert outcome.result == "refused"
+    assert outcome.log == PENDING_REFUSAL
+    assert not any(_kind(spec) == "apply script" for spec in runner.calls)
 
 
 def test_a_stored_text_that_does_not_pass_the_lint_is_refused() -> None:

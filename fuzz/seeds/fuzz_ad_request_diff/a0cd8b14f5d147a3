@@ -1,0 +1,1 @@
+{"after":{"maq":20},"before":{"maq":10},"device":"lab-win","exp":1800000600,"mode":"apply","nbf":1800000000,"risk":"MED","target":"CN=x","token":"000000000000000000000000000000000000000000000000","txid":"0123456789abcdef0#123456789abcdef","v":1,"verb":"maq","window":600}

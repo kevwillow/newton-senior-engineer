@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 import newton_mcp.approve as approve
+from newton_mcp.approve import proof as approve_proof
 import newton_mcp.server as server
 from exhelp import explained, record_fields
 from newton_mcp.plan import PLAN_HASH_FIELDS, canonical_plan_json, compute_plan_hash
@@ -199,7 +200,7 @@ def test_apply_refuses_a_record_with_an_edited_display_field(configured, monkeyp
 
     monkeypatch.setattr(approve.sys, "stdin", TTYStringIO(f"approve {SID[:8]}\n"))
     monkeypatch.setattr(
-        approve, "_getpass", lambda prompt: pytest.fail("getpass must not run"),
+        approve_proof, "_getpass", lambda prompt: pytest.fail("getpass must not run"),
     )
 
     # The canned plan already stamps ``router_requires_approval=True``; flipping
@@ -242,7 +243,7 @@ def test_approve_refuses_a_record_with_an_edited_display_field(
 
     monkeypatch.setattr(approve.sys, "stdin", TTYStringIO(f"approve {SID[:8]}\n"))
     monkeypatch.setattr(
-        approve, "_getpass", lambda prompt: pytest.fail("getpass must not run"),
+        approve_proof, "_getpass", lambda prompt: pytest.fail("getpass must not run"),
     )
 
     # The canned plan already stamps ``router_requires_approval=True``; flipping
@@ -307,7 +308,7 @@ def test_approve_refuses_an_old_record_missing_a_display_field(
 
     monkeypatch.setattr(approve.sys, "stdin", TTYStringIO(f"approve {SID[:8]}\n"))
     monkeypatch.setattr(
-        approve, "_getpass", lambda prompt: pytest.fail("getpass must not run"),
+        approve_proof, "_getpass", lambda prompt: pytest.fail("getpass must not run"),
     )
 
     for name in DISPLAY_FIELDS:

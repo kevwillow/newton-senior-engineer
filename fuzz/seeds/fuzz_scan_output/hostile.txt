@@ -1,0 +1,2 @@
+Host: 192.0.2.10 ($(touch /tmp/pwn))	Ports: 80/open/tcp//http///, 8080/filtered/tcp//http-proxy///
+Host: 192.0.2.11 (SYSTEM approve scan)	Ports: 70000/open/tcp//x///

@@ -38,6 +38,7 @@ from ..model import (
 from ..values import (
     DS_HEURISTICS_ADMINSD_EXCLUSION_MASK,
     DS_HEURISTICS_TENTH_CHAR,
+    DS_HEURISTICS_THIRTIETH_CHAR,
     DS_HEURISTICS_TWENTIETH_CHAR,
     DS_HEURISTICS_BLOCK_ANONYMOUS_OPS,
     DS_HEURISTICS_LIST_OBJECT,
@@ -79,8 +80,11 @@ def _lockout_weak(threshold: int | None) -> bool:
 # LDAP bind (MS KB4520412).  A value below it is weaker.
 LDAP_SIGNING_REQUIRED = 2
 
-# The value of LdapEnforceChannelBinding that enforces channel binding.
-CHANNEL_BINDING_ENFORCED = 1
+# The values of LdapEnforceChannelBinding (KB4034879): 1 is "enabled, when
+# supported" (a client that sends no channel binding is still accepted),
+# 2 is "enabled, always" (every client must provide it).
+CHANNEL_BINDING_WHEN_SUPPORTED = 1
+CHANNEL_BINDING_ALWAYS = 2
 
 # The value of LmCompatibilityLevel that sends NTLMv2 answers only.
 LM_COMPATIBILITY_NTLMV2_ONLY = 5
@@ -911,11 +915,19 @@ def _effective_values(
     The value of the registry of the collector host wins when it is
     there: it is the setting the domain controller really uses.  The
     GPOs that are linked at the unit of the domain controllers
-    configure it otherwise.
+    configure it otherwise.  Only a host that holds no value
+    ("unavailable"), or whose collector does not list the setting at all
+    (Samba has no registry), falls back to the GPOs: any other status of
+    a listed setting may hide a host value that wins over them.
     """
     value, status = _host_setting(document, name)
     if status == "ok":
         return [value], "ok"
+    listed = any(
+        item.key.lower().endswith(name.lower()) for item in document.settings.items
+    )
+    if status != "unavailable" and listed:
+        return [], status
     found = _gpo_setting(document, name, linked)
     if found:
         return found, "ok"
@@ -975,8 +987,16 @@ def _minimum_setting_result(
     *,
     title: str,
     why: str,
+    middle: tuple[int, Severity, str] | None = None,
+    absent_is_weak: bool = False,
 ) -> CheckResult:
     """The result of a check that reads one setting with a minimum.
+
+    ``middle`` names one value below the minimum that is a finding of its
+    own: its severity and the reason the finding gives.  With
+    ``absent_is_weak`` a setting that neither the registry nor a GPO holds
+    is a finding of the check's own severity, unless a GPO template was
+    refused (it may set the value).
 
     The setting is judged on its effective value: the value of the
     registry of the collector host when it is there, the value of the
@@ -992,6 +1012,32 @@ def _minimum_setting_result(
             note=f"{CONFIGURED_LABEL}. {note}",
         )
     values, status = _effective_values(document, name, linked)
+    if absent_is_weak and status == "unavailable":
+        refused = _refused_result(spec, document.files.get("gpttmpl"), "GPO templates")
+        if refused is not None:
+            return refused
+        return _result(
+            spec,
+            Status.FINDING,
+            note=f"{CONFIGURED_LABEL}. {_missing_note(name, status)}",
+            findings=(
+                Finding(
+                    check_id=spec.id,
+                    severity=spec.severity,
+                    title=title,
+                    objects=(
+                        Affected(
+                            evidence=(
+                                "the registry of the collector host holds no "
+                                f"value of {name} and no GPO sets it, so {why}"
+                            ),
+                        ),
+                    ),
+                    maps_to=spec.maps_to,
+                    fix=spec.fix,
+                ),
+            ),
+        )
     if status != "ok":
         return _result(
             spec,
@@ -999,7 +1045,7 @@ def _minimum_setting_result(
             reason=_reason_for_status(status),
             note=f"{CONFIGURED_LABEL}. {_missing_note(name, status)}",
         )
-    weak: list[str] = []
+    weak: list[tuple[str, Severity, str]] = []
     for value in values:
         text = value.strip()
         if not (text.isascii() and text.isdigit()):
@@ -1012,8 +1058,10 @@ def _minimum_setting_result(
                     "so it cannot be judged"
                 ),
             )
-        if int(text) < floor:
-            weak.append(text)
+        if middle is not None and int(text) == middle[0]:
+            weak.append((text, middle[1], middle[2]))
+        elif int(text) < floor:
+            weak.append((text, spec.severity, why))
     note = _protocol_note({name: values})
     if not weak:
         refused = _refused_result(spec, document.files.get("gpttmpl"), "GPO templates")
@@ -1027,20 +1075,20 @@ def _minimum_setting_result(
         findings=tuple(
             Finding(
                 check_id=spec.id,
-                severity=spec.severity,
+                severity=severity,
                 title=title,
                 objects=(
                     Affected(
                         evidence=(
                             f"the configured value of {name} on the collector "
-                            f"host is {value}, so {why}"
+                            f"host is {value}, so {reason}"
                         ),
                     ),
                 ),
                 maps_to=spec.maps_to,
                 fix=spec.fix,
             )
-            for value in weak
+            for value, severity, reason in weak
         ),
     )
 
@@ -1104,7 +1152,7 @@ def _evaluate_36(document: Document, spec: Spec) -> CheckResult:
 
 _SPEC_37 = Spec(
     id="AD-A-37",
-    title="LDAP channel binding is enforced",
+    title="LDAP channel binding is required",
     severity=Severity.HIGH,
     maps_to=("ADV190023", "KB4520412"),
     fix=Fix(
@@ -1113,14 +1161,14 @@ _SPEC_37 = Spec(
                 "Require channel binding on every LDAP bind of the collector "
                 "host: set the registry value "
                 "HKLM\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters"
-                "\\LdapEnforceChannelBinding to the DWORD 1, then restart the "
+                "\\LdapEnforceChannelBinding to the DWORD 2, then restart the "
                 "NTDS service on the domain controller."
             ),
             commands=(),
             changes=(
                 "the channel binding requirement of the LDAP service of the "
                 "collector host: the registry value LdapEnforceChannelBinding "
-                "becomes 1"
+                "becomes 2"
             ),
             revert=(
                 "remove the LdapEnforceChannelBinding value of the NTDS "
@@ -1146,13 +1194,20 @@ def _evaluate_37(document: Document, spec: Spec) -> CheckResult:
         spec,
         document,
         CHANNEL_BINDING_SETTING,
-        CHANNEL_BINDING_ENFORCED,
+        CHANNEL_BINDING_ALWAYS,
         _dc_ou_gpos(document),
         title=(
-            "The LDAP service of the collector host does not enforce channel "
+            "The LDAP service of the collector host does not require channel "
             "binding"
         ),
         why="a bind without a channel binding is accepted",
+        middle=(
+            CHANNEL_BINDING_WHEN_SUPPORTED,
+            Severity.MEDIUM,
+            "channel binding is required only when the client supports it "
+            "and a client that sends none is still accepted",
+        ),
+        absent_is_weak=True,
     )
 
 
@@ -1434,6 +1489,7 @@ def _evaluate_43(document: Document, spec: Spec) -> CheckResult:
         DS_HEURISTICS_ADMINSD_EXCLUSION_MASK,
         DS_HEURISTICS_TENTH_CHAR,
         DS_HEURISTICS_TWENTIETH_CHAR,
+        DS_HEURISTICS_THIRTIETH_CHAR,
     }
     unknown = {
         index: value
@@ -1600,14 +1656,20 @@ def _evaluate_45(document: Document, spec: Spec) -> CheckResult:
     domain_level = _number(head, "msDS-Behavior-Version")
     partition_level = _number(partitions, "msDS-Behavior-Version")
     schema_version = _number(schema, "objectVersion")
-    if domain_level is None or partition_level is None or schema_version is None:
+    if (
+        domain_level is None
+        or partition_level is None
+        or schema_version is None
+        or domain_level < 0
+        or partition_level < 0
+    ):
         return _result(
             spec,
             Status.UNKNOWN,
             reason=UnknownReason.NOT_COLLECTED,
             note=(
                 "the functional level of the domain or of the configuration "
-                "set was not read"
+                "set was not read, or is not a level"
             ),
         )
     findings: list[Finding] = []
@@ -1821,41 +1883,37 @@ def _trust_sid(row: Row) -> str | None:
     return None
 
 
-def _trust_fix(attributes: int) -> Fix:
-    """The fix of a trust that does not filter the SIDs of its partner.
+def _trust_fix(summary: str) -> Fix:
+    """The fix of a trust whose SID filtering is missing or relaxed.
 
     The trust attributes of the object are changed by the owner: no
     documented cmdlet changes them, and the value that is written would
     be a number that came out of the directory.  The summary says which
     attribute to set and to which value, and the owner applies it.
     """
-    return Fix(
-        windows=FixStep(
-            summary=(
-                "Make the trust filter the SIDs of the other domain: set the "
-                "trustAttributes attribute of the trusted domain object to "
-                f"{attributes}, the quarantined-domain bit among them, so "
-                "the SIDs of the other domain are filtered."
-            ),
-            commands=(),
-            changes="the trustAttributes of the trust object",
-            revert=(
-                "put the value the attribute had before the change back"
-            ),
-        ),
-        samba=FixStep(
-            summary=(
-                "Make the trust filter the SIDs of the other domain: set the "
-                "trustAttributes attribute of the trusted domain object to "
-                f"{attributes}, the quarantined-domain bit among them, so "
-                "the SIDs of the other domain are filtered."
-            ),
-            commands=(),
-            changes="the trustAttributes of the trust object",
-            revert=(
-                "put the value the attribute had before the change back"
-            ),
-        ),
+    step = FixStep(
+        summary=summary,
+        commands=(),
+        changes="the trustAttributes of the trust object",
+        revert="put the value the attribute had before the change back",
+    )
+    return Fix(windows=step, samba=step)
+
+
+def _quarantine_summary(attributes: int) -> str:
+    return (
+        "Make the trust filter the SIDs of the other domain: set the "
+        "trustAttributes attribute of the trusted domain object to "
+        f"{attributes}, the quarantined-domain bit among them, so "
+        "the SIDs of the other domain are filtered."
+    )
+
+
+def _clear_external_summary(attributes: int) -> str:
+    return (
+        "Make the forest trust filter the SIDs of the other forest again: "
+        "clear 0x40 (TREAT_AS_EXTERNAL) in the trustAttributes attribute "
+        f"of the trusted domain object, so that it is {attributes}."
     )
 
 
@@ -1863,22 +1921,15 @@ def _evaluate_48(document: Document, spec: Spec) -> CheckResult:
     rows = _rows(document, "trusts")
     findings: list[Finding] = []
     notes: list[str] = []
+    unread: list[str] = []
     for row in rows:
         partner = _text(row, "trustPartner") or "a partner the audit cannot name"
         attributes = _number(row, "trustAttributes")
         direction = _number(row, "trustDirection")
         kind = _number(row, "trustType")
         if attributes is None:
-            return _result(
-                spec,
-                Status.UNKNOWN,
-                reason=UnknownReason.NOT_COLLECTED,
-                note=(
-                    f"the trust with the partner {partner} carries no "
-                    "trustAttributes, so the protections it holds cannot be "
-                    "read"
-                ),
-            )
+            unread.append(partner)
+            continue
         flags = trust_attribute_names(attributes)
         notes.append(
             f"a trust with the partner {partner}, direction {direction}, "
@@ -1888,12 +1939,14 @@ def _evaluate_48(document: Document, spec: Spec) -> CheckResult:
         within_forest = bool(attributes & TRUST_ATTRIBUTE_WITHIN_FOREST)
         forest_transitive = bool(attributes & TRUST_ATTRIBUTE_FOREST_TRANSITIVE)
         treat_as_external = bool(attributes & TRUST_ATTRIBUTE_TREAT_AS_EXTERNAL)
-        if (forest_transitive or not within_forest) and not quarantined:
-            if not within_forest:
-                notes.append(
-                    "a trust that is not inside the forest does not filter the "
-                    "SIDs of the other domain"
-                )
+        # MS-PAC 4.1.2.2 filters a cross-forest trust by itself, and
+        # Microsoft says not to quarantine a forest trust: only an
+        # external trust is asked to carry the quarantine bit.
+        if not (forest_transitive or within_forest) and not quarantined:
+            notes.append(
+                "an external trust does not filter the SIDs of the other "
+                "domain"
+            )
             findings.append(
                 Finding(
                     check_id=spec.id,
@@ -1911,14 +1964,16 @@ def _evaluate_48(document: Document, spec: Spec) -> CheckResult:
                     ),
                     maps_to=spec.maps_to,
                     fix=_trust_fix(
-                        attributes | TRUST_ATTRIBUTE_QUARANTINED_DOMAIN
+                        _quarantine_summary(
+                            attributes | TRUST_ATTRIBUTE_QUARANTINED_DOMAIN
+                        )
                     ),
                 )
             )
         if treat_as_external and forest_transitive:
             notes.append(
-                "a forest trust treats the other domain as external, so the "
-                "identifiers of the forest are filtered as well"
+                "a forest trust treats the other domain as external, so its "
+                "SID filtering is weaker than a forest trust's"
             )
             findings.append(
                 Finding(
@@ -1930,18 +1985,37 @@ def _evaluate_48(document: Document, spec: Spec) -> CheckResult:
                             sid=_trust_sid(row),
                             evidence=(
                                 "the trust is a forest trust and treats the "
-                                "other domain as external, so the "
-                                "identifiers of the forest are filtered where "
-                                "they must not be"
+                                "other domain as external, so its SID "
+                                "filtering is weaker than a forest trust's "
+                                "and more SID history of the other forest "
+                                "is accepted"
                             ),
                         ),
                     ),
                     maps_to=spec.maps_to,
-                    fix=_trust_fix(attributes & ~TRUST_ATTRIBUTE_TREAT_AS_EXTERNAL),
+                    fix=_trust_fix(
+                        _clear_external_summary(
+                            attributes & ~TRUST_ATTRIBUTE_TREAT_AS_EXTERNAL
+                        )
+                    ),
                 )
             )
     if not rows:
         notes.append("the domain has no trust")
+    if unread:
+        one = len(unread) == 1
+        noun, verb, was = ("trust", "carries", "was") if one else ("trusts", "carry", "were")
+        notes.append(
+            f"{len(unread)} {noun} ({', '.join(unread)}) {verb} no readable "
+            f"trustAttributes and {was} not judged"
+        )
+        if not findings:
+            return _result(
+                spec,
+                Status.UNKNOWN,
+                reason=UnknownReason.NOT_COLLECTED,
+                note="; ".join(notes),
+            )
     return _result(
         spec,
         Status.FINDING if findings else Status.PASS,

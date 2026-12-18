@@ -326,7 +326,7 @@ def _clean_host(raw: str, domain: str) -> tuple[str | None, str]:
     lowered = name.lower()
     labels = lowered.split(".")
     for label in labels:
-        if not _LABEL_RE.match(label):
+        if not _LABEL_RE.fullmatch(label):
             return None, "not a valid host name (letters, digits and hyphens only)"
     if not lowered.endswith("." + domain):
         return None, f"outside the domain {domain}"

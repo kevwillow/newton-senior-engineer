@@ -12,6 +12,7 @@ import pytest
 import newton_mcp.server as server
 from newton_mcp.adapters import registry
 from newton_mcp.adapters.ssh_cli import SshCliRunner
+from service_source import service_method
 
 
 GOOD_PARAM = r"^[A-Za-z0-9][A-Za-z0-9/._:-]{0,63}$"
@@ -288,7 +289,7 @@ def test_mv1_6_01_tool_names_schemas_and_live_tool_list() -> None:
     1.6.2 adds newton_ad_recipe_status and newton_ad_abort_recipe, so the pinned count moved.
     """
     import asyncio
-    from mcp.shared.memory import create_connected_server_and_client_session
+    from mcp_client import connected_client
 
     # The two AD recipe tools (1.6.2) joined the server, so the count
     # of the tools moved from 31 to 33.
@@ -299,10 +300,9 @@ def test_mv1_6_01_tool_names_schemas_and_live_tool_list() -> None:
     assert {"newton_get_state", "newton_list_getters"} <= server.TOOL_NAMES
 
     async def listed():
-        async with create_connected_server_and_client_session(
-            server.mcp._mcp_server
+        async with connected_client(
+            server.mcp
         ) as session:
-            await session.initialize()
             return await session.list_tools()
 
     response = asyncio.run(listed())
@@ -311,8 +311,8 @@ def test_mv1_6_01_tool_names_schemas_and_live_tool_list() -> None:
     list_getters = next(
         tool for tool in response.tools if tool.name == "newton_list_getters"
     )
-    assert set(get_state.inputSchema["properties"]) == {"device", "getter", "params"}
-    assert set(list_getters.inputSchema["properties"]) == {"device"}
+    assert set(get_state.input_schema["properties"]) == {"device", "getter", "params"}
+    assert set(list_getters.input_schema["properties"]) == {"device"}
 
 
 def test_mv1_6_02_openwrt_refuses_both_tools_before_any_process(
@@ -640,22 +640,11 @@ def test_mv1_6_10_list_devices_adds_capabilities_without_changing_fields(
 
 def test_mv1_6_11_new_methods_gate_the_device_first() -> None:
     """AST-check both new service paths begin at the capability gate."""
-    tree = ast.parse(Path(server.__file__).read_text(encoding="utf-8"))
-    service = next(
-        node for node in tree.body
-        if isinstance(node, ast.ClassDef) and node.name == "NewtonService"
-    )
-    methods = {
-        member.name: member
-        for member in service.body
-        if isinstance(member, ast.FunctionDef)
-    }
-
     for method_name, tool_name in (
         ("get_state", "newton_get_state"),
         ("list_getters", "newton_list_getters"),
     ):
-        method = methods[method_name]
+        method = service_method(method_name)
         first = method.body[0]
         if (
             isinstance(first, ast.Expr)

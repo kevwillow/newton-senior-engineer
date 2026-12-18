@@ -160,6 +160,15 @@ def _is_index_label(label: str) -> bool:
     """True when the label of a value may carry an index and not a secret."""
     return label.strip().lower() in _JUNOS_INDEX_LABELS
 
+
+_JUNOS_KEY_FORM_RE = re.compile(
+    r"(?P<head>(?<![A-Za-z0-9_-])(?:" + "|".join(_JUNOS_SECRET_WORDS) + r")"
+    r"[ \t]+(?:ascii-text|hexadecimal)[ \t]+)"
+    r"(?!<redacted>)(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s;\r\n]+)"
+    r"(?P<end>;?)",
+    re.IGNORECASE,
+)
+
 _JUNOS_SECRET_RE = re.compile(
     r"(?<![A-Za-z0-9_-])(?P<label>(?:"
     + "|".join(_JUNOS_SECRET_WORDS)
@@ -172,6 +181,27 @@ _JUNOS_SECRET_RE = re.compile(
     re.IGNORECASE,
 )
 
+# The statement terminator of the brace form, with the spaces a device
+# may put before it.
+_JUNOS_TERMINATOR_RE = re.compile(r"[ \t]*;")
+
+# The heads after which the key follows a word that is not a label: the
+# "value" of an ntp key (its "type" clause may be on a line of its own)
+# and the "key" of an ospf authentication.  The digits in the head are
+# the index of the key and are kept; the value after the head is hidden.
+_JUNOS_KEYED_HEADS = (
+    r"authentication-key[ \t]+\d+[ \t]+(?:type[ \t]+[^\s;\"'\r\n]+[ \t]+)?value",
+    r"authentication[ \t]+[^\s;\"'\r\n]+[ \t]+\d+[ \t]+key",
+)
+_JUNOS_KEYED_RES = tuple(
+    re.compile(
+        r"(?<![A-Za-z0-9_-])(?P<head>(?:" + head + r")[ \t]+)"
+        r"(?P<value>\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s\r\n]+)",
+        re.IGNORECASE,
+    )
+    for head in _JUNOS_KEYED_HEADS
+)
+
 # The body of an ssh key: the type of the key and the base64 that
 # follows it.  The type alone is not a secret, so only the body is
 # hidden.
@@ -181,20 +211,33 @@ _JUNOS_SSH_KEY_RE = re.compile(
 )
 
 
+def _split_terminator(value: str) -> tuple[str, str]:
+    """A value and the ';' that ends its statement when the value is bare.
+
+    The ';' is not part of the value: it is kept, so a quoted and a bare
+    value end the same way and a second pass changes nothing.
+    """
+    if value.endswith(";") and value[0] not in ('"', "'"):
+        return value[:-1], ";"
+    return value, ""
+
+
 def _redact_junos(text: str) -> str:
     """Redact the secrets of a Junos display-set configuration.
 
     The pass hides the hashes of the device (``$9$``, ``$8$`` and
     ``$6$``), the values of the parameters that carry a secret (the
     encrypted password, the password, the authentication key, the
-    pre-shared key, the secret), the body of an ssh key, the ``##
-    SECRET-DATA`` lines and the ``community`` names.  A placeholder is
-    terminal, so the pass is idempotent.
+    pre-shared key, the secret), the key that follows the ``value`` of
+    an ntp key or the ``key`` of an ospf authentication, the body of an
+    ssh key, the ``## SECRET-DATA`` lines and the ``community`` names.
+    A placeholder is terminal, so the pass is idempotent.
 
     A value that is only digits is the index of a parameter ("ntp
     authentication-key 1 sha1 ...") and not a secret, but only under
-    the label that may carry an index: under a secret label a value of
-    digits is a secret like any other.
+    the label that may carry an index, and only when it is bare and no
+    ';' follows it: digits in quotes and digits that end the statement
+    are the key itself.
     """
 
     def secret_data_replace(match: re.Match[str]) -> str:
@@ -214,18 +257,45 @@ def _redact_junos(text: str) -> str:
     text = _JUNOS_D6_QUOTED_RE.sub("<redacted>", text)
     text = _JUNOS_D6_BARE_RE.sub("<redacted>", text)
 
+    # "pre-shared-key ascii-text VALUE;": the word after the label names
+    # the form of the key, the value after that word is the secret.
+    text = _JUNOS_KEY_FORM_RE.sub(
+        lambda m: m.group("head") + "<redacted>" + m.group("end"), text
+    )
+
     def label_replace(match: re.Match[str]) -> str:
-        value = match.group("value")
+        raw = match.group("value")
+        # the quotes are read before the terminator is split off: a value
+        # that is only the ';' leaves nothing behind
+        quoted = raw[0] in ('"', "'")
+        value, end = _split_terminator(raw)
         inner = _placeholder_inner(value)
         if _PLACEHOLDER_RE.fullmatch(inner):
             return match.group(0)
-        if inner.isdigit() and _is_index_label(match.group("label")):
+        if (
+            not quoted
+            and not end
+            and inner.isdigit()
+            and _is_index_label(match.group("label"))
+            and _JUNOS_TERMINATOR_RE.match(match.string, match.end()) is None
+        ):
             # a value that is only digits is the index of a parameter
-            # ("ntp authentication-key 1 sha1 ..."), not a secret
+            # ("ntp authentication-key 1 sha1 ..."), not a secret.  An
+            # index is never quoted and never ends its statement: digits
+            # in quotes and digits followed by a ';' are the key.
             return match.group(0)
-        return match.group("label") + "<redacted>"
+        return match.group("label") + "<redacted>" + end
 
     text = _JUNOS_SECRET_RE.sub(label_replace, text)
+
+    def keyed_replace(match: re.Match[str]) -> str:
+        value, end = _split_terminator(match.group("value"))
+        if _PLACEHOLDER_RE.fullmatch(_placeholder_inner(value)):
+            return match.group(0)
+        return match.group("head") + "<redacted>" + end
+
+    for pattern in _JUNOS_KEYED_RES:
+        text = pattern.sub(keyed_replace, text)
 
     def key_replace(match: re.Match[str]) -> str:
         value = match.group("value")

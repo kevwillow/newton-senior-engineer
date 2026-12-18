@@ -124,7 +124,11 @@ clean() {
 	[ "$(cat "$LOCK/sid" 2>/dev/null)" = "$1" ] && rm -rf "$LOCK"; :
 }
 drop()  { ubus call session destroy "{\"ubus_rpc_session\":\"$1\"}" >/dev/null 2>&1; clean "$1"; }
-valid_sid() { echo "$1" | grep -qE '^[0-9a-f]{32}$' || die "malformed session id"; }
+valid_sid() {
+	# the case pattern sees the whole word, a newline included; grep judges one line at a time
+	case "$1" in ''|*[!0-9a-f]*) die "malformed session id" ;; esac
+	[ "${#1}" -eq 32 ] || die "malformed session id"
+}
 need_sid()  { [ -n "${1:-}" ] || die "missing session id"; valid_sid "$1"; live "$1" || die "session $1 not found (expired or destroyed)"; }
 applied()   { [ -e "$LOCK/$1.applied" ]; }
 # The deadline is judged with uptime, not the wall clock: routers without an

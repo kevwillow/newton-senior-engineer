@@ -1,0 +1,4 @@
+# Nmap 7.95 scan initiated Wed Dec 16 12:00:00 2026 as: nmap -oG - -p 22,53,80,443 192.0.2.0/29
+Host: 192.0.2.1 (router.lan)	Status: Up
+Host: 192.0.2.1 (router.lan)	Ports: 22/open/tcp//ssh///, 53/open/tcp//domain///, 80/open/tcp//http///, 443/open/tcp//https///	Ignored State: closed (996)
+# Nmap done at Wed Dec 16 12:00:05 2026 -- 8 IP addresses (1 host up) scanned in 5.01 seconds

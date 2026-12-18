@@ -518,7 +518,7 @@ def _parse(recipe_id: str, raw: bytes) -> dict[str, Any]:
     """The recipe of the bytes of one file."""
     try:
         data = tomllib.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise _refuse(recipe_id, f"the file is not a valid table ({exc})") from exc
     recipe = _check(recipe_id, data)
     recipe["sha256"] = hashlib.sha256(raw).hexdigest()

@@ -1,0 +1,1 @@
+{"after":{"object":42},"before":{"object":"absent"},"device":"lab-win","exp":1800000600,"mode":"apply","nbf":1800000000,"risk":"MED","target":{"parent_guid":"af9619ff-8b86-d011-b42d-00c04fc964ff","sam":"new.user"},"token":"0000000000000000000000000000000000000000000000000000000000000000","txid":"0123456789abcdef0123456789abcdef","v":1,"verb":"user-create","window":600}

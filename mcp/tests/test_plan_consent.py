@@ -31,6 +31,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 import newton_mcp.approve as approve
+from newton_mcp.approve import proof as approve_proof
 import newton_mcp.server as server
 from exhelp import make_explanation
 from newton_mcp import grants
@@ -379,7 +380,7 @@ def test_newton_approve_accepts_a_waived_record(env, monkeypatch, capsys):
     passphrase = "made-up-waived-pass"
     k = approve.derive_k(passphrase.encode("utf-8"), DEVICE)
     _write_fingerprint(state, DEVICE, k)
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: passphrase)
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: passphrase)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n"))
 
     assert approve.main([SID]) == 0
@@ -399,7 +400,7 @@ def test_newton_approve_still_refuses_a_record_with_neither_consent(env, monkeyp
     (plans_dir(tmp) / f"{SID}.json").write_text(json.dumps(record))
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {SID[:8]}\n"))
     monkeypatch.setattr(
-        approve, "_getpass", lambda prompt: pytest.fail("getpass must not run")
+        approve_proof, "_getpass", lambda prompt: pytest.fail("getpass must not run")
     )
 
     assert approve.main([SID]) == 1

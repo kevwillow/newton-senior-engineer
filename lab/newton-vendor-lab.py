@@ -77,6 +77,7 @@ if str(MCP_DIR) not in sys.path:
     sys.path.insert(0, str(MCP_DIR))
 
 from newton_mcp import approve, server, vendor_flow  # noqa: E402
+from newton_mcp.approve import proof as approve_proof  # noqa: E402
 from newton_mcp.adapters import vendor_write  # noqa: E402
 from newton_mcp.adapters.vendor_ssh import SshSessionRunner  # noqa: E402
 from newton_mcp.vendor_change import VendorRefusal  # noqa: E402
@@ -1276,15 +1277,15 @@ def write_approval(ctx: VendorContext, session_id: str) -> tuple[bool, str]:
 
     output = io.StringIO()
     original_stdin = sys.stdin
-    original_getpass = approve._getpass
+    original_getpass = approve_proof._getpass
     sys.stdin = _ApproveInput(session_id)  # type: ignore[assignment]
-    approve._getpass = lambda _prompt: secret
+    approve_proof._getpass = lambda _prompt: secret
     try:
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
             code = approve.main([session_id])
     finally:
         sys.stdin = original_stdin
-        approve._getpass = original_getpass
+        approve_proof._getpass = original_getpass
     if code != 0:
         detail = output.getvalue().strip().splitlines()
         reason = detail[-1] if detail else "no reason given"

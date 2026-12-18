@@ -17,8 +17,9 @@ from typing import Any
 
 import pytest
 
-from newton_mcp import change_classes, noinstall_checks as checks, probes
-from newton_mcp import rpcd_txn
+from newton_mcp import change_classes, probes
+from newton_mcp.openwrt import noinstall_checks as checks
+from newton_mcp.openwrt import rpcd_txn
 from noinstall_answers import data
 from noinstall_fakes import FakeSession, exec_answers_by_command
 

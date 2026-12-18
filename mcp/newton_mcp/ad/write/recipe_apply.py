@@ -142,7 +142,7 @@ from .errors import WriteError
 RECIPE_WINDOW_S = recipe.RECIPE_WINDOW_S
 
 #: The reserve of one step of the run: the per-call budget of an apply.
-STEP_RESERVE_S = 150
+STEP_RESERVE_S = apply.APPLY_RESERVE_S
 
 #: The reserve of the whole run: what the approval must have left when
 #: the run starts.

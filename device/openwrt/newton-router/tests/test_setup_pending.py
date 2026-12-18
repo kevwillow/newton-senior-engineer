@@ -22,13 +22,24 @@ from conftest import REPO
 SETUP = REPO / "scripts/newton-router-setup"
 
 
+ROUTER_NOW = "4102444800"
+
+
 def _detector(root: Path) -> subprocess.CompletedProcess:
-    """The setup script's detector, run against a fake router root."""
+    """The setup script's detector, run against a fake router root.
+
+    Only the router side sees a ``date`` that prints ROUTER_NOW, so a
+    detector that read the host's clock would print another number.
+    """
+    clock = root.parent / "router-bin"
+    clock.mkdir(exist_ok=True)
+    (clock / "date").write_text(f"#!/bin/sh\necho {ROUTER_NOW}\n")
+    (clock / "date").chmod(0o755)
     body = f"""
 set -uo pipefail
 source "{SETUP}"
 RR="{root}"
-rsh_admin() {{ sh -c "$1"; }}
+rsh_admin() {{ PATH="{clock}:$PATH" sh -c "$1"; }}
 rpcd_apply_pending
 """
     return subprocess.run(
@@ -70,7 +81,7 @@ def test_a_snapshot_directory_with_an_entry_is_a_pending_apply(tmp_path: Path) -
 def test_the_detector_prints_the_mtime_of_the_newest_undo_file(
     tmp_path: Path
 ) -> None:
-    """A window that is open says how old the undo file is.
+    """A window that is open prints the undo file's mtime and the router's clock.
 
     The mtime is what tells a live window from a leftover one: a
     restart of the router's web service forgets the window but leaves
@@ -84,4 +95,5 @@ def test_the_detector_prints_the_mtime_of_the_newest_undo_file(
     mtime = int(undo.stat().st_mtime)
     result = _detector(root)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == str(mtime), result.stdout
+    # One line, "MTIME NOW": the second field is the router's own clock.
+    assert result.stdout == f"{mtime} {ROUTER_NOW}\n", result.stdout

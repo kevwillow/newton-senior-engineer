@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 import newton_mcp.approve as approve
+from newton_mcp.approve import openwrt as approve_openwrt
 import newton_mcp.scans as scans
 import newton_mcp.server as server
 from test_scans import (
@@ -115,7 +116,7 @@ def test_newton_approve_refuses_31_minute_old_request_without_writing_consent(
     record = _record_with_created_at(older)
     _write_request(tmp_path, record)
     monkeypatch.setattr(
-        approve, "_getpass", lambda prompt: "synthetic scan approval phrase"
+        approve_openwrt, "_getpass", lambda prompt: "synthetic scan approval phrase"
     )
     monkeypatch.setattr(
         approve.sys, "stdin", TerminalInput(f"approve {REQUEST_ID[:8]}\n")

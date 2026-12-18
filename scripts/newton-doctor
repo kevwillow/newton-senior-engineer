@@ -11,7 +11,7 @@
 # The installed copy re-executes itself once with a clean environment so a
 # caller-exported LD_PRELOAD or stray NEWTON_DOCTOR_* seam cannot change its
 # exit code.  It re-execs under `/usr/bin/env -i` with the allowlist (PATH
-# HOME TERM SSH_AUTH_SOCK LANG) and always with `/bin/bash -p`, prints the
+# HOME TERM SSH_AUTH_SOCK LANG DEBUG CLAUDE_CODE_DEBUG SUDO_USER; the last three are what the checks read) and always with `/bin/bash -p`, prints the
 # names (never the values) of the dropped NEWTON_DOCTOR_* (test seams, even
 # though they are ignored) and the LD_*, BASH_*, SHELLOPTS, BASHOPTS, ENV,
 # CDPATH, GLOBIGNORE and PS4 variables, and refuses to run if the

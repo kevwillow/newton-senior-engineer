@@ -155,6 +155,7 @@ def test_approve_refuses_record_with_edited_staged_at(
     invalid", and the approval file is NOT created."""
     import io
     import newton_mcp.approve as approve
+    from newton_mcp.approve import proof as approve_proof
 
     record = _record(staged_at="2026-10-07T12:00:00+00:00", approval=True)
     _write_plan(configured, record)
@@ -168,7 +169,7 @@ def test_approve_refuses_record_with_edited_staged_at(
             return True
 
     monkeypatch.setattr(approve.sys, "stdin", TTYStringIO(f"approve {SID[:8]}\n"))
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: pytest.fail("getpass must not run"))
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: pytest.fail("getpass must not run"))
 
     assert approve.main([SID]) == 1
     err = capsys.readouterr().err
@@ -184,6 +185,7 @@ def test_approve_refuses_old_record_missing_staged_at(
     approval file written."""
     import io
     import newton_mcp.approve as approve
+    from newton_mcp.approve import proof as approve_proof
 
     record = _record(approval=True)
     del record["staged_at"]
@@ -198,7 +200,7 @@ def test_approve_refuses_old_record_missing_staged_at(
             return True
 
     monkeypatch.setattr(approve.sys, "stdin", TTYStringIO(f"approve {SID[:8]}\n"))
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: pytest.fail("getpass must not run"))
+    monkeypatch.setattr(approve_proof, "_getpass", lambda prompt: pytest.fail("getpass must not run"))
 
     assert approve.main([SID]) == 1
     err = capsys.readouterr().err

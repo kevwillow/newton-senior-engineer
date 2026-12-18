@@ -28,7 +28,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
-from . import touched
+from .openwrt import touched
 from .consequences import Facts, Types, _sections, _types, _values
 
 

@@ -903,6 +903,37 @@ cmd = "true"
     assert rc == 0
 
 
+
+def test_already_broken_fw4_at_plan_counts_as_rejected(fake_lab, monkeypatch):
+    # owrt-change.sh plan refuses a change when the firewall config already fails fw4 check before it
+    # (scripts/owrt-change.sh staged_check): the plan is rejected, not a runner ERROR
+    lab_toml, scen_dir = fake_lab
+    (scen_dir / "01-a.toml").write_text("""
+name = "01-a"
+description = "a"
+target = "lab-r1"
+reset = []
+expect = "rejected"
+timeout = 60
+batch = "set foo"
+reject_match = "already fails fw4 check before the change"
+[[post]]
+device = "lab-r1"
+cmd = "true"
+""")
+    monkeypatch.setattr(nl, "SCEN_DIR", scen_dir)
+    monkeypatch.setattr(nl, "RESULTS_DIR", scen_dir / "results")
+    with mock.patch.object(nl, "_run", side_effect=[
+        _cp(returncode=1, stderr="ab-runner profile=lab ERROR: the firewall config already fails fw4 check before "
+                                 "the change: /dev/stdin:112:16-26: Error: Could not resolve protocol name ; fix it "
+                                 "first; the staged change was discarded\n"),
+        _cp(returncode=0),
+    ]):
+        rc = nl.main(["--lab", str(lab_toml), "--lane", "password", "--results",
+                      str(scen_dir / "r.json"), "--no-lab-reset"])
+    assert rc == 0
+
+
 _PM_SCEN = """
 name = "01-a"
 description = "a"

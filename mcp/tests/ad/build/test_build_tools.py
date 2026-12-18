@@ -279,6 +279,13 @@ def test_the_run_tool_without_a_build_config_sends_nothing(state_dir: Path) -> N
     assert "no_build_config" in json.dumps(out["reason"])
 
 
+def test_the_run_tool_without_a_build_config_names_the_path(state_dir: Path, tmp_path: Path) -> None:
+    """the owner is told which file to write, not only that there is none."""
+    out = server.newton_ad_build_run(plan_id="ab" * 16)
+    assert "no_build_config" in json.dumps(out["reason"])
+    assert str(tmp_path / "no-config.toml") in json.dumps(out["detail"])
+
+
 def test_no_build_tool_approves() -> None:
     names = {"newton_ad_build_plan", "newton_ad_build_run", "newton_ad_build_status"}
     assert names <= server.TOOL_NAMES

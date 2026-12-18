@@ -30,6 +30,8 @@ def check(path: Path, what: str = "password file") -> str | None:
         return f"{what} not found: {path}"
     except OSError as exc:
         return f"{what} cannot be inspected: {exc.strerror}"
+    except ValueError:
+        return f"{what} path is not valid"
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
         return f"{what} must be a regular file, not a symlink"
     if stat.S_IMODE(info.st_mode) != 0o600:

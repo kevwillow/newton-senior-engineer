@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import pytest
 
 import newton_mcp.approve as approve
+from newton_mcp.approve import proof as approve_proof
 from exhelp import make_explanation
 from newton_mcp.plan import compute_plan_hash
 
@@ -66,7 +67,7 @@ def run(tmp_path, monkeypatch, capsys, rec, answer="no"):
     (state / "plans" / f"{SID}.json").write_text(json.dumps(rec))
     monkeypatch.setenv("NEWTON_STATE_DIR", str(state))
     monkeypatch.setattr(approve.sys, "stdin", TTY(answer + "\n"))
-    monkeypatch.setattr(approve, "_getpass", lambda p: pytest.fail("not reached"))
+    monkeypatch.setattr(approve_proof, "_getpass", lambda p: pytest.fail("not reached"))
     code = approve.main([SID])
     out = capsys.readouterr()
     return code, out.out, out.err
@@ -141,7 +142,7 @@ def test_a_record_with_no_explanation_cannot_be_approved(tmp_path, monkeypatch, 
     (state / "plans" / f"{SID}.json").write_text(json.dumps(bad))
     monkeypatch.setenv("NEWTON_STATE_DIR", str(state))
     monkeypatch.setattr(approve.sys, "stdin", TTY("approve 01234567\n"))
-    monkeypatch.setattr(approve, "_getpass", lambda p: pytest.fail("not reached"))
+    monkeypatch.setattr(approve_proof, "_getpass", lambda p: pytest.fail("not reached"))
     assert approve.main([SID]) == 1
     assert not (state / "approvals" / f"{SID}.json").exists()
 
@@ -299,3 +300,21 @@ def test_newton_approve_shows_the_canonical_vendor_claim_line(
     _, out, _ = run(tmp_path, monkeypatch, capsys, record(ex, platform="vyos"))
     assert "config has: set system description hello" in out
     assert "set system description 'hello'" not in out
+
+
+def test_a_probe_sealed_twice_is_listed_once_with_its_count(tmp_path, monkeypatch, capsys):
+    """2.0.0 pre-release fix 4 (live test 2026-12-16): a DHCP reservation
+    recipe seals uci-equals ...ip and the agent's claim seals it again (the
+    claim keeps its own line, test_expect_claims), and the screen listed the
+    same line twice.  It is shown once, with how many copies are checked."""
+    dup = ["uci-equals", "firewall.fwd_8443.dest_port", "8443"]
+    other = ["uci-equals", "firewall.fwd_8443.src", "wan"]
+    code, out, _err = run(
+        tmp_path, monkeypatch, capsys, record(probes=[dup, other, dup])
+    )
+    block = out[out.index("Probes:"):out.index("Timeout:")]
+    assert block.count("uci-equals firewall.fwd_8443.dest_port 8443") == 1
+    assert "uci-equals firewall.fwd_8443.dest_port 8443 (sealed 2 times" in block
+    assert block.count("uci-equals firewall.fwd_8443.src wan\n") == 1
+    # first-seen order
+    assert block.index("dest_port") < block.index(".src")

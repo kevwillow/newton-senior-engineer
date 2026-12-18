@@ -19,6 +19,11 @@ values (``unresolved_members``), so a check that reads such a group knows
 that it cannot prove anything.  A foreign security principal is a row of
 the document, so a member that names one is resolved.
 
+The other way a membership is hidden is a primary group that cannot be
+read: the resolver puts the principal into no group through it and names
+the principal (``unreadable_primary_groups``), so a check that concludes
+from the members of a group knows what it could not judge.
+
 The privileged set is the one of section 8: the domain RIDs 512, 516,
 518, 519, 520, 521, 498, 526 and 527, the BUILTIN groups S-1-5-32-544,
 548, 549, 550 and 551, and everything nested in any of them.
@@ -28,7 +33,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .values import dn_key, rid_in_domain, sid_from_base64
+from .values import directory_integer, dn_key, rid_in_domain, sid_from_base64
 from .wire import Document, Row
 
 
@@ -73,6 +78,7 @@ class Directory:
         self._primary_members: dict[str, list[str]] = {}
         self._direct_groups: dict[str, set[str]] = {}
         self._walks: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {}
+        self._unreadable_primary: dict[str, None] = {}
         self._load(document)
 
     # ---- building ---------------------------------------------------------
@@ -91,6 +97,8 @@ class Directory:
                 principal = _principal(row, kind)
                 if principal is None:
                     continue
+                if _primary_group_unreadable(row.a):
+                    self._unreadable_primary[principal.sid] = None
                 self.principals[principal.sid] = principal
                 self.by_dn.setdefault(dn_key(principal.dn), principal)
                 if principal.kind == KIND_GROUP:
@@ -193,6 +201,23 @@ class Directory:
         _, unresolved = self._walk(group_sid)
         return unresolved
 
+    def unreadable_primary_groups(self) -> tuple[str, ...]:
+        """The SIDs of the principals whose primary group cannot be read.
+
+        The primary group of a principal is a membership that no member
+        value shows.  A principal whose ``primaryGroupID`` is there and is
+        no integer of the directory may belong to any group of the domain
+        through it, and the resolver reads no membership for it: a check
+        that concludes from the members of a group cannot judge that
+        principal and counts it here.  The resolver never raises and never
+        guesses: such a principal is not put into any group.
+
+        A principal that does not carry the attribute is not one of them:
+        it has no primary group of this domain.  The SIDs are for the
+        checks; a report counts them and never shows them.
+        """
+        return tuple(self._unreadable_primary)
+
     def groups_of(self, sid: str) -> set[str]:
         """Every group the SID belongs to, directly or through a group.
 
@@ -232,8 +257,25 @@ def _domain_sid(document: Document) -> str:
     return sid if isinstance(sid, str) else ""
 
 
+def _primary_group_unreadable(attributes: dict[str, tuple[str, ...]]) -> bool:
+    """True when the row carries a primaryGroupID that is no integer.
+
+    An attribute that is not there is not unreadable: the principal then
+    has no primary group of this domain.
+    """
+    return any(
+        directory_integer(value) is None
+        for value in attributes.get("primaryGroupID", ())
+    )
+
+
 def _principal(row: Row, kind: str) -> Principal | None:
-    """The principal of one row, when the row carries a usable SID."""
+    """The principal of one row, when the row carries a usable SID.
+
+    A primary group that cannot be read gives ``None``, like an attribute
+    that is not there: the principal is put into no group through it, and
+    ``Directory.unreadable_primary_groups`` names it.
+    """
     attributes = row.a
     dn = row.dn
     if not isinstance(attributes, dict) or not isinstance(dn, str):

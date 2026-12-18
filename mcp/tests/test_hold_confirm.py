@@ -128,18 +128,17 @@ def test_confirm_checks_the_session_id(configured_lab, monkeypatch):
 
 
 def test_the_tools_are_listed_with_the_hold_argument():
-    from mcp.shared.memory import create_connected_server_and_client_session
+    from mcp_client import connected_client
 
     async def listed():
-        async with create_connected_server_and_client_session(server.mcp._mcp_server) as session:
-            await session.initialize()
+        async with connected_client(server.mcp) as session:
             return await session.list_tools()
 
     tools = {t.name: t for t in asyncio.run(listed()).tools}
     assert "newton_confirm_change" in server.TOOL_NAMES
     assert "newton_confirm_change" in tools
-    assert set(tools["newton_confirm_change"].inputSchema["properties"]) == {"device", "session_id"}
-    assert "hold" in tools["newton_apply_change"].inputSchema["properties"]
+    assert set(tools["newton_confirm_change"].input_schema["properties"]) == {"device", "session_id"}
+    assert "hold" in tools["newton_apply_change"].input_schema["properties"]
 
 
 def test_the_notice_words_for_held_and_not_confirmed():

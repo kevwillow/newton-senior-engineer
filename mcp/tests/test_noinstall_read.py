@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 import newton_mcp.envelope as _envelope
-import newton_mcp.noinstall_read as noinstall_read
+import newton_mcp.openwrt.noinstall_read as noinstall_read
 import newton_mcp.redact as _redact
 import newton_mcp.server as server
 from blast_measured import CAPTURES

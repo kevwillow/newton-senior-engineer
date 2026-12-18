@@ -4,6 +4,10 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      # every codeql-action step in a workflow must run the same version
+      codeql-action:
+        patterns: ["github/codeql-action*"]
   - package-ecosystem: "uv"
     directory: "/mcp"
     schedule:

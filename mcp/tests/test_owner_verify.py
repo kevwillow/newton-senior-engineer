@@ -29,12 +29,12 @@ from typing import Any
 
 import pytest
 
-from newton_mcp import owner_backup
-from newton_mcp import owner_flow
-from newton_mcp import owner_verify
-from newton_mcp import rpcd_txn
+from newton_mcp.openwrt import owner_backup
+from newton_mcp.openwrt import owner_flow
+from newton_mcp.openwrt import owner_verify
+from newton_mcp.openwrt import rpcd_txn
 from newton_mcp.adapters import openwrt_rpcd as rpcd
-from newton_mcp.owner_verify import Verdict
+from newton_mcp.openwrt.owner_verify import Verdict
 
 from test_owner_flow import (  # noqa: E402  (tests dir is on sys.path)
     BATCH,
@@ -2259,3 +2259,56 @@ def test_unknown_advice_in_a_source_tree_keeps_the_bare_name(monkeypatch):
     advice = owner_verify.unknown_advice("lab-r1", sid, time.time() + 60)
 
     assert f"`newton-router-setup lab-r1 owner-finish {sid}`" in advice
+
+
+# ---- a confirm whose answer is lost ----------------------------------------
+
+
+class _LostConfirmRouter(FakeRouter):
+    """The router confirms, and its answer never reaches Newton."""
+
+    def call(self, session, obj, fn, args=None):
+        if obj == "uci" and fn == "confirm":
+            super().call(session, obj, fn, args)
+            self.pending = False
+            raise rpcd.RpcdTransportError(
+                "the router's answer could not be read", sent=True
+            )
+        return super().call(session, obj, fn, args)
+
+
+def test_a_confirm_whose_answer_is_lost_is_not_called_unsent(tmp_path: Path) -> None:
+    """The request went out: the owner is told the answer was lost and
+    the router may have confirmed it, and a change that stayed is put
+    down to that confirm, not to a reboot or someone else."""
+    router = _LostConfirmRouter(AFTER)
+    first = _finish(tmp_path, router)
+    assert first.state == owner_verify.UNKNOWN
+    notes = " | ".join(first.notes)
+    assert "could not be sent" not in notes, notes
+    assert "answer was lost" in notes, notes
+
+    second = owner_verify.settle(
+        _device(tmp_path),
+        _record(),
+        _backup(),
+        _run(),
+        _factory(router),
+        sleep=lambda _seconds: None,
+        previous=first,
+    )
+    assert second.state == owner_verify.KEPT
+    notes = " | ".join(second.notes)
+    assert "restarted or someone else" not in notes, notes
+    assert "Newton's confirm reached the router" in notes, notes
+
+
+def test_a_confirm_that_never_left_is_still_called_unsent(tmp_path: Path) -> None:
+    class Unsent(FakeRouter):
+        def call(self, session, obj, fn, args=None):
+            if obj == "uci" and fn == "confirm":
+                raise rpcd.RpcdTransportError("the router is gone", sent=False)
+            return super().call(session, obj, fn, args)
+
+    verdict = _finish(tmp_path, Unsent(AFTER))
+    assert "the confirm could not be sent" in verdict.notes

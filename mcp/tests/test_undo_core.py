@@ -1,6 +1,6 @@
 """The pure core of "undo after confirm".
 
-``newton_mcp.undo`` turns the config a change produced (C) back into the
+``newton_mcp.openwrt.undo`` turns the config a change produced (C) back into the
 config from before the change (B) as a ``uci batch``, one package at a time,
 and proves every batch it builds by simulating it on C.
 
@@ -17,8 +17,8 @@ from pathlib import Path
 
 import pytest
 
-import newton_mcp.undo as undo
-from newton_mcp.undo import Section, UndoError
+import newton_mcp.openwrt.undo as undo
+from newton_mcp.openwrt.undo import Section, UndoError
 
 
 SECRET = "s3cretV4lue"
@@ -104,6 +104,10 @@ BAD_TEXTS = [
     # one name as both an option and a list
     f"config zone\noption name {SECRET}\nlist name other\n",
     f"config zone\nlist name {SECRET}\noption name other\n",
+    # one section name twice: libuci may merge the two, so it is refused
+    # (found by fuzzing: the inverse batch failed with an IndexError)
+    f"config zone 'lan'\noption name {SECRET}\nconfig zone 'lan'\n",
+    f"config zone 'lan'\nconfig rule 'lan'\noption name {SECRET}\n",
 ]
 
 

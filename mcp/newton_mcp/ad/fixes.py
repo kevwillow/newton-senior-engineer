@@ -269,7 +269,7 @@ def load_fixes(path: Path | None = None) -> dict[str, FixRow]:
         raise _refuse("the fixes table is not readable") from None
     try:
         data = tomllib.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError, RecursionError):
         raise _refuse("the fixes table is not a valid table") from None
     unknown = sorted(set(data) - {"fixes"})
     if unknown:

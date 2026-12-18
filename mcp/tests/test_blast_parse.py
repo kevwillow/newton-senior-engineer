@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from blast_measured import CAPTURES as C
@@ -85,3 +87,13 @@ def test_interface_state_measured() -> None:
     state = b.interface_state(C["ubus-interface-dump"])
     assert state["wlan"]["up"] is True and state["wlan"]["l3_device"] == "phy1-ap0"
     assert [str(n) for n in state["lan"]["nets"]] == ["192.168.1.1/24"]
+
+
+@pytest.mark.parametrize("assign", [1, "fd00::/64", {"address": "fd00::", "mask": 64}])
+def test_a_prefix_assignment_that_is_not_a_list_is_not_an_interface_dump(assign: object) -> None:
+    """The address lists of an interface refuse a value that is not a list;
+    the prefix assignment list does the same, so a damaged dump is one
+    failed read rather than a ULA prefix dropped without a word."""
+    dump = {"interface": [{"interface": "lan", "up": True, "ipv6-prefix-assignment": assign}]}
+    with pytest.raises(ValueError):
+        b.interface_state(json.dumps(dump))

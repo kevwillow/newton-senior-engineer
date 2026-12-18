@@ -22,6 +22,8 @@ import harness
 import pytest
 
 from newton_mcp import approve
+from newton_mcp.approve import ad_recipe as approve_recipe
+from newton_mcp.approve import ad_change as approve_change
 from newton_mcp.ad.write import apply as ad_apply
 from newton_mcp.ad.write import plan, recipe, recipe_apply, request, store
 from newton_mcp.ad.write import transport
@@ -124,8 +126,8 @@ def _approve(
         calls["getpass"] += 1
         return passphrase
 
-    monkeypatch.setattr(approve, "_confirm_typed", typed)
-    monkeypatch.setattr(approve, "_getpass", getpass)
+    monkeypatch.setattr(approve_recipe, "_confirm_typed", typed)
+    monkeypatch.setattr(approve_change, "_getpass", getpass)
     ok, refusal = approve.approve_ad_recipe(
         recipe_id,
         now=datetime(2027, 1, 1, tzinfo=timezone.utc) if now is None else now,
@@ -371,7 +373,7 @@ def test_the_command_is_the_ad_recipe_one(monkeypatch: pytest.MonkeyPatch) -> No
     recipe_id = str(result["recipe_id"])
     _write_fingerprint(harness.DOMAIN)
     monkeypatch.setattr(
-        approve, "_getpass", lambda prompt: PASSPHRASE, raising=True
+        approve_change, "_getpass", lambda prompt: PASSPHRASE, raising=True
     )
     monkeypatch.setattr(
         "sys.stdin", io.StringIO(f"approve {recipe_id[:8]}\n"), raising=True
@@ -400,7 +402,7 @@ def test_approve_ad_change_refuses_a_step_of_a_recipe(
     )
     store.write_json(store.plan_path(built["plan_id"]), built)
     monkeypatch.setattr(
-        approve, "_getpass", lambda prompt: pytest.fail("no passphrase"), raising=True
+        approve_change, "_getpass", lambda prompt: pytest.fail("no passphrase"), raising=True
     )
 
     ok, refusal = approve.approve_ad_change(built["plan_id"])
@@ -2585,7 +2587,7 @@ def _the_abort_lands_at_the_lock(
         taken.append(target)
         return real(target)
 
-    monkeypatch.setattr(approve, "_take_the_lock_of_the_child", lock_after_the_abort)
+    monkeypatch.setattr(approve_recipe, "_take_the_lock_of_the_child", lock_after_the_abort)
     return taken
 
 
@@ -2605,7 +2607,7 @@ def _the_abort_lands_at_the_passphrase(
         mark(recipe_id)
         return answer
 
-    monkeypatch.setattr(approve, "_ask_ad_passphrase", passphrase_then_abort)
+    monkeypatch.setattr(approve_recipe, "_ask_ad_passphrase", passphrase_then_abort)
 
 
 def _a_receipt(recipe_id: str) -> None:

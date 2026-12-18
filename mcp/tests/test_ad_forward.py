@@ -26,7 +26,8 @@ import pytest
 import newton_mcp.server as server
 from exhelp import explained
 import release_answers
-from newton_mcp import ad_forward, undo
+from newton_mcp import ad_forward
+from newton_mcp.openwrt import undo
 
 SID = "0123456789abcdef0123456789abcdef"
 DOMAIN = "corp.example.com"
@@ -949,7 +950,7 @@ def test_a_no_install_router_is_planned_by_the_no_install_flow(env, monkeypatch)
     """The same plan() branch every change takes: a no-install router gets
     the no-install flow, which makes an owner script of a list change."""
     tmp, seen = env
-    from newton_mcp import noinstall_flow
+    from newton_mcp.openwrt import noinstall_flow
 
     inventory = tmp / "devices.toml"
     pw = tmp / "pw"

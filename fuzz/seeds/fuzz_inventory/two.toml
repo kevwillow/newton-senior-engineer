@@ -1,0 +1,10 @@
+[devices.other]
+platform = "openwrt"
+host = "192.0.2.2"
+user = "root"
+
+[devices.vy1]
+platform = "vyos"
+host = "vy1.example.net"
+user = "vyos"
+port = 22

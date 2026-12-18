@@ -90,7 +90,13 @@ from collections.abc import Callable, Sequence
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from .vendor_write import LintError, SessionSpec, StageResult
+from .vendor_write import (
+    MAX_NUMBER_DIGITS,
+    LintError,
+    SessionSpec,
+    StageResult,
+    capped_int,
+)
 
 if TYPE_CHECKING:
     from ..vendor_change import Run, Snapshot
@@ -964,7 +970,7 @@ def parse_count(text: str) -> int | None:
         stripped = line.strip()
         if not stripped:
             continue
-        if stripped.isdigit():
+        if stripped.isascii() and stripped.isdecimal() and len(stripped) <= MAX_NUMBER_DIGITS:
             return int(stripped)
         return None
     return None
@@ -975,7 +981,7 @@ def parse_ping_received(text: str) -> int:
     match = _RECEIVED_RE.search(text)
     if match is None:
         return 0
-    return int(match.group(1))
+    return capped_int(match.group(1))
 
 
 def _is_failure(output: Any) -> bool:
@@ -1053,7 +1059,7 @@ def _parse_uptime(text: str) -> int | None:
         for name, factor in _UPTIME_PARTS:
             value = parts[name]
             if value is not None:
-                seconds += int(value) * factor
+                seconds += capped_int(value) * factor
         return seconds
     return None
 

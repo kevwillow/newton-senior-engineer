@@ -423,7 +423,7 @@ def test_a_no_install_device_is_refused_the_recipe_that_requires_a_hold(
     """Only the installed mode can leave a change armed and confirm it later,
     so a recipe that needs a hold is refused on a router Newton cannot
     install on, before any device call."""
-    from newton_mcp import noinstall_flow
+    from newton_mcp.openwrt import noinstall_flow
 
     def fail_if_called(self: Any, *args: Any, **kwargs: Any) -> Any:
         raise AssertionError("a recipe that requires a hold must not reach the device")
@@ -469,7 +469,7 @@ def test_a_no_install_device_refuses_a_read_that_is_not_rpcds_not_found(
     a refused read with the same exit code and empty stdout as a missing
     path, so only its "not found" text counts as absent: a read without it
     refuses the plan, and nothing reaches the no-install flow."""
-    from newton_mcp import noinstall_flow
+    from newton_mcp.openwrt import noinstall_flow
 
     (recipes_dir / "unset-reservation.toml").write_text(
         _recipe("unset-reservation", 'requires_unset = ["dhcp.@host[1]"]\n'),

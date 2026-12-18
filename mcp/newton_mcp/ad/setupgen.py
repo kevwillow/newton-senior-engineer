@@ -74,6 +74,7 @@ import argparse
 import base64
 import binascii
 import hashlib
+import os
 import re
 import sys
 from pathlib import Path
@@ -173,12 +174,25 @@ def validate_public_key(text: str) -> str:
     return f"{key_type} {body}"
 
 
+# A public key file is one short line; anything past this is refused unread.
+MAX_PUBLIC_KEY_BYTES = 16384
+
+
 def _read_public_key(path: Path) -> str:
-    """The validated public key line of a file."""
+    """The validated public key line of a file (read at most 16 KiB)."""
     try:
-        text = path.read_text(encoding="utf-8")
+        # O_NONBLOCK: a FIFO with no writer must not hang the open.
+        handle = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            raw = os.read(handle, MAX_PUBLIC_KEY_BYTES + 1)
+        finally:
+            os.close(handle)
     except OSError as exc:
         raise SetupError(f"the public key file cannot be read: {path}") from exc
+    if len(raw) > MAX_PUBLIC_KEY_BYTES:
+        raise SetupError("the public key file is too large")
+    try:
+        text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise SetupError("the public key file is not UTF-8") from exc
     return validate_public_key(text)

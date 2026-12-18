@@ -1,6 +1,6 @@
 """ADR-010: the live checks of every manifest control a plan touches must run.
 
-The pure module under test is ``newton_mcp.touched``.  The MCP server
+The pure module under test is ``newton_mcp.openwrt.touched``.  The MCP server
 integration is here too: ``newton_plan_change`` derives touched entries
 from the batch alone before the plan, then again from the router diff
 after parse_plan (the diff-only case aborts the staged session and
@@ -37,7 +37,7 @@ from exhelp import explained
 
 import newton_mcp.probes as probes
 import newton_mcp.server as server
-import newton_mcp.touched as touched
+import newton_mcp.openwrt.touched as touched
 
 
 SID = "0123456789abcdef0123456789abcdef"

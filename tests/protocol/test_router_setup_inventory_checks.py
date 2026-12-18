@@ -103,6 +103,11 @@ def _inventory_file_refusal_messages():
         # refusal tests, not by this verbatim comparison.
         if prefix.startswith("inventory file cannot be inspected"):
             continue
+        # lstat raises ValueError only for a path with a NUL byte; the
+        # scripts take the path from argv, which cannot carry one, so the
+        # scripts have no such branch to match.
+        if prefix == "inventory file path is not valid":
+            continue
         messages.append(prefix)
     return tuple(messages)
 

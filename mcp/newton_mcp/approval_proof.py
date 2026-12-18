@@ -287,7 +287,7 @@ def load_totp(device: str) -> dict[str, Any] | None:
         return None
     try:
         record = json.loads(raw)
-    except (json.JSONDecodeError, ValueError):
+    except (ValueError, RecursionError):
         return None
     if not isinstance(record, dict):
         return None
@@ -453,8 +453,16 @@ def verify_passphrase(device: str, passphrase: str) -> tuple[str, str | None]:
 # --- the lockout ------------------------------------------------------------
 
 
+def lockout_path(device: str) -> Path:
+    """Where the lockout record of *device* lives."""
+    return _lockout_path(device)
+
+
 def _lockout_path(device: str) -> Path:
     return approve.state_dir() / "lockout" / f"{device}.json"
+
+
+_MAX_COUNT = 1_000_000
 
 
 def _load_lockout(device: str) -> tuple[dict[str, Any] | None, bool]:
@@ -472,20 +480,33 @@ def _load_lockout(device: str) -> tuple[dict[str, Any] | None, bool]:
         return (None, True)
     try:
         record = json.loads(raw)
-    except (json.JSONDecodeError, ValueError):
+    except (ValueError, RecursionError):
         return (None, True)
     if not isinstance(record, dict):
         return (None, True)
     misses = record.get("misses")
     locks = record.get("locks")
     until = record.get("until")
-    if isinstance(misses, bool) or not isinstance(misses, int) or misses < 0:
+    # a count past _MAX_COUNT is a damaged file: no owner reaches it, and a
+    # count of thousands of digits could not be written back
+    if isinstance(misses, bool) or not isinstance(misses, int) or not 0 <= misses <= _MAX_COUNT:
         return (None, True)
-    if isinstance(locks, bool) or not isinstance(locks, int) or locks < 0:
+    if isinstance(locks, bool) or not isinstance(locks, int) or not 0 <= locks <= _MAX_COUNT:
         return (None, True)
     if isinstance(until, bool) or not isinstance(until, (int, float)):
         return (None, True)
-    return ({"misses": misses, "locks": locks, "until": float(until)}, False)
+    try:
+        deadline = float(until)
+    except OverflowError:
+        return (None, True)
+    if not math.isfinite(deadline):
+        return (None, True)
+    loaded: dict[str, Any] = {"misses": misses, "locks": locks, "until": deadline}
+    if record.get("replaced") is True:
+        # written by lock_state over a record it could not read: no wrong
+        # answer was given for this lock
+        loaded["replaced"] = True
+    return (loaded, False)
 
 
 def _write_lockout(device: str, record: dict[str, Any]) -> None:
@@ -501,21 +522,32 @@ def lock_remaining(device: str, now: float | None = None) -> int:
     not hand out a free attempt.  The record is rewritten with a real
     deadline so the next call sees the same lock.
     """
+    return lock_state(device, now)[0]
+
+
+def lock_state(device: str, now: float | None = None) -> tuple[int, bool]:
+    """``lock_remaining``, and whether the lock is a replaced record.
+
+    The second element is True while the lock is one that replaced a
+    record that could not be read (marked ``replaced`` on disk, until a
+    wrong answer is counted on top of it): no wrong answer was given, and
+    the owner is told so.
+    """
     _check_device(device)
     moment = time.time() if now is None else float(now)
     record, unreadable = _load_lockout(device)
     if unreadable:
         _write_lockout(
             device,
-            {"misses": 0, "locks": 1, "until": moment + LOCK_BASE_S},
+            {"misses": 0, "locks": 1, "until": moment + LOCK_BASE_S, "replaced": True},
         )
-        return LOCK_BASE_S
+        return LOCK_BASE_S, True
     if record is None:
-        return 0
+        return 0, False
     remaining = record["until"] - moment
     if remaining <= 0:
-        return 0
-    return math.ceil(remaining)
+        return 0, False
+    return math.ceil(remaining), bool(record.get("replaced"))
 
 
 def record_failure(device: str, now: float | None = None) -> int:
@@ -551,13 +583,15 @@ def _record_failure_unlocked(device: str, now: float | None) -> int:
         return LOCK_BASE_S
     if record is None:
         record = {"misses": 0, "locks": 0, "until": 0.0}
+    # a wrong answer is counted now: the lock is no longer only a replaced record
+    record.pop("replaced", None)
     locked = record["until"] > moment
     record["misses"] += 1
     if record["misses"] >= LOCK_FREE_MISSES:
         record["locks"] += 1
         record["misses"] = 0
         if not locked:
-            window = min(LOCK_BASE_S * 2 ** (record["locks"] - 1), LOCK_MAX_S)
+            window = min(LOCK_BASE_S * 2 ** min(record["locks"] - 1, 32), LOCK_MAX_S)
             record["until"] = moment + window
     _write_lockout(device, record)
     return lock_remaining(device, now=moment)

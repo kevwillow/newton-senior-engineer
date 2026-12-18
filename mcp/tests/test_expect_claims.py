@@ -380,7 +380,7 @@ def test_a_count_reason_failure_names_the_claim_in_the_apply_result(env):
 def test_every_tier_batch_plans_with_the_most_claims_of_the_longest_length(env, monkeypatch):
     """B2: no tier batch may be refused for room once the explanation has MAX_CLAIMS claims."""
     from exhelp import tier_explained
-    from newton_mcp import tiers
+    from newton_mcp.openwrt import tiers
 
     monkeypatch.setattr(
         server.NewtonService, "read", release_answers.fake_read(),
@@ -408,7 +408,7 @@ def test_every_tier_batch_plans_with_the_most_claims_of_the_longest_length(env, 
 
 
 def test_tier_batch_counts_with_room_for_the_claims():
-    from newton_mcp import tiers
+    from newton_mcp.openwrt import tiers
 
     counts = {t: len(tiers.split_tier(t)["batches"]) for t in tiers.TIER_NAMES}
     assert counts == {"standard": 1, "hardened": 2, "lockdown": 2}

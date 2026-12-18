@@ -537,15 +537,20 @@ class SshCliRunner:
                 raise
 
         try:
-            process: subprocess.Popen[bytes] = subprocess.Popen(
-                argv,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                start_new_session=True,
-                env=env,
-                close_fds=True,
-            )
+            try:
+                process: subprocess.Popen[bytes] = subprocess.Popen(
+                    argv,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    start_new_session=True,
+                    env=env,
+                    close_fds=True,
+                )
+            except OSError as exc:
+                raise RunnerRefused(
+                    f"{target.name}: refused: ssh could not be started"
+                ) from exc
             deadline = time.monotonic() + min(getter.timeout_s, HARD_TIMEOUT_S)
             stdout_raw, stderr_raw, stdout_truncated, timed_out = _read_and_wait(
                 process, deadline, getter.max_bytes

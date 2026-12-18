@@ -1,6 +1,6 @@
 """The undo planner.
 
-``newton_mcp.undo_plan`` decides whether a confirmed change may be undone,
+``newton_mcp.openwrt.undo_plan`` decides whether a confirmed change may be undone,
 builds the ``uci batch`` that puts the router back the way it was, and writes
 the explanation the owner reads next to it.
 
@@ -28,12 +28,12 @@ from exhelp import record_fields_display
 
 import newton_mcp.change_receipt as cr
 import newton_mcp.explanation as _explanation
-import newton_mcp.undo as undo
-import newton_mcp.undo_plan as undo_plan
+import newton_mcp.openwrt.undo as undo
+import newton_mcp.openwrt.undo_plan as undo_plan
 from newton_mcp.plan import compute_plan_hash
 from newton_mcp.policy import classify, parse_diff_line
 from newton_mcp.server import Device
-from newton_mcp.undo_plan import (
+from newton_mcp.openwrt.undo_plan import (
     UndoDraft,
     UndoRefused,
     draft_undo,

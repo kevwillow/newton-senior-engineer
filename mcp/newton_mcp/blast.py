@@ -265,7 +265,10 @@ def interface_state(text: str) -> dict[str, dict[str, Any]]:
                     continue
                 if isinstance(net, family):
                     bucket.append(net)
-        for assign in entry.get("ipv6-prefix-assignment") or []:
+        assigns = entry.get("ipv6-prefix-assignment") or []
+        if not isinstance(assigns, list):
+            raise ValueError("not an interface dump")
+        for assign in assigns:
             # the prefix the router hands out on this interface (where a ULA client sits); route_guard reads it too
             if isinstance(assign, Mapping) and isinstance(assign.get("address"), str) \
                     and isinstance(assign.get("mask"), int) and not isinstance(assign.get("mask"), bool):

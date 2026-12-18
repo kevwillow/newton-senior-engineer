@@ -31,7 +31,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from newton_mcp import owner_records
+from newton_mcp.openwrt import owner_records
 from newton_mcp import server as _server
 
 from test_noinstall_apply import (

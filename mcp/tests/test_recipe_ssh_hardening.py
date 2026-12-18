@@ -35,10 +35,10 @@ from exhelp import explained
 
 import newton_mcp.server as server
 
-from newton_mcp import noinstall_checks
+from newton_mcp.openwrt import noinstall_checks
 from newton_mcp import probes
 from newton_mcp import recipes as recipes_mod
-from newton_mcp import touched
+from newton_mcp.openwrt import touched
 from newton_mcp.recipes import RecipeError
 import release_answers
 

@@ -19,14 +19,15 @@ and ``owner_answers``); no router is contacted.
 
 from __future__ import annotations
 
+import copy
 import shlex
 
 import pytest
 
-from newton_mcp import owner_ops
-from newton_mcp import undo
-from newton_mcp.owner_backup import Backup
-from newton_mcp.owner_ops import OwnerOp, OwnerScriptError
+from newton_mcp.openwrt import owner_ops
+from newton_mcp.openwrt import undo
+from newton_mcp.openwrt.owner_backup import Backup
+from newton_mcp.openwrt.owner_ops import OwnerOp, OwnerScriptError
 from newton_mcp.server import Device
 from noinstall_answers import data
 from owner_answers import data as firewall_data
@@ -647,6 +648,48 @@ def test_the_inverse_restores_a_deleted_option() -> None:
     assert _same_state(restored, before)
 
 
+def test_the_restore_of_a_deleted_named_section_keeps_its_name() -> None:
+    """network.lab and dhcp.lab are known by name: the restore uses it."""
+    backup = _backup(sid="0123456789abcdef0123456789abcdef")
+    for config, name, kind in (("network", "lab", "interface"), ("dhcp", "lab", "dhcp")):
+        ops = owner_ops.parse_batch(f"delete {config}.{name}", backup, _device())
+        inverse = owner_ops.inverse_ops(ops, backup)
+        assert inverse[0] == OwnerOp("set", config, name, None, None, kind)
+        assert {op.section for op in inverse} == {name}
+        assert not any("newton_r_" in op.section for op in inverse)
+        assert inverse[-1].verb == "reorder"
+
+
+def test_the_restore_of_a_deleted_section_with_a_capital_in_its_name_keeps_it() -> None:
+    backup = _backup(sid="0123456789abcdef0123456789abcdef")
+    entry = copy.deepcopy(backup.configs["network"]["lab"])
+    entry[".name"] = "Guest"
+    backup.configs["network"]["Guest"] = entry
+    ops = owner_ops.parse_batch("delete network.Guest", backup, _device())
+    inverse = owner_ops.inverse_ops(ops, backup)
+    assert inverse[0] == OwnerOp("set", "network", "Guest", None, None, "interface")
+    assert {op.section for op in inverse} == {"Guest"}
+    assert not any("newton_r_" in line for line in owner_ops.batch_lines(inverse))
+
+
+def test_a_named_section_the_restore_cannot_name_is_refused_at_the_delete() -> None:
+    backup = _backup(sid="0123456789abcdef0123456789abcdef")
+    entry = copy.deepcopy(backup.configs["network"]["lab"])
+    entry[".name"] = "wg-home"
+    backup.configs["network"]["wg-home"] = entry
+    with pytest.raises(owner_ops.OwnerScriptError, match="cannot give it back"):
+        owner_ops.parse_batch("delete network.wg-home", backup, _device())
+
+
+def test_the_restore_of_a_deleted_named_section_round_trips_with_its_name() -> None:
+    values = data("uci.get.network")["values"]
+    before, restored = _round_trip(
+        "network", values, None, [OwnerOp("delete", "network", "lab", None, None, None)]
+    )
+    assert _same_state(restored, before)
+    assert [item.name for item in restored] == [item.name for item in before]
+
+
 def test_the_inverse_restores_a_deleted_section_apart_from_its_name() -> None:
     values = firewall_data("uci.get.firewall")["values"]
     before, restored = _round_trip(
@@ -1011,17 +1054,18 @@ def test_the_expected_values_of_a_deleted_section_hold_no_options() -> None:
 
 
 def test_the_restore_of_a_deleted_section_does_not_set_on_it() -> None:
-    """The restore re-creates the section under a new name.
+    """The restore re-creates an anonymous section under a new name.
 
     It must not also set an option on the section that is gone: uci
     refuses that, and the restore would die on the router.
     """
     backup = _backup()
+    gone = "cfg0592bd"
     ops = owner_ops.parse_batch(
         "\n".join(
             [
-                _line("set", "dhcp.lan.limit", "250"),
-                "delete dhcp.lan",
+                _line("set", f"firewall.{gone}.dest_port", "69"),
+                f"delete firewall.{gone}",
             ]
         ),
         backup,
@@ -1029,12 +1073,12 @@ def test_the_restore_of_a_deleted_section_does_not_set_on_it() -> None:
     )
     inverse = owner_ops.inverse_ops(ops, backup)
     for op in inverse:
-        assert op.section != "lan" or op.option is None, op
+        assert op.section != gone, op
     # the section itself comes back, under a new name, with its old value
-    restored = [op for op in inverse if op.type == "dhcp"]
+    restored = [op for op in inverse if op.type == "rule"]
     assert restored, inverse
     assert any(
-        op.verb == "set" and op.option == "limit" and op.value == "150"
+        op.verb == "set" and op.option == "dest_port" and op.value == "68"
         for op in inverse
     ), inverse
 

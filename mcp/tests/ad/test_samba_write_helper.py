@@ -1625,6 +1625,10 @@ def _mutations(case: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
     mutate("a risk that is not one", risk="low")
     mutate("a window that is too small", window=119)
     mutate("a window that is too large", window=1801)
+    # the edges the helper must ACCEPT, as write.ps1's parity cases do
+    mutate("a window at the least", window=120)
+    mutate("a window at the most", window=1800)
+    mutate("an approval at the widest", exp=NBF + 1800)
     mutate("a window that is text", window="600")
     mutate("a window that is a bool", window=True)
     mutate("an approval that is not ten digits", nbf=180000000)
@@ -1780,6 +1784,21 @@ def test_the_helper_and_the_core_agree_on_every_request(dc: Dc) -> None:
                 assert dc.helper.digest(helper_parsed) == (
                     core_request.digest(core_parsed)
                 ), label
+
+
+def test_the_helper_accepts_the_edges_of_the_window(dc: Dc) -> None:
+    """Phase 3 U1: the edge cases above are accepted, not two refusals that
+    happen to agree (an unlock has its own fixed window of 120)."""
+    edges = ("a window at the least", "a window at the most", "an approval at the widest")
+    seen = 0
+    for label, raw in _generated_requests():
+        name, _, edge = label.partition(": ")
+        if edge not in edges or name.startswith("unlock") and edge != edges[2]:
+            continue
+        seen += 1
+        assert _core_code(raw)[0] is None, label
+        assert _helper_code(dc, raw)[0] is None, label
+    assert seen >= len(edges)
 
 
 def test_the_helper_and_the_core_agree_on_the_verb_rules(dc: Dc) -> None:

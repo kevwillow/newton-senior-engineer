@@ -32,7 +32,7 @@ from pathlib import Path
 
 import pytest
 
-from newton_mcp import client_checks as cc
+from newton_mcp.openwrt import client_checks as cc
 from newton_mcp import inventory_file
 from newton_mcp import net_rules as nr
 

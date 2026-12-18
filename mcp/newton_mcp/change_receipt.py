@@ -25,7 +25,7 @@ from typing import Any
 from . import explanation as _explanation
 from . import receipts as _receipts
 from . import redact as _redact
-from .client_checks import CLIENT_KINDS
+from .openwrt.client_checks import CLIENT_KINDS
 
 
 # "kept" is the owner-script run whose window closed with the change on
@@ -166,7 +166,7 @@ def _approval_text(state: Path, record: dict[str, Any], sid: str) -> str:
         path = approvals / f"{sid}.{suffix}"
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             continue
         if not isinstance(data, dict):
             continue
@@ -452,7 +452,7 @@ def _no_install_backup(record: dict[str, Any], kind: str) -> list[str]:
 
 def _owner_run(device: str, sid: str) -> str:
     """The command that runs one owner script (the plan's own words)."""
-    from . import owner_flow
+    from .openwrt import owner_flow
 
     return owner_flow.next_step(device, sid)
 
@@ -496,7 +496,10 @@ def _no_install_undo(record: dict[str, Any], kind: str, outcome: str) -> str:
 def _load_record(state: Path, sid: str) -> dict[str, Any]:
     if not _SID_RE.fullmatch(sid):
         raise ValueError("bad session id")
-    data = json.loads((state / "plans" / f"{sid}.json").read_text(encoding="utf-8"))
+    try:
+        data = json.loads((state / "plans" / f"{sid}.json").read_text(encoding="utf-8"))
+    except RecursionError:
+        raise ValueError("bad plan record") from None
     if not isinstance(data, dict):
         raise ValueError("bad plan record")
     return data

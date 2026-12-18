@@ -39,12 +39,12 @@ import pytest
 from newton_mcp import approve
 from newton_mcp import envelope
 from newton_mcp import explanation as _explanation
-from newton_mcp import owner_backup
-from newton_mcp import owner_flow
-from newton_mcp import owner_script
+from newton_mcp.openwrt import owner_backup
+from newton_mcp.openwrt import owner_flow
+from newton_mcp.openwrt import owner_script
 from newton_mcp import plan as _plan
 from newton_mcp.adapters.openwrt_rpcd import RpcdCallFailed
-from newton_mcp.owner_flow import OwnerFlowError
+from newton_mcp.openwrt.owner_flow import OwnerFlowError
 from newton_mcp.server import Device
 
 import noinstall_answers
@@ -527,7 +527,7 @@ def test_a_swapped_script_breaks_the_digest(tmp_path: Path) -> None:
     script = state / "owner-scripts" / result["session_id"] / "script.sh"
     script.write_bytes(script.read_bytes().replace(b"150", b"151"))
     record = _record(state, result["session_id"])
-    from newton_mcp import owner_script as _os
+    from newton_mcp.openwrt import owner_script as _os
 
     assert _os.script_sha256(script.read_bytes()) != record["script_sha256"]
 
@@ -887,3 +887,30 @@ def test_a_client_claim_is_listed_as_not_verified(tmp_path: Path) -> None:
     )
     listed = [item for item in result["not_verified"] if "client_dns" in item]
     assert listed, result["not_verified"]
+
+
+UCI_FORM = (
+    "uci set dhcp.laptop=host\n"
+    "uci set dhcp.laptop.ip='10.109.0.55'\n"
+    "uci commit dhcp\n"
+)
+
+
+def test_a_batch_in_the_uci_command_form_is_refused_with_the_form_to_use() -> None:
+    """Lines that start with `uci` get a refusal that names the problem."""
+    for batch in (UCI_FORM, "set dhcp.a=host\nuci set dhcp.a.ip='10.109.0.55'\n"):
+        with pytest.raises(OwnerFlowError) as excinfo:
+            owner_flow.configs_of(batch)
+        text = str(excinfo.value)
+        assert "uci" in text
+        assert "set CFG.SECTION.OPTION=VALUE" in text
+        assert "empty" not in text
+
+
+def test_a_batch_with_no_change_line_at_all_names_the_form_to_use() -> None:
+    with pytest.raises(OwnerFlowError) as excinfo:
+        owner_flow.configs_of('{"dhcp": {"laptop": {"ip": "10.109.0.55"}}}')
+    assert "set CFG.SECTION.OPTION=VALUE" in str(excinfo.value)
+    with pytest.raises(OwnerFlowError) as excinfo:
+        owner_flow.configs_of("\n# only a comment\n")
+    assert "empty" in str(excinfo.value)

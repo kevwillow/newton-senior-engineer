@@ -336,7 +336,7 @@ class _Runner:
         try:
             path = _approve.build_stage_approval_path(self.plan_id, stage)
             record = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
         if not isinstance(record, dict) or record.get("kind") != "stage":
             return None
@@ -1122,7 +1122,7 @@ def run_build(
         try:
             loaded = _config.load_config()
         except _config.BuildConfigError as exc:
-            return {"plan_id": plan_id, "state": STOPPED, "reason": "no_build_config", "detail": str(exc)}
+            return {"plan_id": plan_id, "state": STOPPED, "reason": "no_build_config", "detail": f"{exc} ({_config.config_path()})"}
         transport = transport or _config.build_transport(loaded)
         adapters = adapters or _config.build_adapters(loaded, transport=transport)
         if acceptance is None:

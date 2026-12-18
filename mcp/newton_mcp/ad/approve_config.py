@@ -184,6 +184,6 @@ def load_config(path: Path | None = None) -> ApproveConfig:
         ) from None
     try:
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError, RecursionError):
         raise ApproveConfigError("the approve config is not TOML") from None
     return parse_config(raw)

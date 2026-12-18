@@ -16,6 +16,7 @@ import harness
 import pytest
 
 from newton_mcp import approve
+from newton_mcp.approve import ad_change as approve_change
 from newton_mcp.ad.write import plan as ad_plan, request, store
 
 
@@ -74,7 +75,7 @@ def _approve(
     if confirmation is None:
         confirmation = f"approve {plan_id[:8]}"
     monkeypatch.setattr(
-        approve, "_getpass", lambda prompt: passphrase, raising=True
+        approve_change, "_getpass", lambda prompt: passphrase, raising=True
     )
     monkeypatch.setattr(
         "sys.stdin", io.StringIO(confirmation + "\n"), raising=True
@@ -340,6 +341,27 @@ def test_a_wrong_passphrase_is_refused(
     assert not store.approval_path(str(planned["plan_id"])).exists()
 
 
+def test_a_passphrase_that_is_not_valid_text_is_refused_without_its_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A passphrase holding a byte that is not UTF-8 (a lone surrogate
+    from the terminal) is refused with a fixed text: the refusal never
+    names the byte or where it stood (CodeQL #23/#802)."""
+    lab = harness.Lab()
+    lab.add_user(uac=4260352)
+    planned = _make_plan(lab)
+    _write_fingerprint(harness.DOMAIN)
+    undecodable = "horse\udcffstaple"
+
+    ok, refusal = _approve(
+        str(planned["plan_id"]), monkeypatch, passphrase=undecodable
+    )
+
+    assert not ok
+    assert refusal == "approval passphrase cannot be used; approval not created"
+    assert not store.approval_path(str(planned["plan_id"])).exists()
+
+
 def test_a_missing_fingerprint_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -431,7 +453,7 @@ def test_an_unknown_fingerprint_answer_never_approves(
     lab.add_user(uac=4260352)
     planned = _make_plan(lab)
     _write_fingerprint(harness.DOMAIN)
-    monkeypatch.setattr(approve, "check_approval_fingerprint", lambda path, fp: "unexpected")
+    monkeypatch.setattr(approve_change, "check_approval_fingerprint", lambda path, fp: "unexpected")
 
     ok, refusal = _approve(str(planned["plan_id"]), monkeypatch)
 
@@ -465,7 +487,7 @@ def test_the_command_is_the_ad_change_one(
     lab.add_user(uac=4260352)
     planned = _make_plan(lab)
     _write_fingerprint(harness.DOMAIN)
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: PASSPHRASE, raising=True)
+    monkeypatch.setattr(approve_change, "_getpass", lambda prompt: PASSPHRASE, raising=True)
     monkeypatch.setattr("sys.stdin", io.StringIO(f"approve {str(planned['plan_id'])[:8]}\n"), raising=True)
     monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=True)
 
@@ -492,15 +514,14 @@ def test_the_ad_tools_name_the_installed_approve_command() -> None:
     the owner's own sudo, as the newton user."""
     import asyncio
 
-    from mcp.shared.memory import create_connected_server_and_client_session
+    from mcp_client import connected_client
 
     from newton_mcp import server
 
     async def listed():
-        async with create_connected_server_and_client_session(
-            server.mcp._mcp_server
+        async with connected_client(
+            server.mcp
         ) as session:
-            await session.initialize()
             return await session.list_tools()
 
     tools = {tool.name: tool for tool in asyncio.run(listed()).tools}
@@ -550,7 +571,7 @@ def test_ctrl_c_at_the_confirmation_creates_no_approval(
         def readline(self, *args: object) -> str:
             raise KeyboardInterrupt
 
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: pytest.fail("no passphrase"))
+    monkeypatch.setattr(approve_change, "_getpass", lambda prompt: pytest.fail("no passphrase"))
     monkeypatch.setattr("sys.stdin", Interrupted())
     ok, refusal = approve.approve_ad_change(
         str(planned["plan_id"]), now=datetime(2027, 1, 1, tzinfo=timezone.utc)

@@ -12,7 +12,7 @@ Each defect is a tuple:
 `path` is the file the defect lives in, relative to the repo root.
 """
 
-W = "mcp/newton_mcp/wifiscan.py"
+W = "mcp/newton_mcp/openwrt/wifiscan.py"
 S = "mcp/newton_mcp/scans.py"
 
 LOOKALIKE = "mcp/tests/test_wifi_lookalike.py"

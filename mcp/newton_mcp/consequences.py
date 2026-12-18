@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-from . import touched
+from .openwrt import touched
 
 
 Fact = touched._Requirement

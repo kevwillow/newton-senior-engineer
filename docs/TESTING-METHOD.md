@@ -13,7 +13,7 @@ kinds of failure. Together they are the gate.
 |---|---|---|
 | Unit (per component) | `mcp/tests/` (`test_installed_layout.py`, `test_apply_check.py`, `test_approval_crypto.py`, `test_redact.py`, `test_probes_host.py`, ...), `tests/profiles/`, `tests/protocol/`, `tests/serial/` | `mcp/.venv/bin/python -m pytest <test>/ -q` |
 | On-router programs | `device/openwrt/newton-router/tests/` (the `newton-router` grammar, txn, probes, seal, confirm, abort), `device/openwrt/newton-guard/tests/` (the guard) | `mcp/.venv/bin/python -m pytest device/openwrt/newton-router/tests -q`; same for the guard |
-| Live lab | `lab/newton-lab-test.py` reads `lab/lab.toml` and every `lab/scenarios/*.toml` and `lab/scenarios/openwrt/*.toml` | `python3 lab/newton-lab-test.py --list` (no lab); `python3 lab/newton-lab-test.py --only <name>` (touches the real virtual lab) |
+| Live lab | `lab/newton-lab-test.py` reads `lab/lab.toml` and the `*.toml` files of one scenario directory (`--scenarios`, default `lab/scenarios`; pass `lab/scenarios/openwrt` and the other groups by name) | `python3 lab/newton-lab-test.py --list` (no lab); `python3 lab/newton-lab-test.py --only <name>` (touches the real virtual lab) |
 
 `lab/lab.toml` is the lab's own file with the live values, kept out of every published copy of
 Newton: it names the hypervisor, the lab VMs and the key and token files.

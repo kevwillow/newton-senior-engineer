@@ -56,7 +56,7 @@ for _p in (str(_MCP_DIR),):
         sys.path.insert(0, _p)
 
 import newton_mcp.probes as mcp_probes  # noqa: E402
-import newton_mcp.tiers as mcp_tiers  # noqa: E402
+import newton_mcp.openwrt.tiers as mcp_tiers  # noqa: E402
 
 # Load the runner the same way the conftest does.  Doing it again here
 # is cheap and lets this file be run on its own (not just via pytest).

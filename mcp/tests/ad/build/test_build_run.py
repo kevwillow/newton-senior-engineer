@@ -31,6 +31,7 @@ import pytest
 
 from fake_build_helper import Clock, FakeHelper, FakeTransport  # type: ignore[import-not-found]
 from newton_mcp import approve
+from newton_mcp.approve import ad_build as approve_build
 from newton_mcp.ad.build import checkpoint as build_checkpoint
 from newton_mcp.ad.build import plan
 from newton_mcp.ad.build import run as build_run
@@ -124,7 +125,7 @@ class Build:
         path = approve.build_plan_path(PLAN_ID)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(self.built), encoding="utf-8")
-        monkeypatch.setattr(approve, "_getpass", lambda prompt: PASSPHRASE)
+        monkeypatch.setattr(approve_build, "_getpass", lambda prompt: PASSPHRASE)
         monkeypatch.setattr("sys.stdin", io.StringIO(f"approve {PLAN_ID[:8]}\n"))
         assert approve.approve_ad_build(PLAN_ID, now=APPROVED_AT) == 0
         self.keys = {s["device"]: approve.derive_k(PASSPHRASE.encode(), s["device"]) for s in self.built["servers"]}
@@ -1708,6 +1709,7 @@ def test_a_call_after_a_failed_save_does_not_run_a_finished_stage_again(
         return real(path, value)
 
     monkeypatch.setattr(approve, "_atomic_write", write)
+    monkeypatch.setattr(approve_build, "_atomic_write", write)
     state = build.drive()
     assert (state["state"], state["reason"]) == ("stopped", "state_write_failed"), state
     assert _runs(build).count(("build1", stage)) == 1

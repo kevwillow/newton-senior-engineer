@@ -25,6 +25,7 @@ from .adapters import platform_redact as _platform_redact
 from .adapters.junos_write import JunosOps
 from .adapters.routeros_write import MIN_WINDOW_S as ROUTEROS_MIN_WINDOW_S
 from .adapters.routeros_write import RouterosOps
+from .adapters.ssh_cli import RunnerRefused
 from .adapters.vendor_ssh import SshSessionRunner
 from .adapters.vendor_write import LintError, VyosOps, minutes_for
 from .plan import compute_plan_hash
@@ -129,6 +130,8 @@ def plan(
         _raise(str(exc))
     except LintError as exc:
         _raise(str(exc))
+    except RunnerRefused as exc:
+        _raise(str(exc))
 
     probes = list(staged.probes) + _explanation.claim_probes(
         stored_explanation, device.platform
@@ -225,7 +228,7 @@ def _validated_record(
     record_path = svc.state / "plans" / f"{session_id}.json"
     try:
         value = json.loads(record_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError, ValueError, RecursionError):
         _raise("no plan record for this device and session")
     if not isinstance(value, dict):
         _raise("plan record was modified or is invalid; plan again")
@@ -313,6 +316,14 @@ class _TrackingOps:
         return self._ops.apply(run, statements, timeout_s)
 
 
+# Said after the refusal only when the apply was entered: before it,
+# no change session was sent, so nothing is on the device.
+_ARMED_REVERT_NOTE = (
+    "The change may be on the device with its revert armed: "
+    "read newton_change_status before anything else."
+)
+
+
 def _failed_claim(
     outcome: ApplyOutcome,
     explanation: dict[str, Any],
@@ -354,6 +365,13 @@ def apply(
             record,
             [],
         )
+    except RunnerRefused as exc:
+        message = str(exc)
+        if reached[0]:
+            # the apply was entered, so the change may already be on the
+            # device with its own revert armed: the owner reads the state
+            message = f"{message}. {_ARMED_REVERT_NOTE}"
+        _raise(message)
     finally:
         if requires_approval:
             svc.settle_approval(session_id, reached_router=reached[0])
@@ -395,7 +413,7 @@ def _base_hash(svc: NewtonService, session_id: str) -> str | None:
         value = json.loads(
             (svc.state / "plans" / f"{session_id}.json").read_text(encoding="utf-8")
         )
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(value, dict):
         return None
@@ -466,7 +484,10 @@ def backup(
     name: str,
 ) -> dict[str, Any]:
     """Save a redacted vendor running configuration locally."""
-    snapshot = _ops_for(device.platform).snapshot(_runner(device))
+    try:
+        snapshot = _ops_for(device.platform).snapshot(_runner(device))
+    except RunnerRefused as exc:
+        _raise(str(exc))
     text = _platform_redact.redact(device.platform, snapshot.text)
     backups = svc.state / "backups"
     refusal = _receipts.check_state_write_path(backups, svc.state)

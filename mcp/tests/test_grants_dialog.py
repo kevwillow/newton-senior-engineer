@@ -70,11 +70,7 @@ class _ResponseContext:
         self.delay = delay
         self.messages: list[str] = []
         self.schemas: list[type[Any]] = []
-        self.session = SimpleNamespace(
-            client_params=SimpleNamespace(
-                capabilities=SimpleNamespace(elicitation=capability)
-            )
-        )
+        self.client_capabilities = SimpleNamespace(elicitation=capability)
 
     async def elicit(self, message: str, schema: type[Any]) -> Any:
         self.messages.append(message)

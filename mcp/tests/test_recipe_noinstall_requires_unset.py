@@ -20,8 +20,8 @@ import pytest
 from exhelp import explained
 
 import newton_mcp.server as server
-from newton_mcp import noinstall_flow
-from newton_mcp import noinstall_read
+from newton_mcp.openwrt import noinstall_flow
+from newton_mcp.openwrt import noinstall_read
 from noinstall_answers import answer
 from noinstall_fakes import FakeRouter
 from test_recipe_files import VALUES as SHIPPED_VALUES

@@ -109,7 +109,7 @@ def test_each_tool_leaves_the_event_loop_free(configured_newton, monkeypatch, to
 
     1.6.2 adds newton_ad_recipe_status and newton_ad_abort_recipe, so the pinned set moved.
     """
-    from mcp.shared.memory import create_connected_server_and_client_session
+    from mcp_client import connected_client
 
     loop_ran = threading.Event()
 
@@ -124,8 +124,8 @@ def test_each_tool_leaves_the_event_loop_free(configured_newton, monkeypatch, to
     )
 
     async def run() -> dict:
-        async with create_connected_server_and_client_session(
-            server.mcp._mcp_server
+        async with connected_client(
+            server.mcp
         ) as client:
             call = asyncio.create_task(client.call_tool(tool, TOOL_ARGUMENTS[tool]))
             await asyncio.sleep(0.05)
@@ -143,7 +143,7 @@ def test_each_tool_leaves_the_event_loop_free(configured_newton, monkeypatch, to
 def test_an_abort_finishes_while_a_scan_is_still_running(configured_newton, monkeypatch):
     """A slow scan no longer holds an abort of a held change behind it: the
     scan ends only after the abort has answered."""
-    from mcp.shared.memory import create_connected_server_and_client_session
+    from mcp_client import connected_client
 
     abort_done = threading.Event()
 
@@ -157,8 +157,8 @@ def test_an_abort_finishes_while_a_scan_is_still_running(configured_newton, monk
     monkeypatch.setattr(server, "call_tool", fake_call_tool)
 
     async def run() -> tuple[dict, dict]:
-        async with create_connected_server_and_client_session(
-            server.mcp._mcp_server
+        async with connected_client(
+            server.mcp
         ) as client:
             scan = asyncio.create_task(
                 client.call_tool("newton_run_scan", TOOL_ARGUMENTS["newton_run_scan"])

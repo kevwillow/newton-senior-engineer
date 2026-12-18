@@ -1,6 +1,6 @@
 """MCP tools that expose the tier splitter.
 
-The ``newton_mcp.tiers`` module does not touch the network; it just
+The ``newton_mcp.openwrt.tiers`` module does not touch the network; it just
 reads the generated ``<tier>.uci`` files next to the manifest,
 classifies blocks and partitions the non-skipped ones into probe-safe
 batches.  R2 wires those batches to the MCP server through two read-side
@@ -43,7 +43,7 @@ from exhelp import tier_explained
 
 import newton_mcp.probes as probes
 import newton_mcp.server as server
-import newton_mcp.tiers as tiers
+import newton_mcp.openwrt.tiers as tiers
 from newton_mcp.server import NewtonError
 import release_answers
 
@@ -130,13 +130,12 @@ def test_tool_names_never_named_approve_profile_or_break_glass():
 
 def test_live_list_tools_equals_tool_names():
     """The MCP in-memory client lists exactly the tools in TOOL_NAMES."""
-    from mcp.shared.memory import create_connected_server_and_client_session
+    from mcp_client import connected_client
 
     async def listed():
-        async with create_connected_server_and_client_session(
-            server.mcp._mcp_server
+        async with connected_client(
+            server.mcp
         ) as session:
-            await session.initialize()
             return await session.list_tools()
 
     response = asyncio.run(listed())
@@ -154,13 +153,12 @@ def test_tier_tool_descriptions_explain_that_placeholders_want_uci_section_ids()
     value (``wan``).  Both ``newton_list_tiers`` and ``newton_plan_tier``
     must say so plainly in their tool description so the agent does not
     silently send ``wan`` for ``{fw_wan_zone}``."""
-    from mcp.shared.memory import create_connected_server_and_client_session
+    from mcp_client import connected_client
 
     async def listed():
-        async with create_connected_server_and_client_session(
-            server.mcp._mcp_server
+        async with connected_client(
+            server.mcp
         ) as session:
-            await session.initialize()
             return await session.list_tools()
 
     response = asyncio.run(listed())
@@ -177,18 +175,17 @@ def test_newton_plan_tier_schema_is_typed_tier_enum_with_no_path_or_file_arg():
     """``tier`` is a Literal enum of the three tiers (so the schema
     reflects them) and the tool takes NO file/path argument (the MCP
     server resolves the .uci files itself)."""
-    from mcp.shared.memory import create_connected_server_and_client_session
+    from mcp_client import connected_client
 
     async def listed():
-        async with create_connected_server_and_client_session(
-            server.mcp._mcp_server
+        async with connected_client(
+            server.mcp
         ) as session:
-            await session.initialize()
             return await session.list_tools()
 
     response = asyncio.run(listed())
     plan_tool = next(t for t in response.tools if t.name == "newton_plan_tier")
-    properties = plan_tool.inputSchema["properties"]
+    properties = plan_tool.input_schema["properties"]
     assert set(properties) == {"device", "tier", "batch_index", "values", "timeout_s", "explanation", "owner_confirmed_in_chat"}
     assert "path" not in properties
     assert "file" not in properties

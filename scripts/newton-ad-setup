@@ -38,6 +38,10 @@ fi
 
 PYTHONPATH="$ROOT/mcp${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONPATH
+# Do not put the caller's working directory on the import path: the owner
+# runs this from a directory an agent can write to.
+PYTHONSAFEPATH=1
+export PYTHONSAFEPATH
 
 # The write path of 1.4 has its own commands, and its own module.
 case "${1:-}" in

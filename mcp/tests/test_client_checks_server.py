@@ -17,11 +17,12 @@ import pytest
 
 from exhelp import make_explanation, record_fields_display
 
-from newton_mcp import client_checks as cc
+from newton_mcp.openwrt import client_checks as cc
 from newton_mcp import explanation as ex
 from newton_mcp import server
 from newton_mcp.plan import compute_plan_hash
 import release_answers
+from service_source import service_source
 
 
 SID = "fd595e20f2cd6c2b928fe3156f82d5db"
@@ -455,7 +456,7 @@ def test_vc04_03_the_spec_is_removed_after_a_script_timeout(tmp_path, monkeypatc
 
 
 def test_vc04_04_server_has_one_local_check_assignment_from_local_check_string():
-    source = Path(server.__file__).read_text(encoding="utf-8")
+    source = service_source()
     assignments = re.findall(
         r"(?m)^\s*extra_env\[\"OWRT_LOCAL_CHECK\"\]\s*=\s*(.+)$",
         source,

@@ -264,7 +264,7 @@ def parse_baseline(text: str, version: str) -> Baseline:
     """A baseline from the text of its file, checked."""
     try:
         data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as error:
+    except (tomllib.TOMLDecodeError, ValueError, RecursionError) as error:
         raise BaselineRefused("bad_entry", "the baseline file is not TOML") from error
     if set(data) != {"version", "gpos", "settings"}:
         raise BaselineRefused("bad_entry", "the baseline file holds an unknown table")

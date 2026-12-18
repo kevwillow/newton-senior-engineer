@@ -66,3 +66,33 @@ def test_output_that_cannot_be_redacted_is_never_returned(symlinked_state, monke
     result = server.newton_read("quasar", "uptime")
     assert result == {"error": REFUSAL}
     assert "synthetic-call-text" not in str(result)
+
+
+def test_an_unexpected_failure_under_an_unsafe_state_directory_names_it(
+    symlinked_state, monkeypatch
+):
+    """A planner that redacts while it validates raises RuntimeError, not NewtonError."""
+
+    def fail(self, device, command):
+        raise RuntimeError("synthetic key load failure")
+
+    monkeypatch.setattr(server.NewtonService, "read", fail)
+    assert server.newton_read("quasar", "uptime") == {"error": REFUSAL}
+
+
+def test_guided_recommend_names_the_unsafe_state_directory(symlinked_state):
+    assert server.newton_guided_recommend() == {"error": REFUSAL}
+
+
+def test_guided_recommend_refusal_under_an_unsafe_state_directory_names_it(
+    symlinked_state, monkeypatch
+):
+    import newton_mcp.guided as _guided
+
+    def fail(answers):
+        raise server.NewtonError("synthetic-call-text")
+
+    monkeypatch.setattr(_guided, "recommend", fail)
+    result = server.newton_guided_recommend({"anything": "x"})
+    assert result == {"error": REFUSAL}
+    assert "synthetic-call-text" not in str(result)

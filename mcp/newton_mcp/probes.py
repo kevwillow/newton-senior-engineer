@@ -347,7 +347,7 @@ def _load_controls(path: Path) -> list[dict[str, Any]]:
         raise _ManifestError(f"manifest not found: {path}")
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, ValueError, tomllib.TOMLDecodeError, RecursionError) as exc:
         raise _ManifestError(f"invalid manifest: {exc}") from exc
     controls = data.get("control", [])
     if not isinstance(controls, list) or not all(isinstance(c, dict) for c in controls):

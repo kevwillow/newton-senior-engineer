@@ -20,8 +20,9 @@ from exhelp import make_explanation, record_fields_display
 import newton_mcp.change_receipt as change_receipt
 import newton_mcp.explanation as explanation
 import newton_mcp.server as server
-import newton_mcp.undo as undo
-import newton_mcp.undo_plan as undo_plan
+import newton_mcp.service.plan as service_plan
+import newton_mcp.openwrt.undo as undo
+import newton_mcp.openwrt.undo_plan as undo_plan
 from newton_mcp.plan import compute_plan_hash
 from newton_mcp.server import NewtonError
 
@@ -376,7 +377,7 @@ def test_un01_plan_undo_passes_committed_values_to_policy(
         seen["deleted_values"] = kwargs.get("deleted_values")
         return real_classify(*args, **kwargs)
 
-    monkeypatch.setattr(server, "classify", capture_classify)
+    monkeypatch.setattr(service_plan, "classify", capture_classify)
 
     server.NewtonService().plan_undo(DEVICE, SID, AGENT, True)
 

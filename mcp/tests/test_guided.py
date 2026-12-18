@@ -44,7 +44,7 @@ import pytest
 import newton_mcp.guided as guided
 import newton_mcp.probes as probes
 import newton_mcp.server as server
-import newton_mcp.tiers as tiers
+import newton_mcp.openwrt.tiers as tiers
 from newton_mcp.server import NewtonError
 
 
@@ -436,13 +436,12 @@ def test_guided_tool_in_tool_names():
 
 
 def test_guided_tool_in_mcp_in_memory_listing():
-    from mcp.shared.memory import create_connected_server_and_client_session
+    from mcp_client import connected_client
 
     async def listed():
-        async with create_connected_server_and_client_session(
-            server.mcp._mcp_server
+        async with connected_client(
+            server.mcp
         ) as session:
-            await session.initialize()
             return await session.list_tools()
 
     response = asyncio.run(listed())
@@ -453,18 +452,17 @@ def test_guided_tool_in_mcp_in_memory_listing():
 def test_guided_tool_input_schema_has_only_optional_answers_no_path_or_command():
     """The guided tool accepts only an optional ``answers`` object.
     It has no path/command/file/device/tier argument."""
-    from mcp.shared.memory import create_connected_server_and_client_session
+    from mcp_client import connected_client
 
     async def listed():
-        async with create_connected_server_and_client_session(
-            server.mcp._mcp_server
+        async with connected_client(
+            server.mcp
         ) as session:
-            await session.initialize()
             return await session.list_tools()
 
     response = asyncio.run(listed())
     tool = next(t for t in response.tools if t.name == "newton_guided_recommend")
-    props = tool.inputSchema["properties"]
+    props = tool.input_schema["properties"]
     assert set(props) == {"answers"}
     # answers is an optional object (type may be 'object' directly or
     # inside an anyOf with 'null').
@@ -479,7 +477,7 @@ def test_guided_tool_input_schema_has_only_optional_answers_no_path_or_command()
                 types.append(t)
         assert "object" in types and "null" in types
     # answers is optional
-    required = tool.inputSchema.get("required", [])
+    required = tool.input_schema.get("required", [])
     assert "answers" not in required
 
 

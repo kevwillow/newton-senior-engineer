@@ -67,6 +67,18 @@ POLL_S = 10.0
 #: the end of the undo window.
 TIMEOUT_S = 120.0
 
+#: What an approval must have left when its change is sent: the budget of
+#: one apply call (the AD recipe reserves the same per step).
+APPLY_RESERVE_S = 150
+
+#: The refusals of an approval outside its window, given on this host
+#: before any DC is contacted (Phase 3 D2); the DC helpers check it too.
+NOT_VALID_YET = "the approval of this change is not valid yet"
+EXPIRED = "the approval of this change has expired; approve it again"
+TOO_LITTLE_TIME = (
+    "the approval of this change has too little time left; approve it again"
+)
+
 #: What the read-back leaves of the undo window: the confirm or abort
 #: session (one transport session) and a margin, so it reaches the DC
 #: before the DC runs its own undo.
@@ -820,6 +832,34 @@ def _load_approval(plan_id: str) -> dict[str, Any]:
     return approval
 
 
+def _wall_now() -> datetime:
+    """This host's clock (the AD tests pin it to the clock of their fake DCs)."""
+    return datetime.now(timezone.utc)
+
+
+def _check_approval_window(
+    approval: Mapping[str, Any], now: datetime | None
+) -> None:
+    """Refuse an approval this host can already tell the DC will refuse.
+
+    A window that is not two whole numbers is left to the contract check
+    of ``_apply_loaded``, which refuses it on this host too; this check
+    only adds an earlier, clearer answer, and the DC helpers still check
+    the window themselves.
+    """
+    nbf, exp = approval["nbf"], approval["exp"]
+    if any(type(value) is not int for value in (nbf, exp)):
+        return
+    # not floored: 149.5 s left is less than the reserve
+    moment = (_wall_now() if now is None else now).timestamp()
+    if moment < nbf:
+        raise WriteError(NOT_VALID_YET)
+    if moment >= exp:
+        raise WriteError(EXPIRED)
+    if exp - moment < APPLY_RESERVE_S:
+        raise WriteError(TOO_LITTLE_TIME)
+
+
 def _request_of(plan: Mapping[str, Any], approval: Mapping[str, Any]) -> dict[str, Any]:
     """The request of the apply: the plan, the window and the token."""
     payload: dict[str, Any] = {
@@ -1149,6 +1189,10 @@ def _apply_change(
     """
     plan = _load_plan(plan_id, domain)
     approval = _load_approval(plan_id)
+    # a plan applied before answers replay from its receipt in
+    # _apply_loaded (a read of this host only), whatever its window says
+    if not _earlier_apply(plan_id, plan)[0]:
+        _check_approval_window(approval, now)
     return _apply_loaded(
         plan_id,
         plan,

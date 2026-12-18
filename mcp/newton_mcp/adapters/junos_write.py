@@ -84,6 +84,7 @@ from .vendor_write import (
     LintError,
     SessionSpec,
     StageResult,
+    capped_int,
     minutes_for,
 )
 
@@ -474,6 +475,18 @@ def parse_pending(text: str) -> bool:
     return any(entry.pending for entry in parse_commit_list(text))
 
 
+def pending_state(text: str) -> str:
+    """"pending", "idle" or "unknown" from one read of the commit list.
+
+    A Junos always lists at least one commit, so a read with no commit
+    entry did not answer: the state is unknown and never idle.
+    """
+    entries = parse_commit_list(text)
+    if not entries:
+        return "unknown"
+    return "pending" if any(entry.pending for entry in entries) else "idle"
+
+
 def parse_committed(text: str) -> bool:
     """True when the device printed the commit text on a line of its own."""
     for line in text.splitlines():
@@ -498,7 +511,7 @@ def _has_rollback_notice(text: str, minutes: int) -> bool:
         match = _ARM_NOTICE_RE.match(stripped)
         if match is None:
             continue
-        if int(match.group(1)) == minutes:
+        if capped_int(match.group(1)) == minutes:
             return True
     return False
 
@@ -556,7 +569,7 @@ def parse_commit_list(text: str) -> list[CommitEntry]:
         if match is not None:
             if header is not None:
                 entries.append(CommitEntry(index, header, tuple(lines)))
-            index = int(match.group("index"))
+            index = capped_int(match.group("index"))
             header = line
             lines = []
         elif header is not None:
@@ -923,7 +936,11 @@ class JunosOps:
             and pending_out.status == "ok"
             and not _refused(pending_out.stdout)
         ):
-            pending = "pending" if parse_pending(pending_out.stdout) else "idle"
+            pending = pending_state(pending_out.stdout)
+        if not text:
+            # a configuration read that holds no configuration did not
+            # answer: it is not an empty configuration with a base hash
+            pending = "unknown"
         return Snapshot(
             text=text,
             base_hash=config_hash(text),
@@ -982,7 +999,7 @@ class JunosOps:
         check = run(pending_command())
         if check.status != "ok":
             return False
-        return not parse_pending(check.stdout)
+        return pending_state(check.stdout) == "idle"
 
     def save(self, run: Run) -> bool:
         """A Junos commits into the saved configuration: there is no save."""
@@ -1020,7 +1037,7 @@ class JunosOps:
         check = run(pending_command())
         if check.status != "ok":
             return False
-        return not parse_pending(check.stdout)
+        return pending_state(check.stdout) == "idle"
 
     def pending(self, run: Run) -> str:
         """Read the state of the armed revert from the commit list.
@@ -1031,7 +1048,7 @@ class JunosOps:
         out = run(pending_command())
         if out.status != "ok" or _refused(out.stdout):
             return "unknown"
-        return "pending" if parse_pending(out.stdout) else "idle"
+        return pending_state(out.stdout)
 
     def probe_ping(self, run: Run, host: str) -> bool:
         """Ping a peer and require the packets to come back."""

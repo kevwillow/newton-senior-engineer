@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 import newton_mcp.approve as approve
+from newton_mcp.approve import proof as approve_proof
 import newton_mcp.server as server
 from newton_mcp.adapters import base, registry
 from newton_mcp.adapters.junos_write import CANDIDATE_COMMAND, JunosOps
@@ -742,7 +743,7 @@ def _run_approve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys,
     (state / "plans" / f"{SID}.json").write_text(json.dumps(record))
     monkeypatch.setenv("NEWTON_STATE_DIR", str(state))
     monkeypatch.setattr(approve.sys, "stdin", TTY("no\n"))
-    monkeypatch.setattr(approve, "_getpass", lambda p: pytest.fail("not reached"))
+    monkeypatch.setattr(approve_proof, "_getpass", lambda p: pytest.fail("not reached"))
     code = approve.main([SID])
     out = capsys.readouterr()
     return code, out.out, out.err

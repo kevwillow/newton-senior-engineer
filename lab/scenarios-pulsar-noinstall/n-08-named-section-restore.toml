@@ -1,0 +1,16 @@
+name = "n-08-named-section-restore"
+description = "No-install: a named DHCP host deleted by an owner script comes back under its own name when the owner runs the restore script."
+target = "pulsar"
+access = "no-install"
+expect = "none"
+
+[[post]]
+device = "local"
+timeout = 1200
+cmd = '{ni_env} {ni_py} -I {ni_shape} n08'
+expect_stdout = '== END fails=0'
+
+[[post]]
+device = "local"
+cmd = '''{pr} 'uci -q get dhcp.ni_h8; echo rc=$?''''
+expect_stdout = '^rc=1$'

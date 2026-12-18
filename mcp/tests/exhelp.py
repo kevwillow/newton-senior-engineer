@@ -83,7 +83,7 @@ def tier_explained(tier: str, batch_index: int = 0, values: dict[str, str] | Non
     If the batch cannot be resolved (a test passing bad values on purpose) the
     call is refused before the explanation matters, so a one-step stand-in is fine.
     """
-    from newton_mcp import tiers
+    from newton_mcp.openwrt import tiers
 
     try:
         info = tiers.split_tier(tier)

@@ -2,9 +2,10 @@
 6 of task 7): where each server's helper login is, and the targets of the
 checkpoint adapters.
 
-The file is ``ad-build.toml`` in Newton's config directory (beside the
-inventory, ``~/.config/newton``; ``NEWTON_AD_BUILD_CONFIG`` names another
-path).  It holds no secret: the ssh keys, the pinned host keys, the
+The file is ``ad-build.toml`` in Newton's config directory
+(``~/.config/newton`` of the user the server runs as, which is
+``/var/lib/newton/.config/newton`` on an installed Newton;
+``NEWTON_AD_BUILD_CONFIG`` names another path).  It holds no secret: the ssh keys, the pinned host keys, the
 Proxmox token secret and its CA are files it names, and the token secret
 is read from its file at each request.  Its schema is exact: an unknown
 key, a value of the wrong type, a relative path or a file another user may
@@ -240,7 +241,7 @@ def load_config(path: Path | None = None) -> BuildConfig:
     _check_file_mode(path)
     try:
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError, RecursionError):
         raise BuildConfigError("the build config is not TOML") from None
     return parse_config(raw)
 

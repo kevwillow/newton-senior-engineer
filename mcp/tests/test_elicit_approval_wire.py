@@ -14,7 +14,7 @@ import logging
 from types import SimpleNamespace
 
 import pytest
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp_client import connected_client
 from mcp.types import ElicitResult
 
 import newton_mcp.elicit_approval as elicit_approval
@@ -34,8 +34,8 @@ from test_elicit_approval import (  # noqa: E402  (tests dir is on sys.path)
 
 def _call(callback):
     async def run():
-        async with create_connected_server_and_client_session(
-            server.mcp._mcp_server, elicitation_callback=callback
+        async with connected_client(
+            server.mcp, elicitation_callback=callback
         ) as client:
             tools = await client.list_tools()
             tool = next(t for t in tools.tools if t.name == "newton_apply_change")
@@ -66,9 +66,9 @@ def test_tool_schema_has_no_approval_or_ctx_parameter(configured_newton):
         return ElicitResult(action="cancel")
 
     tool, _ = _call(never)
-    assert set(tool.inputSchema["properties"]) == {"device", "session_id", "hold"}
-    assert "grant_hours" not in json.dumps(tool.inputSchema).lower()
-    assert "grant" not in json.dumps(tool.inputSchema).lower()
+    assert set(tool.input_schema["properties"]) == {"device", "session_id", "hold"}
+    assert "grant_hours" not in json.dumps(tool.input_schema).lower()
+    assert "grant" not in json.dumps(tool.input_schema).lower()
 
 
 def test_dialog_travels_over_the_wire_and_writes_the_approval(configured_newton):
@@ -78,7 +78,7 @@ def test_dialog_travels_over_the_wire_and_writes_the_approval(configured_newton)
 
     async def answer(context, params):
         seen["message"] = params.message
-        seen["schema"] = params.requestedSchema
+        seen["schema"] = params.requested_schema
         return ElicitResult(
             action="accept", content={"secret": PASSPHRASE, "device_name": DEVICE}
         )

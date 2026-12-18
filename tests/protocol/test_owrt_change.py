@@ -4827,6 +4827,22 @@ def test_corrupt_backup_dies(protocol):
     assert "backup failed or corrupt" in result.stdout
 
 
+def test_backup_stream_over_the_size_cap_dies_and_leaves_no_file(protocol):
+    """The router's backup stream is device output: past the cap the script
+    stops reading, refuses the backup and removes the partial file."""
+    (protocol["root"] / "backup.tar.gz").write_bytes(b"\0" * 5000)
+
+    result = run_script(
+        protocol,
+        ["backup", "root@192.0.2.1"],
+        extra_env={"OWRT_MAX_BACKUP_BYTES": "1000"},
+    )
+
+    assert result.returncode == 1, result.stdout
+    assert "backup is larger than" in result.stdout
+    assert list((protocol["root"] / "backups").glob("*")) == []
+
+
 # --- item 16: catalog failure ---
 
 

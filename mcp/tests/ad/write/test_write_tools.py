@@ -808,13 +808,12 @@ def test_the_ad_write_tool_descriptions_promise_only_the_dcs_of_the_inventory() 
     """
     import asyncio
 
-    from mcp.shared.memory import create_connected_server_and_client_session
+    from mcp_client import connected_client
 
     async def listed() -> Any:
-        async with create_connected_server_and_client_session(
-            server.mcp._mcp_server
+        async with connected_client(
+            server.mcp
         ) as session:
-            await session.initialize()
             return await session.list_tools()
 
     tools = {tool.name: tool for tool in asyncio.run(listed()).tools}

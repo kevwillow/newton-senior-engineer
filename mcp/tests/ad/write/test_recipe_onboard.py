@@ -20,6 +20,8 @@ import harness
 import pytest
 
 from newton_mcp import approve
+from newton_mcp.approve import ad_recipe as approve_recipe
+from newton_mcp.approve import ad_change as approve_change
 from newton_mcp.ad import recipes
 from newton_mcp.ad.write import recipe as ad_recipe
 from newton_mcp.ad.write import recipe_apply
@@ -1961,8 +1963,8 @@ def _approve_recipe(
     path.write_text(
         f"v1 {approve.approval_fingerprint(k_hex)}\n", encoding="ascii"
     )
-    monkeypatch.setattr(approve, "_confirm_typed", lambda expected: None)
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: OWNER_PHRASE)
+    monkeypatch.setattr(approve_recipe, "_confirm_typed", lambda expected: None)
+    monkeypatch.setattr(approve_change, "_getpass", lambda prompt: OWNER_PHRASE)
     return approve.approve_ad_recipe(recipe_id, now=now, send=send)
 
 

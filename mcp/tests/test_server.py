@@ -14,6 +14,7 @@ import release_answers
 
 import newton_mcp.redact as redact_mod
 import newton_mcp.server as server
+import newton_mcp.service.plan as service_plan
 from newton_mcp.plan import canonical_plan_json, compute_plan_hash
 
 
@@ -739,32 +740,30 @@ def test_abort_refusal_text_inside_a_router_line_is_not_trusted(configured, monk
 
 def test_mcp_in_memory_client_lists_exactly_thirteen_tools():
     """Exercise the SDK's in-memory transport rather than an OS socket."""
-    from mcp.shared.memory import create_connected_server_and_client_session
+    from mcp_client import connected_client
     async def listed():
-        async with create_connected_server_and_client_session(server.mcp._mcp_server) as session:
-            await session.initialize()
+        async with connected_client(server.mcp) as session:
             return await session.list_tools()
     response = asyncio.run(listed())
     assert {tool.name for tool in response.tools} == server.TOOL_NAMES
     assert "newton_approve" not in {tool.name for tool in response.tools}
     apply_tool = next(tool for tool in response.tools if tool.name == "newton_apply_change")
-    assert set(apply_tool.inputSchema["properties"]) == {"device", "session_id", "hold"}
+    assert set(apply_tool.input_schema["properties"]) == {"device", "session_id", "hold"}
     plan_tool = next(tool for tool in response.tools if tool.name == "newton_plan_change")
-    assert set(plan_tool.inputSchema["properties"]) == {
+    assert set(plan_tool.input_schema["properties"]) == {
         "device", "uci_batch", "timeout_s", "probes", "manifest_checks",
         "explanation", "owner_confirmed_in_chat"
     }
     # no tool is named probe and no tool takes a shell check any more
     assert "probe" not in {tool.name for tool in response.tools}
-    assert "check" not in plan_tool.inputSchema["properties"]
+    assert "check" not in plan_tool.input_schema["properties"]
 
 
 def test_mcp_tool_descriptions_tell_the_agent_how_to_approve():
     """Both plan and apply descriptions point the agent at newton-approve and the session_id."""
-    from mcp.shared.memory import create_connected_server_and_client_session
+    from mcp_client import connected_client
     async def listed():
-        async with create_connected_server_and_client_session(server.mcp._mcp_server) as session:
-            await session.initialize()
+        async with connected_client(server.mcp) as session:
             return await session.list_tools()
     response = asyncio.run(listed())
     descriptions = {tool.name: tool.description for tool in response.tools}
@@ -1059,16 +1058,16 @@ def test_staged_at_is_stamped_before_plan_script_runs(configured_lab, monkeypatc
     # (2) the first datetime.now() call inside the run_script stub
     # (the stub can use it to verify the script saw a LATER clock).
     _RecordingDatetime._sequence = [before_script, after_script]
-    monkeypatch.setattr(server, "datetime", _RecordingDatetime)
+    monkeypatch.setattr(service_plan, "datetime", _RecordingDatetime)
 
     def fake_run(*args, **kwargs):
         # The second datetime.now() returns after_script; if
         # _stage_plan had stamped staged_at AFTER run_script, the
         # persisted value would be after_script and this test would
-        # fail.  Use ``server.datetime`` (the patched subclass), not
+        # fail.  Use ``service_plan.datetime`` (the patched subclass), not
         # the test module's bare ``datetime`` import, so the stub
         # actually advances the same clock _stage_plan advanced.
-        observed = server.datetime.now(timezone.utc)
+        observed = service_plan.datetime.now(timezone.utc)
         assert observed == after_script, (
             f"the stub saw {observed!r}, expected the AFTER instant"
         )
@@ -1256,11 +1255,24 @@ def test_run_script_has_a_finite_default_timeout(configured, monkeypatch):
     connection open and never answers cannot hold the call forever."""
     seen: dict = {}
 
-    def fake_run(args, **kwargs):
-        seen.update(kwargs)
-        return subprocess.CompletedProcess(args, 0, "", "")
+    class FakePopen:
+        returncode = 0
+        pid = 0
 
-    monkeypatch.setattr(server.subprocess, "run", fake_run)
+        def __init__(self, args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def communicate(self, timeout=None):
+            seen["timeout"] = timeout
+            return "", ""
+
+    monkeypatch.setattr(server.subprocess, "Popen", FakePopen)
     service = server.NewtonService()
     service.run_script(service.devices["quasar"], "status", "root@192.0.2.1", SID)
     assert isinstance(seen["timeout"], int)
@@ -1351,7 +1363,7 @@ def test_router_tools_leave_the_event_loop_free(
     is never stuck behind it)."""
     import threading
 
-    from mcp.shared.memory import create_connected_server_and_client_session
+    from mcp_client import connected_client
 
     loop_ran = threading.Event()
 
@@ -1363,8 +1375,8 @@ def test_router_tools_leave_the_event_loop_free(
     monkeypatch.setattr(server.NewtonService, method, waits_for_the_loop)
 
     async def run() -> dict:
-        async with create_connected_server_and_client_session(
-            server.mcp._mcp_server
+        async with connected_client(
+            server.mcp
         ) as client:
             call = asyncio.create_task(client.call_tool(tool, arguments))
             await asyncio.sleep(0.05)

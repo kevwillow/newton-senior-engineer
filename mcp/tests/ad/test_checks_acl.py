@@ -1138,7 +1138,7 @@ def test_the_whole_report_renders_the_findings_of_two_checks() -> None:
                 "trustPartner": ["partner.test"],
                 "trustDirection": ["3"],
                 "trustType": ["2"],
-                "trustAttributes": ["8"],
+                "trustAttributes": ["0"],
                 "securityIdentifier": [measured.sid_blob(measured.AUDIT_SID)],
             },
         }

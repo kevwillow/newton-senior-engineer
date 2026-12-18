@@ -320,9 +320,10 @@ def test_the_known_codes_are_named() -> None:
     assert rpcd.code_name(-32601) == "METHOD_NOT_FOUND"
     assert rpcd.code_name(-32602) == "INVALID_PARAMS"
     assert rpcd.code_name(-32603) == "INTERNAL_ERROR"
-    assert rpcd.code_name(-32000) == "SERVER_ERROR"
-    assert rpcd.code_name(-32001) == "SERVER_ERROR"
+    assert rpcd.code_name(-32000) == "OBJECT_NOT_FOUND"
+    assert rpcd.code_name(-32001) == "SESSION_NOT_FOUND"
     assert rpcd.code_name(-32002) == "ACCESS_DENIED"
+    assert rpcd.code_name(-32003) == "TIMEOUT"
     # a code Newton does not know is never written out
     assert rpcd.code_name(int(PLANTED_PASSWORD)) == "unexpected code"
     assert not re.search(r"\d", rpcd.code_name(int(PLANTED_PASSWORD)))
@@ -619,6 +620,79 @@ def test_a_truncated_body_is_a_transport_error_that_was_sent() -> None:
         with pytest.raises(rpcd.RpcdTransportError) as caught:
             client.call(_session(), "system", "board", {})
     assert caught.value.sent is True
+
+
+def test_the_uhttpd_json_rpc_codes_are_named_as_the_router_names_them() -> None:
+    """uhttpd ubus.c json_errors: -32000 "Object not found", -32001
+    "Session not found", -32002 "Access denied", -32003 "ubus request
+    timed out"."""
+    names = {c: rpcd.code_name(c) for c in (-32000, -32001, -32002, -32003)}
+    assert names == {
+        -32000: "OBJECT_NOT_FOUND",
+        -32001: "SESSION_NOT_FOUND",
+        -32002: "ACCESS_DENIED",
+        -32003: "TIMEOUT",
+    }
+
+
+def test_a_deeply_nested_answer_is_a_transport_error_that_was_sent() -> None:
+    """A JSON answer nested past the parser's depth is a lost answer, like
+    an answer that is not JSON, never a RecursionError."""
+    cert_pem, key_pem, cert_der = self_signed()
+    deep = b"[" * 200000
+    with Router(cert_pem, key_pem, lambda body: (200, deep)) as router:
+        client = rpcd.RpcdClient("127.0.0.1", router.port, rpcd.spki_pin(cert_der))
+        with pytest.raises(rpcd.RpcdTransportError) as caught:
+            client.call(_session(), "system", "board", {})
+    assert caught.value.sent is True
+
+
+def test_a_router_that_drips_bytes_is_cut_off_at_the_whole_call_deadline() -> None:
+    """timeout_s bounds the whole call, not each read: a router that sends
+    one byte every quarter second must not hold the caller for the sum."""
+    import socket
+    import ssl
+    import tempfile
+    import threading
+    import time
+
+    cert_pem, key_pem, cert_der = self_signed()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    with tempfile.TemporaryDirectory() as tmp:
+        cert_path = Path(tmp) / "c.pem"
+        key_path = Path(tmp) / "k.pem"
+        cert_path.write_bytes(cert_pem)
+        key_path.write_bytes(key_pem)
+        context.load_cert_chain(str(cert_path), str(key_path))
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+
+    def serve() -> None:
+        conn, _ = listener.accept()
+        tls = context.wrap_socket(conn, server_side=True)
+        try:
+            tls.recv(65536)
+            tls.sendall(b"HTTP/1.1 200 OK\r\nX-Drip: ")
+            for _ in range(60):
+                time.sleep(0.25)
+                tls.sendall(b"a")
+        except OSError:
+            pass
+        finally:
+            tls.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    client = rpcd.RpcdClient(
+        "127.0.0.1", port, rpcd.spki_pin(cert_der), timeout_s=0.8
+    )
+    started = time.monotonic()
+    with pytest.raises(rpcd.RpcdTransportError):
+        client.call(_session(), "system", "board", {})
+    elapsed = time.monotonic() - started
+    listener.close()
+    assert elapsed < 4.0, elapsed
 
 
 # --- an IPv6 literal is bracketed (blind review B16, 2026-12-12) ------------

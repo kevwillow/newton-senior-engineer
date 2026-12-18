@@ -131,8 +131,9 @@ Per-scenario run order:
      refuses stops the run before anything is staged
   6. plan/apply when a batch is present:
          plan rc != 0 and "no changes staged" in plan stdout+stderr -> noop
-         plan rc != 0 and "staging rejected" (or a refused probe, or a staged firewall
-                             that fails fw4 check) in plan stdout+stderr -> rejected
+         plan rc != 0 and "staging rejected" (or a refused probe, or a firewall config,
+                             staged or already before the change, that fails fw4 check)
+                             in plan stdout+stderr -> rejected
                              (then reject_match must match plan stdout+stderr)
          plan rc != 0 otherwise -> ERROR plan failed (rc=N): <tail>
          else apply + classify_apply (confirmed | rolled_back | rebooted_restored | unknown)
@@ -223,14 +224,14 @@ MCP_DIR = HERE.parent / "mcp"
 if str(MCP_DIR) not in sys.path:
     sys.path.insert(0, str(MCP_DIR))
 from newton_mcp import approve  # noqa: E402
-from newton_mcp import client_checks  # noqa: E402
+from newton_mcp.openwrt import client_checks  # noqa: E402
 from newton_mcp import explanation  # noqa: E402
 from newton_mcp import net_rules  # noqa: E402
 from newton_mcp import probes as newton_probes  # noqa: E402
 from newton_mcp import recipes as newton_recipes  # noqa: E402
 from newton_mcp import scans  # noqa: E402
-from newton_mcp import tiers as newton_tiers  # noqa: E402
-from newton_mcp import touched as newton_touched  # noqa: E402
+from newton_mcp.openwrt import tiers as newton_tiers  # noqa: E402
+from newton_mcp.openwrt import touched as newton_touched  # noqa: E402
 
 PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)\}")
 SID_RE = re.compile(r"STAGED session=([0-9a-f]{32})")
@@ -3109,9 +3110,11 @@ def probes_wire_bytes(probes: list[list[str]]) -> str:
 
 def _plan_rejected(combined: str) -> bool:
     """The plan was refused after the host looked at it: the router rejected the batch, a sealed probe was
-    refused, or the staged firewall config failed its fw4 check and the session was discarded."""
+    refused, or the firewall config (staged, or already before the change) failed its fw4 check and the
+    session was discarded."""
     return ("staging rejected" in combined or "probes refused:" in combined
-            or "staged firewall config fails fw4 check" in combined)
+            or "staged firewall config fails fw4 check" in combined
+            or "the firewall config already fails fw4 check before the change" in combined)
 
 
 def _parse_plan_log(plan_log: str) -> dict[str, Any] | None:

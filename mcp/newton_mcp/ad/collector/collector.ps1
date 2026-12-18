@@ -114,13 +114,12 @@ function Get-StatusForError {
     $code = Get-ComErrorCode $ErrorRecord
     if ($null -ne $code) {
         if ($code -eq '0x80072030') { return ,@{ status = 'unavailable'; error_code = 'no_such_object' } }
-        if ($code -eq '0x80070005' -or $code -eq '0x8007202B' -or $code -eq '0x8007202D') {
+        if ($code -eq '0x80070005' -or $code -eq '0x8007202D') {
             return ,@{ status = 'denied'; error_code = 'access_denied' }
         }
-        if ($code -eq '0x80072004') { return ,@{ status = 'truncated'; error_code = 'size_limit' } }
-        if ($code -eq '0x80072003' -or $code -eq '0x80072024') {
-            return ,@{ status = 'truncated'; error_code = 'time_limit' }
-        }
+        # Win32 ERROR_DS_SIZELIMIT_EXCEEDED (8227) and ERROR_DS_TIMELIMIT_EXCEEDED (8226).
+        if ($code -eq '0x80072023') { return ,@{ status = 'truncated'; error_code = 'size_limit' } }
+        if ($code -eq '0x80072022') { return ,@{ status = 'truncated'; error_code = 'time_limit' } }
         if ($code -eq '0x8007203A') { return ,@{ status = 'unavailable'; error_code = 'server_down' } }
     }
     return ,@{ status = 'error'; error_code = 'other' }
@@ -190,20 +189,21 @@ function Get-FilterAttributeNames {
     $length = $Filter.Length
     while ($index -lt $length) {
         $character = $Filter[$index]
-        if ($character -eq '(' -or $character -eq ')' -or $character -eq '&' -or $character -eq '|' -or $character -eq '!' -or $character -eq ' ') {
+        if ($character -eq '(' -or $character -eq ')' -or $character -eq '&' -or $character -eq '|' -or $character -eq '!' -or [char]::IsWhiteSpace($character)) {
             $index = $index + 1
             continue
         }
         $start = $index
-        while ($index -lt $length -and $Filter[$index] -match '[A-Za-z0-9-]') {
+        while ($index -lt $length -and $Filter[$index] -match '[A-Za-z0-9;_-]') {
             $index = $index + 1
         }
         if ($index -eq $start) {
             $index = $index + 1
             continue
         }
-        $name = $Filter.Substring($start, $index - $start)
-        while ($index -lt $length -and $Filter[$index] -eq ' ') { $index = $index + 1 }
+        # An attribute option ("name;binary") is not part of the name.
+        $name = ($Filter.Substring($start, $index - $start) -split ';')[0]
+        while ($index -lt $length -and [char]::IsWhiteSpace($Filter[$index])) { $index = $index + 1 }
         $operator = ''
         if ($index + 1 -lt $length) {
             $pair = $Filter.Substring($index, 2)
@@ -565,6 +565,21 @@ function Get-SidFromQueryResult {
     }
 }
 
+# The status of a registry read that threw: 'denied' when the exception, or
+# one it wraps (Windows PowerShell 5.1 wraps a .NET method's exception in a
+# MethodInvocationException), is an access refusal, 'error' otherwise.
+function Get-RegistryReadFailure([System.Exception]$exception) {
+    $cause = $exception
+    while ($null -ne $cause) {
+        if ($cause -is [System.Security.SecurityException] -or
+            $cause -is [System.UnauthorizedAccessException]) {
+            return 'denied'
+        }
+        $cause = $cause.InnerException
+    }
+    return 'error'
+}
+
 function Get-RegistrySettings {
     $items = @()
     foreach ($setting in $script:RegistrySettings) {
@@ -576,6 +591,7 @@ function Get-RegistrySettings {
         }
         $found = $false
         $value = $null
+        $failed = ''
         try {
             $subKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($setting['path'], $false)
             if ($null -ne $subKey) {
@@ -587,10 +603,16 @@ function Get-RegistrySettings {
                 }
             }
         } catch {
+            # A read that fails is not a value the registry does not hold:
+            # 'unavailable' stays for a key or a value that is not there.
             $found = $false
             $value = $null
+            $failed = Get-RegistryReadFailure $_.Exception
         }
-        if (-not $found) {
+        if ($failed -ne '') {
+            $item['status'] = $failed
+            $item['value'] = ''
+        } elseif (-not $found) {
             $item['status'] = 'unavailable'
             $item['value'] = ''
         } elseif ($setting['name'] -eq 'VulnerableChannelAllowList') {

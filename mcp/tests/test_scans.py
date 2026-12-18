@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 import newton_mcp.approve as approve
+from newton_mcp.approve import openwrt as approve_openwrt
 import newton_mcp.envelope as envelope
 import newton_mcp.guided as guided
 import newton_mcp.redact as redact
@@ -545,7 +546,7 @@ def test_scan_approval_uses_passphrase_fingerprint_and_writes_bound_consent(
     fp_path = tmp_path / "state" / "approval-fp" / "router"
     fp_path.parent.mkdir(parents=True)
     fp_path.write_text(f"v1 {fp}\n")
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: passphrase)
+    monkeypatch.setattr(approve_openwrt, "_getpass", lambda prompt: passphrase)
     monkeypatch.setattr(
         approve.sys, "stdin", TerminalInput(f"approve {REQUEST_ID[:8]}\n")
     )
@@ -573,7 +574,7 @@ def test_scan_approval_locks_after_three_wrong_passphrases(tmp_path, monkeypatch
     fp_path = tmp_path / "state" / "approval-fp" / "router"
     fp_path.parent.mkdir(parents=True)
     fp_path.write_text("v1 " + "0" * 64 + "\n")
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: "synthetic scan approval phrase")
+    monkeypatch.setattr(approve_openwrt, "_getpass", lambda prompt: "synthetic scan approval phrase")
     for _ in range(3):
         monkeypatch.setattr(
             approve.sys, "stdin", TerminalInput(f"approve {REQUEST_ID[:8]}\n")
@@ -584,12 +585,32 @@ def test_scan_approval_locks_after_three_wrong_passphrases(tmp_path, monkeypatch
         "consent not created"
     ) in capsys.readouterr().err
 
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: pytest.fail("asked while locked"))
+    monkeypatch.setattr(approve_openwrt, "_getpass", lambda prompt: pytest.fail("asked while locked"))
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {REQUEST_ID[:8]}\n"))
     assert approve.main([REQUEST_ID]) == 1
     assert (
         "newton-approve: too many wrong answers; try again in 5 min; consent not created"
     ) in capsys.readouterr().err
+    assert not (tmp_path / "state" / "scan-consents" / f"{REQUEST_ID}.json").exists()
+
+
+def test_a_scan_passphrase_that_is_not_valid_text_is_refused_without_its_bytes(
+    tmp_path, monkeypatch, capsys
+):
+    """A scan passphrase holding a byte that is not UTF-8 is refused with
+    a fixed text that never names the byte or where it stood."""
+    _write_inventory(tmp_path, monkeypatch, vantages=(("outside-a", "outside"),))
+    _write_request(tmp_path, _request())
+    fp_path = tmp_path / "state" / "approval-fp" / "router"
+    fp_path.parent.mkdir(parents=True)
+    fp_path.write_text("v1 " + "0" * 64 + "\n")
+    monkeypatch.setattr(approve_openwrt, "_getpass", lambda prompt: "scan\udcffphrase")
+    monkeypatch.setattr(approve.sys, "stdin", TerminalInput(f"approve {REQUEST_ID[:8]}\n"))
+
+    assert approve.main([REQUEST_ID]) == 1
+    err = capsys.readouterr().err
+    assert "newton-approve: approval passphrase cannot be used; consent not created" in err
+    assert "udcff" not in err and "position" not in err
     assert not (tmp_path / "state" / "scan-consents" / f"{REQUEST_ID}.json").exists()
 
 
@@ -609,7 +630,7 @@ def test_a_correct_scan_passphrase_clears_the_wrong_answer_count(tmp_path, monke
     fp_path = tmp_path / "state" / "approval-fp" / "router"
     fp_path.parent.mkdir(parents=True)
     fp_path.write_text(f"v1 {fp}\n")
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: passphrase)
+    monkeypatch.setattr(approve_openwrt, "_getpass", lambda prompt: passphrase)
     monkeypatch.setattr(
         approve.sys, "stdin", TerminalInput(f"approve {REQUEST_ID[:8]}\n")
     )
@@ -627,7 +648,7 @@ def test_scan_approval_names_a_damaged_fingerprint_file(tmp_path, monkeypatch, c
     fp_path = tmp_path / "state" / "approval-fp" / "router"
     fp_path.parent.mkdir(parents=True)
     fp_path.write_text("garbage\n")
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: "synthetic scan approval phrase")
+    monkeypatch.setattr(approve_openwrt, "_getpass", lambda prompt: "synthetic scan approval phrase")
     monkeypatch.setattr(
         approve.sys, "stdin", TerminalInput(f"approve {REQUEST_ID[:8]}\n")
     )
@@ -651,7 +672,7 @@ def test_an_installed_scan_approval_names_the_router_setup_launcher(
     _write_inventory(tmp_path, monkeypatch, vantages=(("outside-a", "outside"),))
     _write_request(tmp_path, _request())
     monkeypatch.setenv("NEWTON_HOME", str(tmp_path / "home"))
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: "synthetic scan approval phrase")
+    monkeypatch.setattr(approve_openwrt, "_getpass", lambda prompt: "synthetic scan approval phrase")
     monkeypatch.setattr(
         approve.sys, "stdin", TerminalInput(f"approve {REQUEST_ID[:8]}\n")
     )
@@ -668,8 +689,8 @@ def test_an_installed_scan_approval_names_the_router_setup_launcher(
 def test_scan_approval_fails_closed_on_an_unknown_fingerprint_answer(tmp_path, monkeypatch, capsys):
     _write_inventory(tmp_path, monkeypatch, vantages=(("outside-a", "outside"),))
     _write_request(tmp_path, _request())
-    monkeypatch.setattr(approve, "check_approval_fingerprint", lambda path, fp: "unexpected")
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: "synthetic scan approval phrase")
+    monkeypatch.setattr(approve_openwrt, "check_approval_fingerprint", lambda path, fp: "unexpected")
+    monkeypatch.setattr(approve_openwrt, "_getpass", lambda prompt: "synthetic scan approval phrase")
     monkeypatch.setattr(
         approve.sys, "stdin", TerminalInput(f"approve {REQUEST_ID[:8]}\n")
     )
@@ -764,6 +785,123 @@ def test_run_marks_consent_used_before_runner_and_returns_enveloped_summary(
     assert "hosts=1 ports=3" in audit
     assert "outcome=ok" in audit
     assert "timed_out=0" in audit
+
+
+def test_a_vantage_that_never_started_gives_the_consent_back(tmp_path, monkeypatch):
+    """Phase 3 S2 (ruled 2026-12-15): when the ssh to the vantage cannot even
+    start, nothing reached the vantage, so the owner's consent is restored
+    (as an OpenWrt approval is on a pre-router failure) and the next run
+    uses it."""
+    _write_inventory(tmp_path, monkeypatch, vantages=(("outside-a", "outside"),))
+    record = _request()
+    _write_request(tmp_path, record)
+    consent = _write_consent(tmp_path, record)
+
+    def no_ssh(vantage, command):
+        raise FileNotFoundError("ssh")
+
+    monkeypatch.setattr(scans, "run_vantage", no_ssh)
+    result = server.newton_run_scan("router", REQUEST_ID)
+
+    assert "scan vantage could not be started" in result["error"]
+    assert consent.exists()
+    assert not consent.with_suffix(".used").exists()
+    assert "outcome=runner-error" in (tmp_path / "state" / "mcp-audit.log").read_text()
+
+    calls: list[list[str]] = []
+
+    def fake_runner(vantage, command):
+        calls.append(command)
+        return subprocess.CompletedProcess(
+            [],
+            0,
+            "# Nmap done at Mon Oct 19 04:00:00 2026 -- 1 IP address (0 hosts up) "
+            "scanned in 0.01 seconds\n",
+            "",
+        )
+
+    monkeypatch.setattr(scans, "run_vantage", fake_runner)
+    again = server.newton_run_scan("router", REQUEST_ID)
+
+    assert again["result"] == "ok"
+    assert calls == [["scan", "quick", "outside", "198.51.100.9"]]
+    assert not consent.exists()
+    assert consent.with_suffix(".used").exists()
+
+
+def test_a_missing_ssh_binary_gives_the_consent_back(tmp_path, monkeypatch):
+    """run_vantage refuses before ssh starts (no ssh binary, cold review F3):
+    the vantage was never reached, so the consent goes back and the owner
+    gets the reason, not an internal error."""
+    _write_inventory(tmp_path, monkeypatch, vantages=(("outside-a", "outside"),))
+    record = _request()
+    _write_request(tmp_path, record)
+    consent = _write_consent(tmp_path, record)
+
+    def no_ssh(vantage, command):
+        raise scans.ScanError("no ssh client was found")
+
+    monkeypatch.setattr(scans, "run_vantage", no_ssh)
+    result = server.newton_run_scan("router", REQUEST_ID)
+
+    assert "no ssh client was found" in result["error"]
+    assert consent.exists()
+    assert not consent.with_suffix(".used").exists()
+    assert "outcome=runner-error" in (tmp_path / "state" / "mcp-audit.log").read_text()
+
+
+@pytest.mark.parametrize("outcome", ["exit-255", "timeout"])
+def test_a_vantage_that_may_have_run_keeps_the_consent_used(tmp_path, monkeypatch, outcome):
+    """S2's other side: once ssh started, the vantage may have scanned, so
+    the consent is never given back."""
+    _write_inventory(tmp_path, monkeypatch, vantages=(("outside-a", "outside"),))
+    record = _request()
+    _write_request(tmp_path, record)
+    consent = _write_consent(tmp_path, record)
+
+    def ran(vantage, command):
+        if outcome == "timeout":
+            raise subprocess.TimeoutExpired(["ssh"], 300, output="")
+        return subprocess.CompletedProcess([], 255, "", "connection closed")
+
+    monkeypatch.setattr(scans, "run_vantage", ran)
+    server.newton_run_scan("router", REQUEST_ID)
+
+    assert not consent.exists()
+    assert consent.with_suffix(".used").exists()
+
+
+def test_a_restored_consent_that_has_expired_is_refused(tmp_path, monkeypatch):
+    """A restored consent is checked again in full on the next run."""
+    _write_inventory(tmp_path, monkeypatch, vantages=(("outside-a", "outside"),))
+    record = _request()
+    _write_request(tmp_path, record)
+    consent = _write_consent(
+        tmp_path, record, expires_at=datetime.now(timezone.utc) + timedelta(seconds=2)
+    )
+
+    def no_ssh(vantage, command):
+        raise FileNotFoundError("ssh")
+
+    monkeypatch.setattr(scans, "run_vantage", no_ssh)
+    server.newton_run_scan("router", REQUEST_ID)
+    assert consent.exists()
+
+    later = datetime.now(timezone.utc) + timedelta(seconds=5)
+    real_datetime = scans.datetime
+
+    class Later(real_datetime):  # type: ignore[misc, valid-type]
+        @classmethod
+        def now(cls, tz=None):
+            return later
+
+    monkeypatch.setattr(scans, "datetime", Later)
+    monkeypatch.setattr(
+        scans, "run_vantage", lambda *a, **k: pytest.fail("an expired consent must not run")
+    )
+    result = server.newton_run_scan("router", REQUEST_ID)
+
+    assert "expired" in result["error"]
 
 
 def test_vantage_runner_uses_pinned_argv_and_five_minute_timeout(tmp_path, monkeypatch):
@@ -1090,7 +1228,7 @@ def test_scan_approval_ctrl_c_at_the_confirmation_creates_no_consent(
     traceback."""
     _write_inventory(tmp_path, monkeypatch, vantages=(("outside-a", "outside"),))
     _write_request(tmp_path, _request())
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: pytest.fail("no passphrase"))
+    monkeypatch.setattr(approve_openwrt, "_getpass", lambda prompt: pytest.fail("no passphrase"))
     monkeypatch.setattr(approve.sys, "stdin", _InterruptedInput())
 
     assert approve.main([REQUEST_ID]) == 1
@@ -1105,7 +1243,7 @@ def test_scan_approval_wrong_confirmation_says_what_to_type(tmp_path, monkeypatc
     """The scan refusal names the exact text the prompt wanted."""
     _write_inventory(tmp_path, monkeypatch, vantages=(("outside-a", "outside"),))
     _write_request(tmp_path, _request())
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: pytest.fail("no passphrase"))
+    monkeypatch.setattr(approve_openwrt, "_getpass", lambda prompt: pytest.fail("no passphrase"))
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput("approve\n"))
 
     assert approve.main([REQUEST_ID]) == 1
@@ -1119,7 +1257,7 @@ def test_scan_approval_ignores_spaces_around_the_confirmation(tmp_path, monkeypa
     """The scan confirmation takes a pasted trailing space."""
     _write_inventory(tmp_path, monkeypatch, vantages=(("outside-a", "outside"),))
     _write_request(tmp_path, _request())
-    monkeypatch.setattr(approve, "_getpass", lambda prompt: "")
+    monkeypatch.setattr(approve_openwrt, "_getpass", lambda prompt: "")
     monkeypatch.setattr(
         approve.sys, "stdin", TerminalInput(f"approve {REQUEST_ID[:8]} \n")
     )

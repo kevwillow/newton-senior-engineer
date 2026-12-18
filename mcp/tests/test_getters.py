@@ -185,6 +185,7 @@ def test_mv1_4_01_valid_routeros_and_junos_files_load(tmp_path: Path) -> None:
         ("rule-7-marker-type", base_row(error_markers=[1])),
         ("rule-7-marker-long", base_row(error_markers=["x" * 201])),
         ("rule-7-marker-compile", base_row(error_markers=["["])),
+        ("rule-7-marker-repeat", base_row(error_markers=["a{" + "9" * 30 + "}"])),
         ("rule-7-marker-count", base_row(error_markers=["x"] * 17)),
         ("rule-8-slot-missing", base_row(command="show {iface}", params={})),
         (
@@ -372,6 +373,8 @@ def test_mv1_4_06_deny_list_token_check_is_distinct() -> None:
         r"^(?m)[A-Za-z0-9]{1,64}$",
         r"^[",
         "^" + "A" * 199 + "$",
+        "^a{" + "9" * 30 + "}$",
+        "^a{1," + "9" * 30 + "}$",
     ],
 )
 def test_mv1_4_07_param_pattern_probes_refuse(pattern: str) -> None:

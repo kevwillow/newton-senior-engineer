@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from newton_mcp.ad import members
 
 import docs
@@ -116,6 +118,46 @@ def test_a_primary_group_is_a_membership() -> None:
     )
 
     assert directory.members_recursive(OPERATORS_SID) == {USER_SID}
+
+
+@pytest.mark.parametrize("bad", ["abc", "", "9" * 25])
+def test_a_primary_group_that_cannot_be_read_is_named_and_is_no_membership(
+    bad: str,
+) -> None:
+    """A primaryGroupID that is no integer hides every group the principal
+    may belong to through it: the resolver names the principal and reads no
+    membership, where the same account with 512 is a domain administrator."""
+    directory = members.Directory(
+        docs.parsed(
+            groups=[group_row(OPERATORS_DN, DOMAIN_ADMINS_SID, [])],
+            users=[user_row(USER_DN, USER_SID, primaryGroupID=bad)],
+        )
+    )
+
+    assert directory.unreadable_primary_groups() == (USER_SID,)
+    assert directory.members_recursive(DOMAIN_ADMINS_SID) == set()
+    assert USER_SID not in directory.privileged_set()
+
+
+@pytest.mark.parametrize(
+    "good", ["0", "-1", "512", "513", "2147483647", "-2147483648", "4294967295"]
+)
+def test_a_primary_group_the_directory_writes_is_not_one_that_cannot_be_read(
+    good: str,
+) -> None:
+    """A number of 32 bits is a primary group the resolver reads."""
+    directory = members.Directory(
+        docs.parsed(users=[user_row(USER_DN, USER_SID, primaryGroupID=good)])
+    )
+
+    assert directory.unreadable_primary_groups() == ()
+
+
+def test_a_principal_without_a_primary_group_is_not_one_that_cannot_be_read() -> None:
+    """An attribute that is not there is absent, not unreadable."""
+    directory = members.Directory(docs.parsed(users=[user_row(USER_DN, USER_SID)]))
+
+    assert directory.unreadable_primary_groups() == ()
 
 
 def test_the_groups_of_a_principal_are_the_direct_and_the_nested_ones() -> None:

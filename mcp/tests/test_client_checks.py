@@ -39,7 +39,7 @@ import pytest
 from exhelp import make_explanation, record_fields_display
 from newton_mcp import approve as approve_module
 from newton_mcp import change_receipt as receipt_module
-from newton_mcp import client_checks as cc
+from newton_mcp.openwrt import client_checks as cc
 from newton_mcp import explanation as ex
 from newton_mcp import scans
 from newton_mcp.plan import compute_plan_hash

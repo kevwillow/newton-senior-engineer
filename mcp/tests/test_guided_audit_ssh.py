@@ -42,6 +42,7 @@ import pytest
 
 from newton_mcp import guided as guided_mod
 from newton_mcp import server
+from newton_mcp.service import scans as service_scans
 from test_guided_audit import _fake_ssh, _item, _responses
 
 
@@ -246,7 +247,7 @@ def test_an_empty_read_has_no_warning(
 def test_a_read_past_the_budget_has_no_warning(
     configured_newton: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(server, "GUIDED_AUDIT_BUDGET_CHARS", 0)
+    monkeypatch.setattr(service_scans, "GUIDED_AUDIT_BUDGET_CHARS", 0)
 
     ssh = _item(_audit(monkeypatch, (0, _dropbear("on", "on"), "")), "ssh")
 

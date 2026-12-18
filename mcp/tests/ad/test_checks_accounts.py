@@ -3513,3 +3513,939 @@ def test_a_hostile_name_never_reaches_a_command() -> None:
                     render.assert_no_directory_text(command, strings)
 
 
+
+
+# ---- one unreadable number or date of one row ------------------------------
+
+
+def _is_evaluated(result: model.CheckResult) -> bool:
+    """True unless the runner gave up on the check with its catch-all."""
+    return result.reason != model.UnknownReason.ERROR
+
+
+@pytest.mark.parametrize("bad", ["4294967296", "-2147483649", "abc", ""])
+def test_a_user_control_value_out_of_range_does_not_fail_the_whole_check(bad: str) -> None:
+    """One unreadable userAccountControl does not stop the runner or hide the
+    findings of the other rows of AD-A-08."""
+
+    def edit(document: dict[str, Any]) -> None:
+        set_attribute(document, "users", "CN=seed-neverlogon", "userAccountControl", bad)
+
+    document = variant(edit)
+    for check_id in ("AD-A-08", "AD-A-18"):
+        result = result_of(check_of(check_id), document)
+        assert _is_evaluated(result), check_id
+    result = result_of(check_of("AD-A-08"), document)
+    assert result.status == model.Status.FINDING
+    assert f"{DOMAIN_SID}-1111" not in finding_sids(result)
+    assert finding_sids(result)
+
+
+@pytest.mark.parametrize("bad", ["-1", "-2147483648"])
+def test_a_signed_user_control_value_is_read_as_its_32_bits(bad: str) -> None:
+    """The directory stores userAccountControl as a signed 32-bit integer."""
+
+    def edit(document: dict[str, Any]) -> None:
+        for row in rows_of(document, "users"):
+            row["a"]["userAccountControl"] = [bad]
+
+    document = variant(edit)
+    for check_id in ("AD-A-01", "AD-A-02", "AD-A-08", "AD-A-09", "AD-A-18"):
+        result = result_of(check_of(check_id), document)
+        assert _is_evaluated(result), check_id
+
+
+@pytest.mark.parametrize(
+    "check_id, query_id, needle, attribute, bad",
+    [
+        ("AD-A-22", "users", "CN=seed-neverlogon", "accountExpires", "-1"),
+        ("AD-A-23", "users", "CN=seed-neverlogon", "pwdLastSet", "-1"),
+        ("AD-A-24", "users", "CN=seed-neverlogon", "lastLogonTimestamp", "-1"),
+        ("AD-A-24", "users", "CN=seed-neverlogon", "whenCreated", "00000000000000.0Z"),
+        ("AD-A-25", "computers", "CN=seed-pc-unc", "lastLogonTimestamp", "-1"),
+        ("AD-A-25", "computers", "CN=seed-pc-unc", "pwdLastSet", "-1"),
+        ("AD-A-25", "computers", "CN=seed-pc-unc", "whenCreated", "2026121700000a.0Z"),
+        ("AD-A-27", "users", "CN=krbtgt", "pwdLastSet", "-1"),
+    ],
+)
+def test_an_unreadable_date_of_one_row_does_not_fail_the_whole_check(
+    check_id: str, query_id: str, needle: str, attribute: str, bad: str
+) -> None:
+    """A date that is not a date is no verdict on its row and does not stop
+    the runner: the check still answers."""
+
+    def edit(document: dict[str, Any]) -> None:
+        set_attribute(
+            document, "users", "CN=seed-neverlogon", "whenCreated", "20200101000000.0Z"
+        )
+        set_attribute(document, query_id, needle, attribute, bad)
+
+    result = result_of(check_of(check_id), variant(edit))
+
+    assert _is_evaluated(result)
+    for finding in result.findings:
+        for affected in finding.objects:
+            assert affected.dn is None or needle.lower() not in affected.dn.lower()
+
+
+def test_ad_a_07_builds_the_privileged_set_once_not_once_per_account(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The privileged set is rebuilt from every group: doing that for each
+    account with a service principal name makes the check quadratic."""
+    from newton_mcp.ad import members
+
+    def edit(document: dict[str, Any]) -> None:
+        for row in rows_of(document, "users")[:30]:
+            row["a"]["servicePrincipalName"] = ["svc/host.test"]
+
+    calls = {"count": 0}
+    real = members.Directory.privileged_set
+
+    def counted(self: members.Directory) -> set[str]:
+        calls["count"] += 1
+        return real(self)
+
+    monkeypatch.setattr(members.Directory, "privileged_set", counted)
+
+    result = result_of(check_of("AD-A-07"), variant(edit))
+
+    assert result.status == model.Status.FINDING
+    # The runner builds it once for its own use and the check once.
+    assert calls["count"] <= 2
+
+
+# ---- an unreadable value is never a clean pass ------------------------------
+
+UNREADABLE_DATES = ["-1", "abc", "9" * 25]
+
+
+def _stale_account(document: dict[str, Any]) -> None:
+    set_attribute(
+        document, "users", "CN=seed-neverlogon", "whenCreated", "20200101000000.0Z"
+    )
+
+
+def _expired_account(document: dict[str, Any]) -> None:
+    set_attribute(document, "users", "CN=seed-svc-spn", "accountExpires", OLD)
+
+
+def _old_service_password(document: dict[str, Any]) -> None:
+    document["collector"] = "samba"
+    document["settings"]["items"] = docs.settings_items("samba")
+    set_attribute(document, "users", "CN=seed-svc-spn", "pwdLastSet", OLD)
+
+
+def _old_managed_password(document: dict[str, Any]) -> None:
+    add_managed_service_account(document, OLD)
+
+
+def _stale_computer(document: dict[str, Any]) -> None:
+    set_attribute(document, "computers", "CN=WINMEMBER1", "pwdLastSet", OLD)
+
+
+def _old_smart_card_password(document: dict[str, Any]) -> None:
+    set_attribute(
+        document, "users", "CN=seed-svc-spn", "userAccountControl", 512 | 0x00040000
+    )
+    set_attribute(document, "users", "CN=seed-svc-spn", "pwdLastSet", OLD)
+
+
+def _old_single_sign_on(document: dict[str, Any]) -> None:
+    add_single_sign_on_computer(document, OLD)
+
+
+# (check, how the one row becomes a finding, the row, the attribute to break)
+SOLE_FINDINGS = [
+    ("AD-A-22", _expired_account, "users", "CN=seed-svc-spn", "accountExpires"),
+    ("AD-A-22", _expired_account, "users", "CN=seed-svc-spn", "userAccountControl"),
+    ("AD-A-23", _old_service_password, "users", "CN=seed-svc-spn", "pwdLastSet"),
+    ("AD-A-23", _old_managed_password, "gmsa", "CN=seed-gmsa", "pwdLastSet"),
+    ("AD-A-24", _stale_account, "users", "CN=seed-neverlogon", "lastLogonTimestamp"),
+    ("AD-A-24", _stale_account, "users", "CN=seed-neverlogon", "whenCreated"),
+    ("AD-A-24", _stale_account, "users", "CN=seed-neverlogon", "userAccountControl"),
+    ("AD-A-25", _stale_computer, "computers", "CN=WINMEMBER1", "pwdLastSet"),
+    ("AD-A-25", _stale_computer, "computers", "CN=WINMEMBER1", "lastLogonTimestamp"),
+    ("AD-A-25", _stale_computer, "computers", "CN=WINMEMBER1", "whenCreated"),
+    ("AD-A-26", _old_smart_card_password, "users", "CN=seed-svc-spn", "pwdLastSet"),
+    ("AD-A-26", _old_smart_card_password, "users", "CN=seed-svc-spn", "userAccountControl"),
+    ("AD-A-31", _old_single_sign_on, "computers", "CN=AZUREADSSOACC", "pwdLastSet"),
+]
+
+
+def _bad_value(attribute: str, bad: str) -> str:
+    if attribute == "whenCreated":
+        return {"-1": "00000000000000.0Z", "abc": "2026121700000a.0Z"}.get(bad, "x")
+    if attribute == "userAccountControl":
+        return {"-1": "4294967296", "abc": "abc"}.get(bad, "")
+    return bad
+
+
+@pytest.mark.parametrize("bad", UNREADABLE_DATES)
+@pytest.mark.parametrize(
+    "check_id, setup, query_id, needle, attribute", SOLE_FINDINGS
+)
+def test_an_unreadable_value_of_the_only_finding_is_unknown_not_a_pass(
+    check_id: str,
+    setup: Callable[[dict[str, Any]], None],
+    query_id: str,
+    needle: str,
+    attribute: str,
+    bad: str,
+) -> None:
+    """The row that would be the finding could not be judged: the check says
+    UNKNOWN and names what it could not read, it never says PASS."""
+    backend = "ad-samba" if setup is _old_service_password else "ad-windows"
+
+    def edit(document: dict[str, Any]) -> None:
+        setup(document)
+        set_attribute(
+            document, query_id, needle, attribute, _bad_value(attribute, bad)
+        )
+
+    good = result_of(check_of(check_id), variant(setup), backend)
+    assert good.status == model.Status.FINDING
+
+    result = result_of(check_of(check_id), variant(edit), backend)
+
+    assert result.status == model.Status.UNKNOWN, result.note
+    assert result.reason == model.UnknownReason.NOT_COLLECTED
+    assert attribute in (result.note or "")
+    assert not result.findings
+
+
+def test_an_unreadable_value_beside_a_finding_is_named_in_the_note() -> None:
+    """A finding stays a finding; the row it could not judge is counted."""
+
+    def edit(document: dict[str, Any]) -> None:
+        _stale_account(document)
+        set_attribute(document, "users", "CN=seed-svc-spn", "whenCreated", "20200101000000.0Z")
+        set_attribute(document, "users", "CN=seed-svc-spn", "lastLogonTimestamp", "abc")
+
+    result = result_of(check_of("AD-A-24"), variant(edit))
+
+    assert result.status == model.Status.FINDING
+    assert f"{DOMAIN_SID}-1111" in finding_sids(result)
+    assert f"{DOMAIN_SID}-1105" not in finding_sids(result)
+    assert "1 account" in (result.note or "")
+    assert "lastLogonTimestamp" in (result.note or "")
+
+
+@pytest.mark.parametrize("bad", ["-1", "abc", ""])
+def test_ad_a_27_says_the_date_is_unreadable_not_that_the_account_is_missing(
+    bad: str,
+) -> None:
+    """The key distribution account is in the document: only its date is bad."""
+
+    def edit(document: dict[str, Any]) -> None:
+        set_attribute(document, "users", "CN=krbtgt", "pwdLastSet", bad)
+
+    result = result_of(check_of("AD-A-27"), variant(edit))
+
+    assert result.status == model.Status.UNKNOWN
+    assert result.reason == model.UnknownReason.NOT_COLLECTED
+    assert "pwdLastSet" in (result.note or "")
+    assert "relative identifier" not in (result.note or "")
+    assert not result.findings
+
+
+@pytest.mark.parametrize("bad", ["abc", "-1"])
+def test_an_unreadable_expiry_is_not_counted_as_never_expiring(bad: str) -> None:
+    """accountExpires that is no number is not the 'never' of the note."""
+
+    def edit(document: dict[str, Any]) -> None:
+        set_attribute(document, "users", "CN=seed-neverlogon", "accountExpires", bad)
+
+    good = result_of(check_of("AD-A-22"), variant(lambda d: None))
+    result = result_of(check_of("AD-A-22"), variant(edit))
+
+    assert result.status == model.Status.UNKNOWN
+    assert result.reason == model.UnknownReason.NOT_COLLECTED
+    assert good.status == model.Status.PASS
+
+
+@pytest.mark.parametrize(
+    "check_id",
+    ["AD-A-08", "AD-A-09", "AD-A-11", "AD-A-12", "AD-A-16", "AD-A-17", "AD-A-18", "AD-A-21", "AD-A-22", "AD-A-24", "AD-A-25", "AD-A-26"],
+)
+def test_no_account_control_value_can_turn_a_check_into_a_pass(check_id: str) -> None:
+    """Every row with an unreadable userAccountControl leaves the check
+    without a clean pass."""
+
+    def edit(document: dict[str, Any]) -> None:
+        for query_id in ("users", "computers"):
+            for row in rows_of(document, query_id):
+                row["a"]["userAccountControl"] = ["abc"]
+
+    result = result_of(check_of(check_id), variant(edit))
+
+    assert result.status != model.Status.PASS, result.note
+
+
+def test_ad_a_09_counts_an_unreadable_account_and_keeps_the_other_findings() -> None:
+    """One privileged account whose userAccountControl cannot be read does
+    not hide the privileged accounts that may be delegated."""
+
+    def edit(document: dict[str, Any]) -> None:
+        set_attribute(document, "users", "CN=Administrator", "userAccountControl", "abc")
+
+    result = result_of(check_of("AD-A-09"), variant(edit))
+
+    assert result.status == model.Status.FINDING, result.note
+    assert f"{DOMAIN_SID}-1114" in finding_sids(result)
+    assert f"{DOMAIN_SID}-500" not in finding_sids(result)
+    assert "1 account" in (result.note or "")
+    assert "userAccountControl" in (result.note or "")
+
+
+def test_ad_a_18_counts_an_unreadable_account_and_keeps_the_other_findings() -> None:
+    """One account whose userAccountControl cannot be read does not hide an
+    account that stores its password with reversible encryption."""
+
+    def edit(document: dict[str, Any]) -> None:
+        set_attribute(document, "users", "CN=seed-svc-spn", "userAccountControl", str(0x200 | 0x80))
+        set_attribute(document, "users", "CN=seed-neverlogon", "userAccountControl", "abc")
+
+    def readable(document: dict[str, Any]) -> None:
+        set_attribute(document, "users", "CN=seed-svc-spn", "userAccountControl", str(0x200 | 0x80))
+
+    good = result_of(check_of("AD-A-18"), variant(readable))
+    result = result_of(check_of("AD-A-18"), variant(edit))
+
+    assert result.status == model.Status.FINDING, result.note
+    assert finding_sids(result) == finding_sids(good)
+    assert "1 account" in (result.note or "")
+    assert "userAccountControl" in (result.note or "")
+
+
+# ---- an unreadable number is never an absent one ------------------------------
+
+# A value that is no number the directory writes: text, nothing at all, and a
+# number that does not fit the 32 bits of a directory integer.
+UNREADABLE_NUMBERS = ["abc", "", "9" * 25]
+
+# The edges of the 32 bits of a directory integer.
+NUMBER_EDGES = ["2147483647", "-2147483648", "4294967295"]
+
+
+def _privileged_primary_group(document: dict[str, Any]) -> None:
+    """One account whose primary group is a privileged group."""
+    set_attribute(document, "users", "CN=seed-nested", "primaryGroupID", 512)
+
+
+def _admincount_orphan(document: dict[str, Any]) -> None:
+    """One account that holds adminCount outside the protected groups."""
+    set_attribute(document, "users", "CN=seed-admincount", "adminCount", 1)
+
+
+def _no_admincount(document: dict[str, Any]) -> None:
+    """No account holds adminCount."""
+    drop_attribute_everywhere(document, "users", "adminCount")
+
+
+def _service_account_offers_aes(document: dict[str, Any]) -> None:
+    """The service account offers AES, so it is no finding of AD-A-14."""
+    set_attribute(
+        document, "users", "CN=seed-svc-spn", "msDS-SupportedEncryptionTypes", 24
+    )
+
+
+def _legacy_account_offers_aes(document: dict[str, Any]) -> None:
+    """The legacy account offers AES, so it is no finding of AD-A-14."""
+    set_attribute(
+        document, "users", "CN=seed-legacyenc", "msDS-SupportedEncryptionTypes", 24
+    )
+
+
+def _weak_computer(document: dict[str, Any]) -> None:
+    """A computer that offers RC4 alone is the only finding of AD-A-14."""
+    _service_account_offers_aes(document)
+    _legacy_account_offers_aes(document)
+    set_attribute(
+        document, "computers", "CN=seed-pc-unc", "msDS-SupportedEncryptionTypes", 4
+    )
+
+
+def _every_user_offers_aes(document: dict[str, Any]) -> None:
+    """No user is a finding of AD-A-14: every one that is judged offers AES."""
+    for row in rows_of(document, "users"):
+        attributes = row["a"]
+        if (
+            "msDS-SupportedEncryptionTypes" in attributes
+            or attributes.get("servicePrincipalName")
+        ):
+            attributes["msDS-SupportedEncryptionTypes"] = ["24"]
+
+
+def _broad_read_only_controller(document: dict[str, Any]) -> None:
+    """A read-only domain controller whose allowed group holds a principal."""
+    set_attribute(document, "computers", "CN=WINMEMBER1", "primaryGroupID", 521)
+    add_member(
+        document,
+        "CN=Allowed RODC Password Replication Group",
+        "CN=Administrator,CN=Users,DC=win,DC=newton,DC=test",
+    )
+
+
+def _nothing(document: dict[str, Any]) -> None:
+    """The measured document as it is."""
+
+
+# (check, how the one row becomes a finding, the row, the attribute to break)
+SOLE_NUMBER_FINDINGS = [
+    ("AD-A-04", _privileged_primary_group, "users", "CN=seed-nested", "primaryGroupID"),
+    ("AD-A-05", _admincount_orphan, "users", "CN=seed-admincount", "adminCount"),
+    (
+        "AD-A-14",
+        _service_account_offers_aes,
+        "users",
+        "CN=seed-legacyenc",
+        "msDS-SupportedEncryptionTypes",
+    ),
+    (
+        "AD-A-14",
+        _legacy_account_offers_aes,
+        "users",
+        "CN=seed-svc-spn",
+        "msDS-SupportedEncryptionTypes",
+    ),
+    (
+        "AD-A-14",
+        _weak_computer,
+        "computers",
+        "CN=seed-pc-unc",
+        "msDS-SupportedEncryptionTypes",
+    ),
+    (
+        "AD-A-32",
+        _broad_read_only_controller,
+        "computers",
+        "CN=WINMEMBER1",
+        "primaryGroupID",
+    ),
+]
+
+# The documents without a broken value, read once per row of the table above.
+_NUMBER_DOCUMENTS: dict[str, wire.Document] = {}
+
+
+def _document_with(setup: Callable[[dict[str, Any]], None], key: str) -> wire.Document:
+    """The measured document with the setup applied, read once per key."""
+    if key not in _NUMBER_DOCUMENTS:
+        _NUMBER_DOCUMENTS[key] = variant(setup)
+    return _NUMBER_DOCUMENTS[key]
+
+
+@pytest.mark.parametrize("bad", UNREADABLE_NUMBERS)
+@pytest.mark.parametrize(
+    "check_id, setup, query_id, needle, attribute", SOLE_NUMBER_FINDINGS
+)
+def test_an_unreadable_number_of_the_only_finding_is_unknown_not_a_pass(
+    check_id: str,
+    setup: Callable[[dict[str, Any]], None],
+    query_id: str,
+    needle: str,
+    attribute: str,
+    bad: str,
+) -> None:
+    """The row that would be the finding holds a number that cannot be read:
+    the check says UNKNOWN, names the attribute and never says PASS."""
+
+    def edit(document: dict[str, Any]) -> None:
+        setup(document)
+        set_attribute(document, query_id, needle, attribute, bad)
+
+    good = result_of(
+        check_of(check_id), _document_with(setup, f"{check_id} {needle} {attribute}")
+    )
+    assert good.status == model.Status.FINDING
+    assert not good.note or "cannot be read" not in good.note
+
+    result = result_of(check_of(check_id), variant(edit))
+
+    assert result.status == model.Status.UNKNOWN, result.note
+    assert result.reason == model.UnknownReason.NOT_COLLECTED
+    assert result.note == (
+        f"1 account holds a value that cannot be read ({attribute}) and was "
+        "not judged, so the check cannot say that none is a finding"
+    )
+    assert not result.findings
+
+
+# (check, the setup, the row that cannot be judged, its attribute, the object
+# of the finding that stays, the object that must not be reported as one)
+NUMBER_BESIDE_A_FINDING = [
+    (
+        "AD-A-04",
+        _privileged_primary_group,
+        "users",
+        "CN=seed-neverlogon",
+        "primaryGroupID",
+        f"{DOMAIN_SID}-1114",
+        f"{DOMAIN_SID}-1111",
+    ),
+    (
+        "AD-A-05",
+        _admincount_orphan,
+        "users",
+        "CN=seed-neverlogon",
+        "adminCount",
+        f"{DOMAIN_SID}-1115",
+        f"{DOMAIN_SID}-1111",
+    ),
+    (
+        "AD-A-14",
+        _nothing,
+        "users",
+        "CN=seed-svc-spn",
+        "msDS-SupportedEncryptionTypes",
+        f"{DOMAIN_SID}-1110",
+        f"{DOMAIN_SID}-1105",
+    ),
+    (
+        "AD-A-32",
+        _broad_read_only_controller,
+        "computers",
+        "CN=seed-pc-unc",
+        "primaryGroupID",
+        f"{DOMAIN_SID}-571",
+        None,
+    ),
+]
+
+
+@pytest.mark.parametrize("bad", UNREADABLE_NUMBERS)
+@pytest.mark.parametrize(
+    "check_id, setup, query_id, needle, attribute, kept, unjudged_sid",
+    NUMBER_BESIDE_A_FINDING,
+)
+def test_an_unreadable_number_beside_a_finding_is_counted_in_the_note(
+    check_id: str,
+    setup: Callable[[dict[str, Any]], None],
+    query_id: str,
+    needle: str,
+    attribute: str,
+    kept: str,
+    unjudged_sid: str | None,
+    bad: str,
+) -> None:
+    """A finding stays a finding; the row whose number cannot be read is not
+    reported as one and is counted in the note, with its attribute."""
+
+    def edit(document: dict[str, Any]) -> None:
+        setup(document)
+        set_attribute(document, query_id, needle, attribute, bad)
+
+    result = result_of(check_of(check_id), variant(edit))
+
+    assert result.status == model.Status.FINDING, result.note
+    assert kept in finding_sids(result)
+    if unjudged_sid is not None:
+        assert unjudged_sid not in finding_sids(result)
+    assert (result.note or "").endswith(
+        f"; 1 account holds a value that cannot be read ({attribute}) and was "
+        "not judged"
+    ), result.note
+
+
+# The checks that read a number as "there or not there", with the queries
+# whose rows they read it on and the row that keeps its number: the sentinel
+# of the computers wants a domain controller, so the controller is left alone
+# and the check itself has to answer.
+NUMBER_READERS = [
+    ("AD-A-04", "primaryGroupID", ("users",), None),
+    ("AD-A-05", "adminCount", ("users",), None),
+    ("AD-A-14", "msDS-SupportedEncryptionTypes", ("users", "computers"), None),
+    ("AD-A-32", "primaryGroupID", ("computers",), "CN=WINDC1"),
+]
+
+
+@pytest.mark.parametrize("bad", UNREADABLE_NUMBERS)
+@pytest.mark.parametrize("check_id, attribute, query_ids, kept", NUMBER_READERS)
+def test_no_unreadable_number_can_turn_a_check_into_a_pass(
+    check_id: str,
+    attribute: str,
+    query_ids: tuple[str, ...],
+    kept: str | None,
+    bad: str,
+) -> None:
+    """Every row but one with an unreadable number leaves the check without
+    a clean pass: the check itself is UNKNOWN and names the attribute."""
+
+    def edit(document: dict[str, Any]) -> None:
+        for query_id in query_ids:
+            for row in rows_of(document, query_id):
+                if kept is not None and kept.lower() in row["dn"].lower():
+                    continue
+                row["a"][attribute] = [bad]
+
+    result = result_of(check_of(check_id), variant(edit))
+
+    assert result.status == model.Status.UNKNOWN, result.note
+    assert result.reason == model.UnknownReason.NOT_COLLECTED, result.note
+    assert attribute in (result.note or "")
+    assert not result.findings
+
+
+# (check, the setup, the rows, the attribute, the row that keeps its value:
+# the sentinel of the computers wants a domain controller, so the document
+# keeps one whose primary group can be read)
+ABSENT_NUMBERS = [
+    ("AD-A-05", _nothing, "users", "adminCount", None),
+    (
+        "AD-A-14",
+        _every_user_offers_aes,
+        "computers",
+        "msDS-SupportedEncryptionTypes",
+        None,
+    ),
+    ("AD-A-32", _nothing, "computers", "primaryGroupID", "CN=WINDC1"),
+]
+
+
+@pytest.mark.parametrize(
+    "check_id, setup, query_id, attribute, kept", ABSENT_NUMBERS
+)
+def test_an_absent_number_is_not_an_unreadable_one(
+    check_id: str,
+    setup: Callable[[dict[str, Any]], None],
+    query_id: str,
+    attribute: str,
+    kept: str | None,
+) -> None:
+    """An attribute that is not there is absent, not a value that cannot be
+    read: the row is judged without it, as before, and is not counted."""
+
+    def edit(document: dict[str, Any]) -> None:
+        setup(document)
+        for row in rows_of(document, query_id):
+            if kept is not None and kept.lower() in row["dn"].lower():
+                continue
+            row["a"].pop(attribute, None)
+
+    result = result_of(check_of(check_id), variant(edit))
+
+    assert result.status == model.Status.PASS, result.note
+    assert "cannot be read" not in (result.note or "")
+
+
+# (check, the setup, the row, the attribute, numbers that are no finding)
+JUDGED_NUMBERS = [
+    (
+        "AD-A-04",
+        _nothing,
+        "users",
+        "CN=seed-nested",
+        "primaryGroupID",
+        ["0", "-1", "1", "24", "513", "515", *NUMBER_EDGES],
+    ),
+    (
+        "AD-A-05",
+        _no_admincount,
+        "users",
+        "CN=seed-nested",
+        "adminCount",
+        # One is the value of the finding on an account outside the protected
+        # groups; this one is inside them, so even one is no finding.
+        ["0", "-1", "1", "2", "513", *NUMBER_EDGES],
+    ),
+    (
+        "AD-A-14",
+        _every_user_offers_aes,
+        "users",
+        "CN=seed-svc-spn",
+        "msDS-SupportedEncryptionTypes",
+        # Every one offers AES, or no weak type at all.
+        ["8", "16", "24", "28", "-1", *NUMBER_EDGES],
+    ),
+    (
+        "AD-A-14",
+        _every_user_offers_aes,
+        "computers",
+        "CN=seed-pc-unc",
+        "msDS-SupportedEncryptionTypes",
+        ["8", "16", "24", "28", "-1", *NUMBER_EDGES],
+    ),
+    (
+        "AD-A-32",
+        _nothing,
+        "computers",
+        "CN=WINMEMBER1",
+        "primaryGroupID",
+        # Five hundred and twenty-one makes the computer a read-only domain
+        # controller, and no principal may be replicated to it.
+        ["0", "-1", "1", "513", "515", "516", "521", *NUMBER_EDGES],
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "check_id, setup, query_id, needle, attribute, numbers", JUDGED_NUMBERS
+)
+def test_a_number_the_directory_writes_is_judged_not_reported_unreadable(
+    check_id: str,
+    setup: Callable[[dict[str, Any]], None],
+    query_id: str,
+    needle: str,
+    attribute: str,
+    numbers: list[str],
+) -> None:
+    """A plain number of 32 bits is read: the check judges the row with it
+    and its note does not say that something could not be read."""
+    for number in numbers:
+
+        def edit(document: dict[str, Any]) -> None:
+            setup(document)
+            set_attribute(document, query_id, needle, attribute, number)
+
+        result = result_of(check_of(check_id), variant(edit))
+
+        assert result.status == model.Status.PASS, (number, result.note)
+        assert "cannot be read" not in (result.note or "")
+
+
+# ---- a primary group that cannot be read hides the groups of an account ------
+
+# The primary group of an account is a membership of a group that no member
+# value shows, so an account whose primaryGroupID cannot be read may belong to
+# any group of the domain: a check that concludes from the members of a group
+# cannot judge that account.
+
+# The SID of the account the tests give the allowed password replication
+# group as its primary group.  The lab domain has no free relative
+# identifier below the audit account, so the account takes one above it.
+ALLOWED_PRIMARY_SID = f"{DOMAIN_SID}-2722"
+ALLOWED_PRIMARY_DN = (
+    "CN=seed-allowed-primary,OU=NewtonSeeds,DC=win,DC=newton,DC=test"
+)
+
+# What a check says when one principal of the document holds a primary
+# group that cannot be read.
+UNREADABLE_PRIMARY_NOTE = (
+    "1 principal of the document holds a primary group that cannot be read "
+    "(primaryGroupID); the groups it belongs to through it are hidden from "
+    "the audit"
+)
+
+# What a check says when one member value of its groups names no object.
+HIDDEN_MEMBER_NOTE = (
+    "1 member value of the groups this check reads named no object of the "
+    "document; the principals they name are hidden from the audit"
+)
+
+
+def _admin_by_primary_group(document: dict[str, Any]) -> None:
+    """One account that is a domain administrator through its primary
+    group only: no member value names it."""
+    set_attribute(document, "users", "CN=seed-neverlogon", "primaryGroupID", 512)
+
+
+def _no_one_else_in_the_privileged_groups(document: dict[str, Any]) -> None:
+    """The privileged groups hold their default members only."""
+    remove_member(
+        document,
+        "CN=Domain Admins",
+        "CN=seed-group-b,OU=NewtonSeeds,DC=win,DC=newton,DC=test",
+    )
+    remove_member(
+        document,
+        "CN=seed-group-b",
+        "CN=seed-group-a,OU=NewtonSeeds,DC=win,DC=newton,DC=test",
+    )
+
+
+def _every_privileged_user_is_protected(document: dict[str, Any]) -> None:
+    """The privileged accounts of the measured domain are protected users."""
+    add_member(
+        document,
+        "CN=Protected Users",
+        "CN=Administrator,CN=Users,DC=win,DC=newton,DC=test",
+    )
+    add_member(
+        document,
+        "CN=Protected Users",
+        "CN=seed-nested,OU=NewtonSeeds,DC=win,DC=newton,DC=test",
+    )
+
+
+def _only_a_primary_group_admin(document: dict[str, Any]) -> None:
+    """The account of the primary group is the only one that is not a
+    default member of a privileged group."""
+    _no_one_else_in_the_privileged_groups(document)
+    _admin_by_primary_group(document)
+
+
+def _protected_primary_group_admin(document: dict[str, Any]) -> None:
+    """Every other privileged account is a protected user."""
+    _every_privileged_user_is_protected(document)
+    _admin_by_primary_group(document)
+
+
+def _allowed_by_primary_group(document: dict[str, Any]) -> None:
+    """A read-only domain controller and an account that may be replicated
+    to it through its primary group only."""
+    set_attribute(document, "computers", "CN=WINMEMBER1", "primaryGroupID", 521)
+    add_row(
+        document,
+        "users",
+        ALLOWED_PRIMARY_DN,
+        objectSid=sid_blob(ALLOWED_PRIMARY_SID),
+        sAMAccountName="seed-allowed-primary",
+        userAccountControl=512,
+        primaryGroupID=571,
+    )
+
+
+# (check, how the account is a finding through its primary group only, the
+# account, its SID)
+PRIMARY_GROUP_FINDINGS = [
+    (
+        "AD-A-03",
+        _only_a_primary_group_admin,
+        "CN=seed-neverlogon",
+        f"{DOMAIN_SID}-1111",
+    ),
+    (
+        "AD-A-06",
+        _protected_primary_group_admin,
+        "CN=seed-neverlogon",
+        f"{DOMAIN_SID}-1111",
+    ),
+    (
+        "AD-A-09",
+        _protected_primary_group_admin,
+        "CN=seed-neverlogon",
+        f"{DOMAIN_SID}-1111",
+    ),
+]
+
+
+@pytest.mark.parametrize("bad", UNREADABLE_NUMBERS)
+@pytest.mark.parametrize("check_id, setup, needle, sid", PRIMARY_GROUP_FINDINGS)
+def test_an_account_whose_primary_group_cannot_be_read_is_never_judged_an_ordinary_one(
+    check_id: str,
+    setup: Callable[[dict[str, Any]], None],
+    needle: str,
+    sid: str,
+    bad: str,
+) -> None:
+    """The account is a finding through the group its primary group names.
+    With a primary group that cannot be read the check says UNKNOWN and
+    names the attribute: it never passes over the account as an ordinary
+    one, and never reports it as one."""
+
+    good = result_of(
+        check_of(check_id), _document_with(setup, f"{check_id} {needle} group")
+    )
+    assert good.status == model.Status.FINDING
+    assert sid in finding_sids(good)
+
+    def edit(document: dict[str, Any]) -> None:
+        setup(document)
+        set_attribute(document, "users", needle, "primaryGroupID", bad)
+
+    result = result_of(check_of(check_id), variant(edit))
+
+    assert result.status == model.Status.UNKNOWN, result.note
+    assert result.reason == model.UnknownReason.NOT_COLLECTED
+    assert (result.note or "").endswith(UNREADABLE_PRIMARY_NOTE), result.note
+    assert not result.findings
+
+
+@pytest.mark.parametrize("bad", UNREADABLE_NUMBERS)
+def test_ad_a_32_does_not_pass_over_an_account_whose_primary_group_cannot_be_read(
+    bad: str,
+) -> None:
+    """An account may be replicated to a read-only domain controller
+    through its primary group.  With a primary group that cannot be read
+    the check says UNKNOWN and names the attribute: it never says that no
+    principal may be replicated over the account."""
+
+    good = result_of(
+        check_of("AD-A-32"),
+        _document_with(_allowed_by_primary_group, "AD-A-32 allowed group"),
+    )
+    assert good.status == model.Status.FINDING
+    assert ALLOWED_PRIMARY_SID in finding_sids(good)
+
+    def edit(document: dict[str, Any]) -> None:
+        _allowed_by_primary_group(document)
+        set_attribute(
+            document, "users", "CN=seed-allowed-primary", "primaryGroupID", bad
+        )
+
+    result = result_of(check_of("AD-A-32"), variant(edit))
+
+    assert result.status == model.Status.UNKNOWN, result.note
+    assert result.reason == model.UnknownReason.NOT_COLLECTED
+    assert result.note == (
+        "1 account holds a value that cannot be read (primaryGroupID) and was "
+        "not judged, so the check cannot say that none is a finding"
+    )
+    assert not result.findings
+
+
+def test_ad_a_32_counts_an_account_whose_primary_group_cannot_be_read_beside_a_finding() -> None:
+    """A broad policy stays a finding; the account the check cannot place
+    is counted in the note."""
+
+    def edit(document: dict[str, Any]) -> None:
+        _broad_read_only_controller(document)
+        set_attribute(document, "users", "CN=seed-neverlogon", "primaryGroupID", "abc")
+
+    result = result_of(check_of("AD-A-32"), variant(edit))
+
+    assert result.status == model.Status.FINDING
+    assert (result.note or "").endswith(
+        "; 1 account holds a value that cannot be read (primaryGroupID) and "
+        "was not judged"
+    ), result.note
+
+
+def test_ad_a_32_passes_with_no_read_only_controller_whatever_the_accounts_hold() -> None:
+    """Every computer is placed and none is a read-only domain controller:
+    the policy caches no principal, whatever the primary group of an
+    account says."""
+
+    def edit(document: dict[str, Any]) -> None:
+        set_attribute(document, "users", "CN=seed-neverlogon", "primaryGroupID", "abc")
+
+    result = result_of(check_of("AD-A-32"), variant(edit))
+
+    assert result.status == model.Status.PASS
+    assert "no read-only domain controller" in (result.note or "")
+
+
+@pytest.mark.parametrize("check_id", ["AD-A-03", "AD-A-05", "AD-A-06", "AD-A-09"])
+def test_a_primary_group_that_cannot_be_read_is_counted_beside_the_findings(
+    check_id: str,
+) -> None:
+    """The findings of the other accounts stay; the account is not reported
+    as an ordinary one, and the note counts it."""
+
+    def edit(document: dict[str, Any]) -> None:
+        set_attribute(document, "users", "CN=seed-neverlogon", "adminCount", 1)
+        set_attribute(document, "users", "CN=seed-neverlogon", "primaryGroupID", "abc")
+
+    result = result_of(check_of(check_id), variant(edit))
+
+    assert result.status == model.Status.FINDING
+    assert f"{DOMAIN_SID}-1111" not in finding_sids(result)
+    assert (result.note or "").endswith(f"; {UNREADABLE_PRIMARY_NOTE}"), result.note
+
+
+def test_a_hidden_member_and_an_unreadable_primary_group_are_both_named() -> None:
+    """A check that cannot see a member and cannot read a primary group
+    says both, with the reason of the hidden member."""
+
+    def edit(document: dict[str, Any]) -> None:
+        drop_row(document, "groups", "CN=seed-group-b")
+        set_attribute(document, "users", "CN=seed-neverlogon", "primaryGroupID", "abc")
+
+    result = result_of(check_of("AD-A-03"), variant(edit))
+
+    assert result.status == model.Status.UNKNOWN
+    assert result.reason == model.UnknownReason.ACCESS_DENIED
+    assert (result.note or "").endswith(
+        f"{HIDDEN_MEMBER_NOTE}; {UNREADABLE_PRIMARY_NOTE}"
+    ), result.note

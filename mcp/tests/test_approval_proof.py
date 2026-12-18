@@ -402,7 +402,10 @@ def test_no_other_module_defines_a_default_level():
     package = Path(newton_mcp.__file__).parent
     offenders = [
         path.name
-        for path in sorted(package.glob("*.py"))
+        # the top-level modules and the subpackages the refactor moved them into
+        for path in sorted(
+            p for d in (package, package / "service", package / "openwrt", package / "approve") for p in d.glob("*.py")
+        )
         if path.name != "approval_proof.py"
         and "DEFAULT_LEVEL =" in path.read_text(encoding="utf-8")
     ]

@@ -374,7 +374,7 @@ def load(path: Path | str | None = None) -> QuerySet:
         raise _invalid("the query set cannot be read") from exc
     try:
         payload = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError) as exc:
         raise _invalid("the query set is not JSON") from exc
     if not isinstance(payload, dict):
         raise _invalid("the query set is not an object")

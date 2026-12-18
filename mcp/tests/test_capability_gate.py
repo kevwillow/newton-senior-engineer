@@ -13,6 +13,7 @@ import pytest
 import newton_mcp.server as server
 from newton_mcp.adapters import base, registry
 from newton_mcp.server import NewtonError
+from service_source import service_method, service_trees
 
 
 DEVICE_TOOLS = {
@@ -179,8 +180,10 @@ def capability_lab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _GateLab:
 
     calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
     _fail_loud_subprocesses(monkeypatch, calls)
+    # the change runner reads script_path from service.core, not from server
     monkeypatch.setattr(
-        server, "script_path", lambda: tmp_path / "missing" / "newton-change"
+        "newton_mcp.service.core.script_path",
+        lambda: tmp_path / "missing" / "newton-change",
     )
     return _GateLab(devices=devices, calls=calls)
 
@@ -214,8 +217,10 @@ def real_capability_lab(
     monkeypatch.setenv("NEWTON_STATE_DIR", str(tmp_path / "state"))
     calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
     _fail_loud_subprocesses(monkeypatch, calls)
+    # the change runner reads script_path from service.core, not from server
     monkeypatch.setattr(
-        server, "script_path", lambda: tmp_path / "missing" / "newton-change"
+        "newton_mcp.service.core.script_path",
+        lambda: tmp_path / "missing" / "newton-change",
     )
     return _GateLab(devices=server.load_inventory(), calls=calls)
 
@@ -235,17 +240,6 @@ def _self_attr_calls(node: ast.AST, attribute: str) -> list[ast.Call]:
         ):
             found.append(candidate)
     return found
-
-
-def _newton_service_method(node: ast.Module, name: str) -> ast.FunctionDef:
-    """Find a method directly on the NewtonService class."""
-    for statement in node.body:
-        if not isinstance(statement, ast.ClassDef) or statement.name != "NewtonService":
-            continue
-        for member in statement.body:
-            if isinstance(member, ast.FunctionDef) and member.name == name:
-                return member
-    raise AssertionError(f"NewtonService.{name} not found")
 
 
 def test_mv1_3_01_tool_names_partition_into_device_and_no_device_tools() -> None:
@@ -379,7 +373,6 @@ def test_mv1_3_04_device_for_preserves_lookup_and_unknown_platform_errors(
 
 def test_mv1_3_05_service_methods_cannot_bypass_device_for() -> None:
     """AST-check that every device path goes through the gate."""
-    tree = ast.parse(Path(server.__file__).read_text(encoding="utf-8"))
 
     class SelfDeviceVisitor(ast.NodeVisitor):
         def __init__(self) -> None:
@@ -402,8 +395,11 @@ def test_mv1_3_05_service_methods_cannot_bypass_device_for() -> None:
             self.generic_visit(node)
             self.stack.pop()
 
+    # server.py and every mixin NewtonService inherits: a moved method is
+    # still checked, and a self.device call in a mixin is still caught
     visitor = SelfDeviceVisitor()
-    visitor.visit(tree)
+    for tree in service_trees():
+        visitor.visit(tree)
     device_calls = [
         (stack, line)
         for stack, line in visitor.calls
@@ -412,7 +408,7 @@ def test_mv1_3_05_service_methods_cannot_bypass_device_for() -> None:
     assert all("device_for" in stack for stack, _ in device_calls)
 
     for method_name, expected_tool in DEVICE_METHOD_TOOLS.items():
-        method = _newton_service_method(tree, method_name)
+        method = service_method(method_name)
         gated = _self_attr_calls(method, "device_for")
         assert len(gated) == 1, f"NewtonService.{method_name}"
 

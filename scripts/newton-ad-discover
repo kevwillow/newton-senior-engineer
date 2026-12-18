@@ -84,6 +84,10 @@ fi
 
 PYTHONPATH="$ROOT/mcp${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONPATH
+# Do not put the caller's working directory on the import path: the owner
+# runs this from a directory an agent can write to.
+PYTHONSAFEPATH=1
+export PYTHONSAFEPATH
 
 # The printed commands name the sibling launcher, wherever Newton is installed.
 NEWTON_AD_SETUP="${NEWTON_AD_SETUP:-$SCRIPT_DIR/newton-ad-setup}"

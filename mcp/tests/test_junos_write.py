@@ -1326,7 +1326,10 @@ def test_a_pending_revert_refuses_the_plan() -> None:
     device.pending = True
     with pytest.raises(vc.VendorRefusal) as excinfo:
         vc.stage_plan(jw.JunosOps(), device, CHANGE_TEXT, 150)
-    assert "pending" in str(excinfo.value)
+    assert str(excinfo.value) == (
+        "a commit-confirm is already pending on this device"
+    )
+    assert device.stage_sessions == 0
 
 
 # ---- review fixes ------------------------
@@ -1829,3 +1832,89 @@ def test_the_commit_list_of_a_device_is_read_before_the_abort() -> None:
 #    whose shell is not the CLI: the empty remote is refused for every
 #    platform but the ones whose login shell is the CLI
 #    (see test_vendor_ssh.py).
+
+
+# A Junos always lists at least one commit.  A read that holds no commit
+# entry did not answer, so it is never "idle", and a blank configuration
+# read is not an empty configuration with a valid base hash.
+
+
+def _blank_run(spec):  # type: ignore[no-untyped-def]
+    from newton_mcp.vendor_change import RunOut
+
+    prompt = "newton@lab-junos"
+    first = spec.stdin.splitlines()[0]
+    return RunOut("ok", f"{prompt}> {first} \n{prompt}> exit \n", "", 0)
+
+
+def test_blank_commit_list_is_unknown_not_idle() -> None:
+    from newton_mcp.adapters.junos_write import JunosOps
+
+    ops = JunosOps()
+    assert ops.snapshot(_blank_run).pending == "unknown"
+    assert ops.pending(_blank_run) == "unknown"
+
+
+UNREAD_PENDING_REFUSAL = "the commit-confirm state of this device could not be read"
+
+
+@pytest.mark.parametrize(
+    "blank_reads",
+    [PENDING_READ_SCRIPT, CONFIG_READ_SCRIPT, None],
+    ids=["blank-commit-list", "blank-configuration", "both-blank"],
+)
+def test_a_blank_read_is_refused_as_unread_and_never_as_pending(
+    blank_reads: str | None,
+) -> None:
+    """A Junos whose read comes back blank is refused as unread.
+
+    The driver could not read the commit-confirm state of the device, so
+    the refusal says that.  It never says that a revert is pending:
+    nothing the device sent says so.
+    """
+    device = FakeJunos()
+
+    def run(spec: vw.SessionSpec) -> vc.RunOut:
+        if blank_reads is None or spec.stdin == blank_reads:
+            return _blank_run(spec)
+        return device(spec)
+
+    outcome = vc.apply_plan(jw.JunosOps(), run, _plan(), [])
+    assert outcome.result == "refused"
+    assert outcome.log == UNREAD_PENDING_REFUSAL
+
+    with pytest.raises(vc.VendorRefusal) as excinfo:
+        vc.stage_plan(jw.JunosOps(), run, CHANGE_TEXT, 150)
+    assert str(excinfo.value) == UNREAD_PENDING_REFUSAL
+    assert device.stage_sessions == 0
+    assert device.apply_sessions == 0
+
+
+def test_a_blank_commit_list_never_confirms() -> None:
+    from newton_mcp.adapters.junos_write import JunosOps, confirm_script
+    from newton_mcp.vendor_change import RunOut
+
+    def run(spec):  # type: ignore[no-untyped-def]
+        if spec.stdin == confirm_script().stdin:
+            return RunOut("ok", "commit complete\n", "", 0)
+        return _blank_run(spec)
+
+    assert JunosOps().confirm(run) is False
+
+
+def test_an_abort_whose_check_read_is_blank_is_not_clean() -> None:
+    """The rollback ran, but a blank commit list after it proves nothing."""
+    device = FakeJunos()
+    device.set_commits([_tagged_commit(), FakeCommit(who="root")])
+    rolled = [False]
+
+    def run(spec):  # type: ignore[no-untyped-def]
+        if rolled[0]:
+            return _blank_run(spec)
+        out = device(spec)
+        if spec.stdin == ABORT_SCRIPT:
+            rolled[0] = True
+        return out
+
+    assert jw.JunosOps().abort(run) is False
+    assert rolled[0] is True

@@ -15,7 +15,7 @@ a row is missing, or when a gap has no bullet of its own.
   `scripts/owrt-change.sh`.
 - **OpenWrt no-install**: the router runs no Newton program; the host drives
   rpcd and uci over the router's HTTPS JSON-RPC web API
-  (`mcp/newton_mcp/noinstall_flow.py`, `mcp/newton_mcp/noinstall_read.py`).
+  (`mcp/newton_mcp/openwrt/noinstall_flow.py`, `mcp/newton_mcp/openwrt/noinstall_read.py`).
 - **VyOS/Junos**: the device holds its own revert in a commit-confirm
   (`mcp/newton_mcp/vendor_change.py`, `mcp/newton_mcp/adapters/vendor_write.py`,
   `mcp/newton_mcp/adapters/junos_write.py`).

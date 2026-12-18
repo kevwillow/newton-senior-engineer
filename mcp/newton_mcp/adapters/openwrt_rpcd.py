@@ -30,6 +30,7 @@ import binascii
 import hashlib
 import hmac
 import http.client
+import io
 import json
 import os
 import re
@@ -124,19 +125,22 @@ UBUS_NAMES: dict[int, str] = {
     10: "CONNECTION_FAILED",
 }
 
-#: The JSON-RPC error codes Newton knows by name.  -32000 and -32001
-#: are in the server-error range of the JSON-RPC spec; -32002 is the
-#: answer the router gives for a refused session (measured on lab-r1:
-#: an expired session, an unknown session and an ACL refusal).
+#: The JSON-RPC error codes Newton knows by name.  -32000 to -32003 are
+#: the codes uhttpd's ubus plugin sends (ubus.c, json_errors):
+#: "Object not found", "Session not found", "Access denied" and "ubus
+#: request timed out".  -32002 is the answer for a refused session
+#: (measured on lab-r1: an expired session, an unknown session and an
+#: ACL refusal).
 JSONRPC_NAMES: dict[int, str] = {
     -32700: "PARSE_ERROR",
     -32600: "INVALID_REQUEST",
     -32601: "METHOD_NOT_FOUND",
     -32602: "INVALID_PARAMS",
     -32603: "INTERNAL_ERROR",
-    -32000: "SERVER_ERROR",
-    -32001: "SERVER_ERROR",
+    -32000: "OBJECT_NOT_FOUND",
+    -32001: "SESSION_NOT_FOUND",
     -32002: "ACCESS_DENIED",
+    -32003: "TIMEOUT",
 }
 
 #: What a code Newton does not know is called.  The phrase has no
@@ -162,6 +166,30 @@ def code_name(code: object) -> str:
     if name is None:
         return UNEXPECTED_CODE
     return name
+
+
+class _Deadline:
+    """A socket whose reads all end by one monotonic deadline."""
+
+    def __init__(self, sock: ssl.SSLSocket, deadline: float) -> None:
+        self._sock = sock
+        self._deadline = deadline
+
+    def makefile(self, mode: str = "rb") -> io.BufferedReader:
+        outer = self
+
+        class _Raw(io.RawIOBase):
+            def readable(self) -> bool:
+                return True
+
+            def readinto(self, buffer: Any) -> int:
+                left = outer._deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError("the call deadline passed")
+                outer._sock.settimeout(left)
+                return outer._sock.recv_into(buffer)
+
+        return io.BufferedReader(_Raw())
 
 
 # ---- errors ----------------------------------------------------------------
@@ -549,7 +577,11 @@ class RpcdClient:
             ) from None
 
     def _read_answer(self, tls: ssl.SSLSocket, obj: str, fn: str) -> Any:
-        response = http.client.HTTPResponse(tls)
+        # timeout_s bounds the whole read, not each recv: a router that
+        # sends one byte every few seconds is cut off at the deadline.
+        response = http.client.HTTPResponse(
+            _Deadline(tls, time.monotonic() + self.timeout_s)  # type: ignore[arg-type]
+        )
         try:
             response.begin()
             # the router answered over HTTPS: this transport ran, and
@@ -577,7 +609,7 @@ class RpcdClient:
             )
         try:
             answer = json.loads(body.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):
             raise RpcdTransportError(
                 "the router's answer is not JSON", sent=True
             ) from None

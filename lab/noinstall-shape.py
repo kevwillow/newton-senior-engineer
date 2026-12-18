@@ -16,6 +16,8 @@ usage: noinstall-shape.py SHAPE [ARG]
   n06-cleanup    delete a forward an earlier n06 left behind
   n07            every uplink disabled: owner script, the internet check
                  fails, so Newton does not confirm and the router rolls back
+  n08            a named DHCP host deleted by an owner script, then its
+                 restore script: it comes back under its own name
 
 It drives the REAL NewtonService of the installed package (run it with the
 run's own venv python) and the real setup tool for the owner script. The
@@ -44,6 +46,7 @@ import time
 from pathlib import Path
 
 from newton_mcp import approve
+from newton_mcp.approve import proof as approve_proof
 from newton_mcp.server import NewtonError, NewtonService
 
 DEV = os.environ["NI_DEVICE"]
@@ -91,7 +94,7 @@ def ok(r):
 
 def approve_sid(sid):
     plan = json.loads((STATE / "plans" / f"{sid}.json").read_text())
-    approve._getpass = lambda prompt="": approve.read_passphrase_file(
+    approve_proof._getpass = lambda prompt="": approve.read_passphrase_file(
         os.environ["NI_APPROVE_PP"]).decode()
     old = sys.stdin
     sys.stdin = io.StringIO(f"approve {sid[:8]}\n")
@@ -269,6 +272,39 @@ def main():
                 owner_run(p["restore_session_id"])
         net = uci_show(svc, "network")
         want("uplinks back", not any(f"network.{u}.disabled='1'" in net for u in ups))
+
+    elif shape == "n08":
+        # a NAMED section deleted by an owner script comes back under its own
+        # name when the owner runs the restore script, with its options
+        h = "ni_h8"
+        batch = (f"set dhcp.{h}=host\nset dhcp.{h}.name='ni-h8'\n"
+                 f"set dhcp.{h}.mac='02:00:00:00:00:09'\nset dhcp.{h}.ip='192.168.1.78'")
+        p = call("plan lease", svc.plan, DEV, batch, WINDOW, owner_confirmed_in_chat=True,
+                 explanation=expl(f"dhcp.{h}.ip", "192.168.1.78", "a named DHCP host", 4))
+        if ok(p) and approve_sid(p["session_id"]):
+            call("apply", svc.apply, DEV, p["session_id"])
+            s = call("status", svc.status, DEV, p["session_id"])
+            want("named host confirmed", ok(s) and s.get("result") == "confirmed")
+        want("named host on the router", f"dhcp.{h}=host" in uci_show(svc, "dhcp"))
+        say("== n08 delete the named host by owner script")
+        p, _ = owner_change(svc, f"delete dhcp.{h}", "dhcp.lan.interface", "lan",
+                            "remove the named host", "confirmed")
+        want("named host gone", f"dhcp.{h}=" not in uci_show(svc, "dhcp"))
+        rsid = p.get("restore_session_id") if ok(p) else None
+        want("the delete has a restore plan", bool(rsid))
+        if rsid and approve_sid(rsid):
+            owner_run(rsid)
+            s = call("status", svc.status, DEV, rsid)
+            want("restore confirmed", ok(s) and s.get("result") == "confirmed")
+        dhcp = uci_show(svc, "dhcp")
+        want("restored under its own name", f"dhcp.{h}=host" in dhcp)
+        want("restored with its options", f"dhcp.{h}.ip='192.168.1.78'" in dhcp
+             and f"dhcp.{h}.mac='02:00:00:00:00:09'" in dhcp and f"dhcp.{h}.name='ni-h8'" in dhcp)
+        want("no stand-in section name", "newton_r_" not in dhcp)
+        say("== n08 cleanup")
+        owner_change(svc, f"delete dhcp.{h}", "dhcp.lan.interface", "lan",
+                     "remove the named host again", "confirmed")
+        want("named host gone at the end", f"dhcp.{h}=" not in uci_show(svc, "dhcp"))
 
     else:
         sys.exit(f"unknown shape {shape}")

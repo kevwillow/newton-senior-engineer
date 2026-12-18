@@ -941,6 +941,22 @@ def test_the_helper_refuses_a_domain_level_below_2016_clearly(server: Server) ->
     assert result["calls"] == []
 
 
+def test_the_plan_domain_levels_are_the_ms_adts_ones() -> None:
+    """MS-ADTS msDS-Behavior-Version has no 8 and no 9 (a Server 2019 or
+    2022 domain stays at 7)."""
+    assert plan.DOMAIN_LEVELS == {
+        "Win2000": 0,
+        "Win2003Mixed": 1,
+        "Win2003": 2,
+        "Win2008": 3,
+        "Win2008R2": 4,
+        "Win2012": 5,
+        "Win2012R2": 6,
+        "Win2016": 7,
+        "Win2025": 10,
+    }
+
+
 def test_the_helper_holds_the_domain_levels_of_the_plan_model() -> None:
     """The levels of build.ps1 are the ones of plan.py, and the level the
     Windows LAPS policy needs is the one of the plan model."""

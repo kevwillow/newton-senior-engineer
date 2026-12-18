@@ -246,7 +246,7 @@ def parse_answer(text: str, *, action: str) -> dict[str, Any]:
     """
     try:
         value = json.loads(text)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         raise HelperAnswerInvalid("the helper did not answer with one JSON object") from None
     if not isinstance(value, dict):
         raise HelperAnswerInvalid("the helper did not answer with one JSON object")

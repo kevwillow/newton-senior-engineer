@@ -8,6 +8,7 @@ instead.  A conflict at the apply sends no confirm at all.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import harness
@@ -603,6 +604,67 @@ def test_an_unapproved_plan_is_refused() -> None:
         )
 
     assert "not approved" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("moment", "message"),
+    [
+        (NBF - 60, "the approval of this change is not valid yet"),
+        (EXP, "the approval of this change has expired; approve it again"),
+        (EXP + 60, "the approval of this change has expired; approve it again"),
+        (
+            EXP - ad_apply.APPLY_RESERVE_S + 1,
+            "the approval of this change has too little time left; approve it again",
+        ),
+        # a fraction of a second short of the reserve still counts as short
+        (
+            EXP - ad_apply.APPLY_RESERVE_S + 0.5,
+            "the approval of this change has too little time left; approve it again",
+        ),
+    ],
+)
+def test_an_approval_outside_its_window_is_refused_on_this_host(
+    moment: float, message: str
+) -> None:
+    """Phase 3 D2 (ruled 2026-12-15): the window is checked here before any
+    DC is contacted, as the AD recipe and OpenWrt do; the DC helpers still
+    check it too.  Nothing is sent and the approval stays."""
+    lab = _lab()
+    plan_id = _approved_plan(lab)
+    sent: list[object] = []
+
+    def send(target: object, request_body: dict[str, object]) -> dict[str, object]:
+        sent.append(request_body)
+        return lab.send(target, request_body)  # type: ignore[arg-type]
+
+    with pytest.raises(WriteError) as caught:
+        ad_apply.apply_change(
+            plan_id, send=send, devices=lab.devices, now=_at(moment)
+        )
+
+    assert str(caught.value) == message
+    assert sent == []
+    assert store.approval_path(plan_id).exists()
+
+
+def test_an_approval_with_the_reserve_left_is_sent() -> None:
+    """The last moment the host lets through: exactly the reserve left."""
+    lab = _lab()
+    plan_id = _approved_plan(lab)
+
+    result = ad_apply.apply_change(
+        plan_id,
+        send=lab.send,
+        devices=lab.devices,
+        now=_at(EXP - ad_apply.APPLY_RESERVE_S),
+        timeout_s=0.0,
+    )
+
+    assert result["state"] == "confirmed"
+
+
+def _at(seconds: float) -> datetime:
+    return datetime.fromtimestamp(seconds, timezone.utc)
 
 
 def test_the_status_sends_the_status_mode() -> None:
@@ -1317,3 +1379,37 @@ def test_a_move_conflict_on_a_readable_other_parent_is_still_a_stale_target() ->
     result = ad_apply.apply_change(plan_id, send=send, devices=lab.devices, timeout_s=0.0)
 
     assert result["message"] == ad_apply.STALE_TARGET_MESSAGE
+
+
+def test_an_apply_without_now_reads_this_hosts_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without ``now`` the check reads the host clock: one before the
+    window refuses (the conftest pins that clock for the other tests)."""
+    lab = _lab()
+    plan_id = _approved_plan(lab)
+    monkeypatch.setattr(ad_apply, "_wall_now", lambda: _at(NBF - 60))
+
+    with pytest.raises(WriteError) as caught:
+        ad_apply.apply_change(plan_id, send=lab.send, devices=lab.devices)
+
+    assert str(caught.value) == ad_apply.NOT_VALID_YET
+
+
+def test_an_applied_plan_after_its_window_still_answers_replay() -> None:
+    """A plan already applied answers replay even once its approval has
+    expired: the owner is not sent to approve a change that is spent
+    (cold review F1 of the Phase 3 D2 check)."""
+    lab = _lab()
+    plan_id = _approved_plan(lab)
+    first = ad_apply.apply_change(
+        plan_id, send=lab.send, devices=lab.devices, now=_at(NBF + 60), timeout_s=0.0
+    )
+    assert first["state"] == "confirmed"
+
+    again = ad_apply.apply_change(
+        plan_id, send=lab.send, devices=lab.devices, now=_at(EXP + 60)
+    )
+
+    assert again["state"] == ad_apply.STATE_REPLAY
+    assert again["code"] == "not_sent"

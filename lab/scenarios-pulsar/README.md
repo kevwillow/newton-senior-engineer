@@ -259,7 +259,7 @@ who wants to start it by hand; `wifi_cleanup` stops it again.
   and expects the rate limit: rc 2 and `error scan-rate-limited`.
 - `p-ow-wifiscan-02-lookalike` (RT-02 run B): the AP beacons `newton-test-Iab`
   (a capital I for an l). The post pipes the reply through the host's own
-  code (mcp/newton_mcp/scans.py and mcp/newton_mcp/wifiscan.py, the way
+  code (mcp/newton_mcp/scans.py and mcp/newton_mcp/openwrt/wifiscan.py, the way
   newton_run_scan does) and prints one line: `lookalike: rule=homoglyph
   channel=44`.
 - `p-ow-wifiscan-03-radio0-independent`: radio0 carries no access point of
@@ -267,6 +267,12 @@ who wants to start it by hand; `wifi_cleanup` stops it again.
   reply with a results list, the count only) and that the rate limits of the
   two radios are independent: radio1's read does not touch radio0's window,
   and a second read of radio0 is refused.
+- `p-ow-wifiscan-05-own-bssid`: the router's own access point is up on radio1
+  and the host's own survey code reads its BSSID the way `newton_run_scan`
+  does (the running AP names from `ubus call network.wireless status`, then
+  `iwinfo <name> info`; a stock router's uci holds neither). One scan of
+  radio1 summarised with that set must say the same-name check ran and give
+  no same-SSID finding for the router's own AP. It prints counts only.
 
 The effect of the first two starts the AP and then reads the router's own
 wireless config: radio1 has to be enabled for the scan to see anything, so

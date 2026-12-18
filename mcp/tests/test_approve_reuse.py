@@ -18,6 +18,8 @@ import pytest
 from exhelp import record_fields
 
 import newton_mcp.approve as approve
+from newton_mcp.approve import openwrt as approve_openwrt
+from newton_mcp.approve import proof as approve_proof
 from newton_mcp.plan import compute_plan_hash
 
 
@@ -43,9 +45,9 @@ class TerminalInput(io.StringIO):
 
 
 class _FrozenDatetime(datetime):
-    """Freeze ``approve.datetime.now()`` to a fixed UTC instant.
+    """Freeze ``approve.openwrt.datetime.now()`` to a fixed UTC instant.
 
-    Same trick as test_approve.py: patching ``approve.datetime`` swaps the
+    Same trick as test_approve.py: patching ``approve.openwrt.datetime`` swaps the
     implementation ``datetime.now(timezone.utc)`` resolves to inside the
     module, so the display time and the approval creation time are the
     same instant in every run of a test.
@@ -64,8 +66,8 @@ class _FrozenDatetime(datetime):
 
 @pytest.fixture
 def frozen_now(monkeypatch):
-    """Freeze approve.datetime.now() to 2026-10-07T12:00:00+00:00."""
-    monkeypatch.setattr(approve, "datetime", _FrozenDatetime)
+    """Freeze approve.openwrt.datetime.now() to 2026-10-07T12:00:00+00:00."""
+    monkeypatch.setattr(approve_openwrt, "datetime", _FrozenDatetime)
     _FrozenDatetime._fixed = FROZEN
     yield FROZEN
     _FrozenDatetime._fixed = None
@@ -209,7 +211,7 @@ def test_render_plan_text_is_the_same_bytes_main_prints(
     prompt."""
     record = plan_record(staged_at=frozen_now.isoformat())
     write_plan(tmp_path, monkeypatch, record)
-    monkeypatch.setattr(approve, "_getpass", refuse_getpass)
+    monkeypatch.setattr(approve_proof, "_getpass", refuse_getpass)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput("no\n"))
     assert approve.main([SID]) == 1
     printed = capsys.readouterr().out
@@ -253,7 +255,7 @@ def test_render_plan_text_escapes_control_characters_in_a_diff_line(
     record["diff"] = "network.lan.proto='static\x1b[2J'\r\nnetwork.lan.ipaddr='192.0.2.1'"
     record["plan_hash"] = compute_plan_hash(record)
     write_plan(tmp_path, monkeypatch, record)
-    monkeypatch.setattr(approve, "_getpass", refuse_getpass)
+    monkeypatch.setattr(approve_proof, "_getpass", refuse_getpass)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput("no\n"))
     assert approve.main([SID]) == 1
     printed = capsys.readouterr().out
@@ -281,7 +283,7 @@ def test_main_refuses_an_expired_stage_with_the_same_bytes(
     """The refusal the dialog raises is the refusal the terminal prints."""
     record = plan_record(staged_at=(frozen_now - timedelta(hours=2)).isoformat())
     write_plan(tmp_path, monkeypatch, record)
-    monkeypatch.setattr(approve, "_getpass", refuse_getpass)
+    monkeypatch.setattr(approve_proof, "_getpass", refuse_getpass)
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput("no\n"))
     assert approve.main([SID]) == 1
     output = capsys.readouterr()

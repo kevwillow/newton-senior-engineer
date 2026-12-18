@@ -305,6 +305,10 @@ class _SrvView:
         self.all_hosts: set[str] = set()
         for row in _rows(document, "dc_hosts"):
             group = _number(row, "primaryGroupID")
+            if group is None and _text(row, "primaryGroupID") is not None:
+                # A primary group that is there but is no number says
+                # nothing about whether the controller is writable.
+                raise DnsDataError("the primaryGroupID of a domain controller is not a number")
             if group not in (PRIMARY_GROUP_DC, PRIMARY_GROUP_RODC):
                 continue
             host = _text(row, "dNSHostName")
@@ -319,12 +323,12 @@ class _SrvView:
 def _srv_view(spec: Spec, document: Document) -> _SrvView | CheckResult:
     try:
         view = _SrvView(document)
-    except DnsDataError:
+    except DnsDataError as exc:
         return _result(
             spec,
             Status.UNKNOWN,
             reason=UnknownReason.PARSE_REFUSED,
-            note="a DNS record or a domain controller object could not be read",
+            note=f"a DNS record or a domain controller object could not be read: {exc}",
         )
     if not view.found_node:
         return _result(

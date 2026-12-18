@@ -202,7 +202,7 @@ oneline() {
 # setup_launcher: the command an owner types for newton-router-setup. An
 # installed Newton (its launchers set NEWTON_HOME) refuses the bare name,
 # so the hint is the installed launcher (the rule of _launcher in
-# mcp/newton_mcp/approve.py).
+# mcp/newton_mcp/approve/__init__.py).
 setup_launcher() {
 	if [[ -n ${NEWTON_HOME:-} ]]; then
 		printf '%s' "sudo -u newton /usr/local/bin/newton-router-setup"
@@ -633,7 +633,7 @@ on_interrupt() {
 trap on_interrupt INT TERM
 
 backup_now() {
-	local host ts bk lead n
+	local host ts bk lead n max
 	handshake
 	host=$(r "$PROG hostname" </dev/null) || die "router unreachable"
 	host=$(printf '%s' "$host" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_' | cut -c1-63)
@@ -650,7 +650,13 @@ backup_now() {
 		bk="$BACKUPS/${host}-${ts}-$n.tar.gz"
 	done
 	BK_PARTIAL=$bk
-	r "$PROG backup" </dev/null > "$bk"
+	# the stream is device output: read one byte past the cap, then stop
+	# (the router's write ends on the closed pipe) and refuse an oversize one
+	max=${OWRT_MAX_BACKUP_BYTES:-67108864}
+	r "$PROG backup" </dev/null | head -c "$((max + 1))" > "$bk"
+	if (( $(stat -c %s -- "$bk") > max )); then
+		die "backup is larger than $max bytes (the partial file was removed)"
+	fi
 	tar -tzf "$bk" >/dev/null 2>&1 || die "backup failed or corrupt (the partial file was removed): $(oneline "$bk")"
 	BK_PARTIAL=
 	PLAN_BACKUP=$bk

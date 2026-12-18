@@ -26,7 +26,8 @@ Commands:
 
 Refusals at add time, all before anything is written:
   an unknown device; a no-install device (network rules need the
-  installed mode); a zone no inside vantage serves; a duplicate id; the
+  installed mode); a device whose platform is not openwrt (Newton runs
+  rules only in the plans of an installed OpenWrt router); a zone no inside vantage serves; a duplicate id; the
   17th rule of a device; a target outside the serving vantage's
   check_targets; a label outside [A-Za-z0-9 ,.'()-]{1,80}; an inventory
   device entry that is not a table; a check_targets entry that is not
@@ -197,7 +198,7 @@ def load_inventory(inventory: Path) -> tuple[dict[str, Any], dict[str, Any]]:
         refuse(message)
     try:
         data = tomllib.loads(inventory.read_text(encoding="utf-8"))
-    except (OSError, ValueError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, ValueError, RecursionError, tomllib.TOMLDecodeError) as exc:
         refuse(f"invalid inventory: {exc}")
     devices = data.get("devices", {})
     vantages = data.get("vantages", {})
@@ -227,7 +228,7 @@ def parse_rules(path: Path) -> list[dict[str, Any]]:
         refuse(message)
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, ValueError, RecursionError, tomllib.TOMLDecodeError) as exc:
         refuse(f"invalid rules file: {exc}")
     unknown_top = sorted(set(data) - {"rule"})
     if unknown_top:
@@ -367,7 +368,10 @@ def write_rules(path: Path, rows: list[dict[str, Any]]) -> None:
             lines.append(f'label = "{row["label"]}"')
         lines.append("")
     text = "\n".join(lines) + "\n"
-    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    except OSError as exc:
+        refuse(f"cannot write {path.name} in {path.parent}: {exc.strerror}; nothing was written")
     try:
         os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
@@ -407,7 +411,7 @@ def serving_vantages(
         names = {
             entry.get("name")
             for entry in zones
-            if isinstance(entry, dict)
+            if isinstance(entry, dict) and isinstance(entry.get("name"), str)
         } if isinstance(zones, list) else set()
         if zone not in names:
             continue
@@ -483,6 +487,13 @@ def cmd_add(args: argparse.Namespace) -> int:
         refuse(f"unknown device {args.device}")
     if devices[args.device].get("access", "installed") == "no-install":
         refuse(NO_INSTALL_MESSAGE)
+    platform = devices[args.device].get("platform")
+    if platform != "openwrt":
+        refuse(
+            "network rules run only on OpenWrt routers in the installed mode; "
+            f"{args.device} has platform {str(platform)[:32]!r}, where Newton "
+            "does not run them"
+        )
 
     path = rules_path(inventory)
     rows = parse_rules(path)
@@ -627,6 +638,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
     try:
+        # argparse hands a list back for a "--" in a positional place
+        for name in ("device", "id", "zone", "kind", "to", "label"):
+            value = getattr(args, name, None)
+            if value is not None and not isinstance(value, str):
+                refuse(f"{name} must be one plain word or value, not '--'")
         return args.run(args)
     except Refused as refusal:
         print(f"{PROGRAM}: {refusal}", file=sys.stderr)

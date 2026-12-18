@@ -23,6 +23,8 @@ from datetime import datetime, timezone
 import pytest
 
 import newton_mcp.approve as approve
+from newton_mcp.approve import openwrt as approve_openwrt
+from newton_mcp.approve import proof as approve_proof
 import newton_mcp.explanation as explanation
 import newton_mcp.scans as scans
 from exhelp import record_fields
@@ -192,7 +194,7 @@ def test_approve_plan_screen_escapes_blank_looking_in_diff_line(
     diff = f"wireless.radio0.country='{character}CA{character}'"
     record = plan_record(diff=diff)
     write_plan(tmp_path, monkeypatch, record)
-    monkeypatch.setattr(approve, "_getpass", lambda p: pytest.fail("getpass must not be called"))
+    monkeypatch.setattr(approve_proof, "_getpass", lambda p: pytest.fail("getpass must not be called"))
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput("no\n"))
     code = approve.main([SID])
     out = capsys.readouterr()
@@ -226,7 +228,7 @@ def test_approve_plan_screen_escapes_non_ascii_zs_in_diff_line(
     diff = f"wireless.radio0.country='{character}CA{character}'"
     record = plan_record(diff=diff)
     write_plan(tmp_path, monkeypatch, record)
-    monkeypatch.setattr(approve, "_getpass", lambda p: pytest.fail("getpass must not be called"))
+    monkeypatch.setattr(approve_proof, "_getpass", lambda p: pytest.fail("getpass must not be called"))
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput("no\n"))
     code = approve.main([SID])
     out = capsys.readouterr()
@@ -253,7 +255,7 @@ def test_approve_plan_screen_escapes_blank_looking_in_section_name(
     section = f"firewall.zone{character}.name=lan"
     record = plan_record(diff="firewall.zoneX.name='lan'", sections=[section])
     write_plan(tmp_path, monkeypatch, record)
-    monkeypatch.setattr(approve, "_getpass", lambda p: pytest.fail("getpass must not be called"))
+    monkeypatch.setattr(approve_proof, "_getpass", lambda p: pytest.fail("getpass must not be called"))
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput("no\n"))
     code = approve.main([SID])
     out = capsys.readouterr()
@@ -311,7 +313,7 @@ def test_approve_scan_screen_escapes_blank_looking_in_target(
     request_file.parent.mkdir(parents=True, exist_ok=True)
     request_file.write_text("{}", encoding="utf-8")
     monkeypatch.setattr(scans, "load_request", lambda state, request_id: malformed_request)
-    monkeypatch.setattr(approve, "_getpass", lambda p: pytest.fail("getpass must not be called"))
+    monkeypatch.setattr(approve_openwrt, "_getpass", lambda p: pytest.fail("getpass must not be called"))
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput("no\n"))
     code = approve.main([SCAN_REQUEST_ID])
     out = capsys.readouterr()
@@ -365,7 +367,7 @@ def test_approve_scan_screen_escapes_blank_looking_in_request_id(tmp_path, monke
     state.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("NEWTON_STATE_DIR", str(state))
     monkeypatch.setattr(scans, "load_request", lambda state, request_id: malformed_request)
-    monkeypatch.setattr(approve, "_getpass", lambda p: pytest.fail("getpass must not be called"))
+    monkeypatch.setattr(approve_openwrt, "_getpass", lambda p: pytest.fail("getpass must not be called"))
     monkeypatch.setattr(approve.sys, "stdin", TerminalInput("no\n"))
     code = approve._approve_scan(bad_id)
     out = capsys.readouterr()

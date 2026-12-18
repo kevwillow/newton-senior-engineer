@@ -25,8 +25,9 @@ import pytest
 from exhelp import explained
 
 import newton_mcp.server as server
-from newton_mcp import noinstall_flow
-from newton_mcp import noinstall_read
+import newton_mcp.service.plan as service_plan
+from newton_mcp.openwrt import noinstall_flow
+from newton_mcp.openwrt import noinstall_read
 from newton_mcp import recipes as recipes_mod
 from newton_mcp import redact as _redact
 from noinstall_fakes import FakeRouter
@@ -780,7 +781,7 @@ def test_a_live_grant_lets_the_no_install_flow_decide_the_waiver(
     monkeypatch.setattr(
         noinstall_read, "default_client_factory", lambda _device: router
     )
-    monkeypatch.setattr(server, "_grant_can_waive_chat", lambda _device: True)
+    monkeypatch.setattr(service_plan, "_grant_can_waive_chat", lambda _device: True)
     monkeypatch.setattr(server, "_grant_waives_chat", lambda *_a, **_k: False)
     reached: list[str] = []
 
@@ -812,7 +813,7 @@ def test_a_request_without_the_owners_yes_never_reaches_an_installed_router(
     reads: list[str] = []
     planned: list[tuple] = []
     monkeypatch.setattr(server.NewtonService, "read", _fake_read(reads))
-    monkeypatch.setattr(server, "_grant_can_waive_chat", lambda _device: False)
+    monkeypatch.setattr(service_plan, "_grant_can_waive_chat", lambda _device: False)
     monkeypatch.setattr(
         server.NewtonService, "plan", _fake_installed_plan_recording(planned)
     )

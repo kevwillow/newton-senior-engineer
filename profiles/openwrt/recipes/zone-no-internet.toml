@@ -3,7 +3,7 @@ title = "Take a guest or IoT network off the internet"
 summary = "A guest or IoT network made by guest-network loses the internet but keeps DHCP and the router's DNS."
 platform = "openwrt"
 version = 1
-risk = "LOW: admin network untouched; the zone keeps DHCP and the router's DNS but loses the internet; data can still leak through that DNS; a LuCI-made zone is refused (no name); guest-network restores it."
+risk = "LOW: the zone keeps DHCP and the router's DNS but loses the internet; data can still leak through that DNS; a LuCI-made zone is refused; undo this change (newton_plan_undo) to put it back."
 requires_set = ["firewall.{zone}_fwd.dest"]
 suggest_rule = "newton-rules add <device> {zone}-offline {zone} blocked internet --label 'the {zone} network cannot reach the internet'"
 

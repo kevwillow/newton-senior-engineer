@@ -1,0 +1,1 @@
+ubus call network.interface.lan status

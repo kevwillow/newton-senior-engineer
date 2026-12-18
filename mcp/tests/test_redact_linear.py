@@ -22,9 +22,13 @@ N = 50_000
 
 
 def _timed(text: str) -> tuple[str, float]:
-    start = time.perf_counter()
+    # CPU time of this process, not wall time: on a loaded gate host (other
+    # test workers, other jobs) wall time also counts the waits for a CPU,
+    # which made the cost ratio below swing from 1.1 to 3.9 (measured
+    # 2026-12-17, 200 trials with every core busy; CPU time: 1.96 to 2.02).
+    start = time.process_time()
     out = redact.redact_text(text)
-    return out, time.perf_counter() - start
+    return out, time.process_time() - start
 
 
 def test_dotted_long_space_value_is_linear_and_redacted():
@@ -68,7 +72,5 @@ def test_doubling_input_less_than_triples_cost():
 def _min_run(text: str) -> float:
     times = []
     for _ in range(5):
-        start = time.perf_counter()
-        redact.redact_text(text)
-        times.append(time.perf_counter() - start)
+        times.append(_timed(text)[1])
     return min(times)

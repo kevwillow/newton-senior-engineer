@@ -106,6 +106,24 @@ _VBASH_REMOTE = "vbash -s"
 _SCRIPT_TEMPLATE = "source /opt/vyatta/etc/functions/script-template"
 _LINE_ERROR_RE = re.compile(r"NEWTON-LINE-ERROR (\d+)")
 
+# The most digits of a device number that are read as a number.  A longer
+# run is device text and not a count: int() refuses more than 4300 digits
+# and a number this long names nothing real.
+MAX_NUMBER_DIGITS = 12
+
+
+def capped_int(digits: str) -> int:
+    """The number of a digit run in device output, capped.
+
+    A run longer than ``MAX_NUMBER_DIGITS`` is read as ``10**12``, a
+    number just above anything of that many digits that a real device
+    prints, so a hostile run never raises ValueError out of a parser and
+    never reads as a small number.
+    """
+    if len(digits) > MAX_NUMBER_DIGITS:
+        return 10**MAX_NUMBER_DIGITS
+    return int(digits)
+
 # The file every statement writes its stderr to.  VyOS reports a refused
 # path on stderr and still exits zero, so the exit status of a statement
 # says nothing at all: the stderr file is the evidence of a VyOS error.
@@ -617,7 +635,7 @@ def _session_error(lines: Sequence[str]) -> bool:
     """Does the output carry the error of a session that was not prepared?"""
     for line in lines:
         match = _LINE_ERROR_RE.fullmatch(line.rstrip())
-        if match and int(match.group(1)) == 0:
+        if match and capped_int(match.group(1)) == 0:
             return True
     return False
 
@@ -639,7 +657,7 @@ def parse_stage(out: str) -> StageResult:
     for line in lines:
         match = _LINE_ERROR_RE.fullmatch(line.rstrip())
         if match:
-            bad_line = int(match.group(1))
+            bad_line = capped_int(match.group(1))
             break
     diff = _between(lines, BEGIN_DIFF, END_DIFF)
     if diff is None:

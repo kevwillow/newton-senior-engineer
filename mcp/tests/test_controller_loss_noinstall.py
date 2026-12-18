@@ -38,9 +38,9 @@ from typing import Any
 
 import pytest
 
-from newton_mcp import noinstall_flow
-from newton_mcp import noinstall_read
-from newton_mcp import rpcd_txn
+from newton_mcp.openwrt import noinstall_flow
+from newton_mcp.openwrt import noinstall_read
+from newton_mcp.openwrt import rpcd_txn
 from newton_mcp import server as _server
 from newton_mcp.adapters import openwrt_rpcd as rpcd
 

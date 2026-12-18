@@ -145,6 +145,8 @@ Then run the bootstrap with the absolute path of your clone (never `~/newton`) a
 ```sh
 newton-bootstrap install <repo> <40-hex-commit-id>
 ```
+`<repo>` must be a main checkout (or a bare repository), not a `git worktree`: the bootstrap refuses a path whose
+`.git` is a file and says so.
 The bootstrap checks the commit itself and asks for `install ` and the full 40-hex id. A bootstrap installed by an
 earlier release asks for a 12-hex prefix of the id instead: type what its prompt asks for. The update never replaces
 the bootstrap and says when the installed one differs from the release's; then update it, from the same root shell:

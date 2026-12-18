@@ -79,7 +79,7 @@ class Unit:
 		self.tmpdir_snap = tmp_path / "tmpdir_snap"
 		self.jobs = tmp_path / "jobs.txt"
 
-	def run(self, code, tty=None, extra_env=None):
+	def run(self, code, tty=None, extra_env=None, new_session=False):
 		env = {k: v for k, v in os.environ.items() if not k.startswith("NEWTON_")}
 		env.pop("DISPLAY", None)
 		env.update(
@@ -129,6 +129,9 @@ class Unit:
 			capture_output=True,
 			text=True,
 			timeout=60,
+			# a new session has no controlling terminal: /dev/tty is
+			# there and readable by its mode, but cannot be opened
+			start_new_session=new_session,
 		)
 
 	def argv(self):
@@ -209,6 +212,22 @@ def test_read_secret_empty_tty_file_dies(unit):
 	r = unit.run("read_secret V 'prompt: '\n", tty=[])
 	assert r.returncode == 2
 	assert "error:" in r.stderr
+
+
+def test_read_secret_with_no_terminal_says_so_without_a_shell_error(unit):
+	r = unit.run("read_secret V 'prompt: '\n", new_session=True)
+	assert r.returncode == 2
+	assert "error: needs a terminal" in r.stderr
+	assert "/dev/tty:" not in r.stderr
+	assert not re.search(r"line \d+:", r.stderr)
+
+
+def test_read_answer_with_no_terminal_is_an_empty_answer_without_a_shell_error(unit):
+	r = unit.run("read_answer A\nprintf '[%s]' \"$A\"\n", new_session=True)
+	assert r.returncode == 0
+	assert r.stdout.endswith("[]")
+	assert "/dev/tty:" not in r.stderr
+	assert not re.search(r"line \d+:", r.stderr)
 
 
 def test_read_secret_value_not_in_child_env(unit):
@@ -5779,3 +5798,64 @@ def test_approval_key_run_does_not_print_done_line(router_unit):
 	lines = r.stdout.splitlines()
 	assert "PASS approval key already set" in lines
 	assert not any(l.startswith("DONE approval-key") for l in lines)
+
+
+HEADER_FORMS = [
+	"[devices.r1]  # the lab router",
+	"[ devices.r1 ]",
+	'[devices."r1"]',
+	"[devices.'r1']",
+	"[devices . r1]",
+]
+
+
+@pytest.mark.parametrize("header", HEADER_FORMS)
+def test_inventory_editors_find_every_toml_header_form(unit, header):
+	# a header TOML accepts (a comment, spaces, quotes) is found by both
+	# line editors, and the next device's table still ends this one
+	body = (
+		header + "\n"
+		'host = "10.1.2.3"\n'
+		"\n"
+		"[devices.other]\n"
+		'host = "10.1.2.4"\n'
+	)
+	inf = unit.tmp / "devs_in.toml"
+	inf.write_text(body)
+	import tomllib
+	out = _run_inventory_text(unit, "r1", "/keys/r1", "/keys/r1.kh", inf)
+	parsed = tomllib.loads(out)["devices"]
+	assert parsed["r1"]["key_file"] == "/keys/r1"
+	assert parsed["r1"]["known_hosts"] == "/keys/r1.kh"
+	assert "key_file" not in parsed["other"]
+	r = unit.run(
+		"inventory_fields_text r1 set access no-install < '%s'\n" % inf)
+	assert r.returncode == 0, r.stderr
+	parsed = tomllib.loads(r.stdout)["devices"]
+	assert parsed["r1"]["access"] == "no-install"
+	assert "access" not in parsed["other"]
+
+
+@pytest.mark.parametrize("next_header", ["[ vantages.pc1 ]", '[vantages."pc1"]', "[[ vantages ]]", "  [settings]"])
+def test_inventory_editors_stop_at_any_line_that_starts_with_a_bracket(unit, next_header):
+	# a table that is not a device ends the device's table, spaced or quoted
+	body = (
+		"[devices.r1]\n"
+		'host = "10.1.2.3"\n'
+		"\n" + next_header + "\n"
+		'key_file = "/keys/vantage"\n'
+		'access = "keep"\n'
+	)
+	inf = unit.tmp / "devs_in.toml"
+	inf.write_text(body)
+	import tomllib
+	out = _run_inventory_text(unit, "r1", "/keys/r1", "/keys/r1.kh", inf)
+	assert out.count('key_file = "/keys/r1"') == 1
+	assert 'key_file = "/keys/vantage"' in out
+	assert out.index('key_file = "/keys/r1"') < out.index(next_header)
+	tomllib.loads(out)
+	r = unit.run(
+		"inventory_fields_text r1 set access no-install < '%s'\n" % inf)
+	assert r.returncode == 0, r.stderr
+	assert r.stdout.index("no-install") < r.stdout.index(next_header)
+	assert 'access = "keep"' in r.stdout

@@ -82,13 +82,12 @@ def _readme_ad_line() -> str:
 
 
 def _tools() -> dict[str, str]:
-    from mcp.shared.memory import create_connected_server_and_client_session
+    from mcp_client import connected_client
 
     async def listed() -> Any:
-        async with create_connected_server_and_client_session(
-            server.mcp._mcp_server
+        async with connected_client(
+            server.mcp
         ) as session:
-            await session.initialize()
             return await session.list_tools()
 
     return {

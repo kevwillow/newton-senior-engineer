@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import pytest
 
-from newton_mcp import noinstall_checks as checks
+from newton_mcp.openwrt import noinstall_checks as checks
 from newton_mcp import probes
 from noinstall_fakes import FakeSession
 

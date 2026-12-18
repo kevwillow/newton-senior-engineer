@@ -709,7 +709,7 @@ def _check(recipe_id: str, data: Any) -> dict[str, Any]:
 def _parse(recipe_id: str, raw: bytes) -> dict[str, Any]:
     try:
         data = tomllib.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise RecipeError(f"recipe {recipe_id}: the file is not valid TOML ({exc})") from exc
     recipe = _check(recipe_id, data)
     recipe["sha256"] = hashlib.sha256(raw).hexdigest()

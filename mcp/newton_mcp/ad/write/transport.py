@@ -48,7 +48,7 @@ def _one_object(text: str) -> dict[str, Any]:
     """The one JSON object of the answer, or an error."""
     try:
         value = json.loads(text)
-    except (json.JSONDecodeError, ValueError):
+    except (json.JSONDecodeError, ValueError, RecursionError):
         raise TransportError("error", "the helper did not answer with one JSON object") from None
     if not isinstance(value, dict):
         raise TransportError("error", "the helper did not answer with one JSON object")

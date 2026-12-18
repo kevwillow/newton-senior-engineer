@@ -32,9 +32,9 @@ from typing import Any, Callable
 
 import pytest
 
-from newton_mcp import owner_backup
+from newton_mcp.openwrt import owner_backup
 from newton_mcp.adapters.openwrt_rpcd import RpcdCallFailed, RpcdError
-from newton_mcp.owner_backup import Backup, BackupError
+from newton_mcp.openwrt.owner_backup import Backup, BackupError
 from newton_mcp.server import Device
 import noinstall_answers
 import owner_answers
@@ -140,6 +140,8 @@ def _answers(extra: dict[tuple[str, str], Any] | None = None) -> dict[tuple[str,
     table: dict[tuple[str, str], Any] = {
         ("file", "list"): {"entries": []},
         ("system", "board"): _measured("system.board")[1],
+        # the router's own clock: the age of an undo file is measured on it
+        ("system", "info"): lambda obj, fn, args: {"localtime": int(time.time())},
         ("uci", "get"): lambda obj, fn, args: _measured(
             "uci.get." + str(args.get("config", ""))
         ),
@@ -287,6 +289,85 @@ def test_an_unreadable_mtime_keeps_the_short_message(tmp_path: Path) -> None:
     assert "leftover undo file" not in message, message
 
 
+def _listing(mtime: Any) -> dict[tuple[str, str], Any]:
+    return {("file", "list"): {"entries": [{"name": "dhcp", "type": "file", "mtime": mtime}]}}
+
+
+def test_the_age_of_an_undo_file_is_measured_on_the_routers_clock(tmp_path: Path) -> None:
+    """A router whose clock is days behind the host still shows a window
+    opened seconds ago, by its own clock, as a live window."""
+    router_now = 1_000_000
+    client = FakeClient(
+        _answers(
+            {
+                **_listing(router_now - 20),
+                ("system", "info"): {"localtime": router_now},
+            }
+        )
+    )
+    with pytest.raises(BackupError) as excinfo:
+        owner_backup.take(factory(client), _device(tmp_path), ["firewall"])
+    message = str(excinfo.value)
+    assert "waiting for confirmation" in message, message
+    assert "leftover undo file" not in message, message
+
+
+def test_a_real_leftover_is_found_when_the_routers_clock_is_ahead(tmp_path: Path) -> None:
+    router_now = int(time.time()) + 10 * 86400
+    client = FakeClient(
+        _answers(
+            {
+                **_listing(router_now - 3600),
+                ("system", "info"): {"localtime": router_now},
+            }
+        )
+    )
+    with pytest.raises(BackupError) as excinfo:
+        owner_backup.take(factory(client), _device(tmp_path), ["firewall"])
+    assert "leftover undo file from 1 hour ago" in str(excinfo.value)
+
+
+def test_an_unreadable_router_clock_gives_no_age(tmp_path: Path) -> None:
+    """Without the router's own time the age is unknown, and an unknown
+    age is a live window; the host clock is never used instead."""
+    client = FakeClient(
+        _answers({**_listing(int(time.time()) - 3 * 86400), ("system", "info"): 6})
+    )
+    with pytest.raises(BackupError) as excinfo:
+        owner_backup.take(factory(client), _device(tmp_path), ["firewall"])
+    message = str(excinfo.value)
+    assert "waiting for confirmation" in message, message
+    assert "leftover undo file" not in message, message
+
+
+def test_an_mtime_in_the_routers_future_is_an_unknown_age(tmp_path: Path) -> None:
+    from newton_mcp.openwrt import rpcd_txn
+
+    now = int(time.time())
+    # an age of zero would be a stated age; a future mtime states none
+    assert rpcd_txn.undo_file_age([{"mtime": now + 3600}], now=now) is None
+    client = FakeClient(_answers(_listing(now + 3600)))
+    with pytest.raises(BackupError) as excinfo:
+        owner_backup.take(factory(client), _device(tmp_path), ["firewall"])
+    assert "waiting for confirmation" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "mtime", [float("inf"), float("-inf"), float("nan"), 1e999, 10**400, -(10**400)]
+)
+def test_a_non_finite_or_huge_mtime_is_an_unknown_age(tmp_path: Path, mtime: Any) -> None:
+    """The documented contract: an mtime that cannot be read proves
+    nothing, so the age is None and the plan is refused with the
+    pending-window message, not a traceback."""
+    from newton_mcp.openwrt import rpcd_txn
+
+    assert rpcd_txn.undo_file_age([{"mtime": mtime}], now=1_000_000) is None
+    client = FakeClient(_answers(_listing(mtime)))
+    with pytest.raises(BackupError) as excinfo:
+        owner_backup.take(factory(client), _device(tmp_path), ["firewall"])
+    assert "waiting for confirmation" in str(excinfo.value)
+
+
 def test_a_config_the_router_does_not_have_is_refused(tmp_path: Path) -> None:
     # the measured answer for a config with no file on lab-r1 is [4]
     client = FakeClient(_answers())
@@ -351,7 +432,7 @@ def test_the_backup_names_the_config_it_could_not_read(tmp_path: Path) -> None:
 
 
 def test_the_backup_does_not_cover_the_configs_newton_cannot_read() -> None:
-    from newton_mcp import owner_ops
+    from newton_mcp.openwrt import owner_ops
 
     for config in ("rpcd", "uhttpd", "dropbear", "luci"):
         assert config not in owner_ops.ALLOWED_CONFIGS
@@ -590,3 +671,59 @@ def test_the_backup_works_with_the_real_session_type(tmp_path: Path) -> None:
     client = RealShapeClient(_answers())
     backup = owner_backup.take(factory(client), _device(tmp_path), ["system"])
     assert "system" in backup.configs
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        pytest.param(b"\x81\xfe not utf-8", id="not-utf8"),
+        pytest.param(b"[" * 200000, id="too-deep"),
+        pytest.param(b"\xff", id="one-byte"),
+    ],
+)
+def test_a_manifest_that_cannot_be_decoded_is_a_missing_backup(
+    tmp_path: Path, raw: bytes
+) -> None:
+    """A manifest that is not UTF-8 or nests too deep is the same
+    refusal as a missing one, never a traceback."""
+    state = _state(tmp_path)
+    owner_backup.write(state, "a" * 32, _backup(tmp_path))
+    manifest = state / "owner-scripts" / ("a" * 32) / "backup" / "manifest.json"
+    manifest.write_bytes(raw)
+    with pytest.raises(BackupError) as excinfo:
+        owner_backup.load(state, "a" * 32)
+    assert str(excinfo.value) == "the backup of this plan is missing"
+
+
+def test_a_backup_file_nested_too_deep_is_refused_on_load(tmp_path: Path) -> None:
+    import hashlib
+    import json
+
+    state = _state(tmp_path)
+    owner_backup.write(state, "a" * 32, _backup(tmp_path))
+    directory = state / "owner-scripts" / ("a" * 32) / "backup"
+    deep = b"[" * 200000
+    (directory / "firewall.json").write_bytes(deep)
+    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    manifest["files"]["firewall"]["sha256"] = hashlib.sha256(deep).hexdigest()
+    (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(BackupError):
+        owner_backup.load(state, "a" * 32)
+
+
+def test_a_router_clock_read_that_fails_keeps_the_pending_window_message(
+    tmp_path: Path,
+) -> None:
+    from newton_mcp.adapters.openwrt_rpcd import RpcdTransportError
+
+    client = FakeClient(
+        _answers(
+            {
+                **_listing(int(time.time()) - 3 * 86400),
+                ("system", "info"): RpcdTransportError("gone", sent=False),
+            }
+        )
+    )
+    with pytest.raises(BackupError) as excinfo:
+        owner_backup.take(factory(client), _device(tmp_path), ["firewall"])
+    assert "waiting for confirmation" in str(excinfo.value)

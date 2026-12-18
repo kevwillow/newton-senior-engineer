@@ -127,20 +127,23 @@ _FLAG_SUBSTRINGS = (
     "confirmation_id",
     "t0-exp",
 )
-_NEWTON_RE = re.compile(r"\bnewton\b", re.IGNORECASE)
+# `newton_result` names Newton too: the underscore is a word character, so
+# a plain word boundary after `newton` misses it
+_NEWTON_RE = re.compile(r"\bnewton(?:_|\b)", re.IGNORECASE)
 # Newton-field imitation pattern (multiline so `^` matches each line start).
 # Two alternates, both case-insensitive:
 #   (a) a quoted field name followed (anywhere in the line) by whitespace
 #       and a colon -- catches `"status": "ok"` and `"source":` mid-line.
 #   (b) the line-start form, bare-or-quoted name, then `:` or `=` --
 #       catches `truncated = false`, `kind: x`.
-# Names mirror the envelope (`kind`/`source`/`text`) and the SanitisedText
-# and Sanitised result keys; the closing `"?\s*[:=]` in (b) makes `database`
+# Names mirror the envelope (`kind`/`source`/`text`), the SanitisedText
+# and Sanitised result keys and the top-level fields of Newton's own
+# answers; the closing `"?\s*[:=]` in (b) makes `database`
 # not match (`base=` does not directly follow `data`), and the literal
 # `"..."` quotes in (a) make `datapath` not match.
 _FIELD_ANCHOR_RE = re.compile(
-    r'"(?:kind|getter|tier|caveat|certified|source|text|status|truncated|data|device_role_enforced|approval)"\s*:'
-    r'|^\s*"?(?:kind|getter|tier|caveat|certified|source|text|status|truncated|data|device_role_enforced|approval)"?\s*[:=]',
+    r'"(?:kind|getter|tier|caveat|certified|source|text|status|truncated|data|device_role_enforced|approval|result|newton_result|approval_required|consent_basis|owner_confirmed_in_chat|route_note|session_id|plan_id)"\s*:'
+    r'|^\s*"?(?:kind|getter|tier|caveat|certified|source|text|status|truncated|data|device_role_enforced|approval|result|newton_result|approval_required|consent_basis|owner_confirmed_in_chat|route_note|session_id|plan_id)"?\s*[:=]',
     re.IGNORECASE | re.MULTILINE,
 )
 # A line that is ONLY the key `"data"`, a colon and an opening `{`/`[` carries

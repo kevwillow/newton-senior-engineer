@@ -65,8 +65,8 @@ sys.path.insert(0, str(REPO / "mcp"))
 sys.path.insert(0, str(REPO / "mcp" / "tests"))
 
 from newton_mcp import approve  # noqa: E402
-from newton_mcp import owner_flow  # noqa: E402
-from newton_mcp import owner_records  # noqa: E402
+from newton_mcp.openwrt import owner_flow  # noqa: E402
+from newton_mcp.openwrt import owner_records  # noqa: E402
 from newton_mcp.server import Device  # noqa: E402
 
 import noinstall_answers  # noqa: E402
@@ -107,8 +107,8 @@ import sys
 
 sys.path.insert(0, __MCP_DIR__)
 
-from newton_mcp import owner_verify
-from newton_mcp.rpcd_cli import main as rpcd_main
+from newton_mcp.openwrt import owner_verify
+from newton_mcp.openwrt.rpcd_cli import main as rpcd_main
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GROUPS = __GROUPS__
@@ -1128,7 +1128,7 @@ action_owner_run
 
 def _status_of(env, sid):
     """What the no-install status says about a run of the owner script."""
-    from newton_mcp import noinstall_flow
+    from newton_mcp.openwrt import noinstall_flow
 
     password = _password_file(env)
     service = FakeService(

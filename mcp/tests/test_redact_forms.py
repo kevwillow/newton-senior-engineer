@@ -102,3 +102,193 @@ def test_new_multiline_and_block_forms_are_idempotent():
     text = f"wireless.x.key='a\n{SECRET}'\n-----BEGIN PGP PRIVATE KEY BLOCK-----\n{SECRET}"
     once = redact.redact_text(text, KEY)
     assert redact.redact_text(once, KEY) == once
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"psk:a\r{SECRET}\t\n",
+        f"psk=a\r{SECRET}\t\n",
+        f"wireless.x.key=a\r{SECRET}\t\n",
+        f"psk:a\r&{SECRET}\n",
+        f"psk:a\x0b#{SECRET}\n",
+        f"psk=a\r#\r\r{SECRET}\n",
+        f"psk:a\u2028&{SECRET}\n",
+        f"psk:a\x1e&{SECRET}\r\n",
+        "psk:<redacted:1e9ba3b8>\t\n",
+        "psk: <redacted:1e9ba3b8> \n",
+        "psk=<redacted:1e9ba3b8>\t\n",
+        "wireless.x.key=<redacted:1e9ba3b8>\t\n",
+        "wireless.x.key='<redacted:1e9ba3b8>'\t\n",
+    ],
+)
+def test_a_placeholder_with_trailing_blanks_is_not_redacted_again(text):
+    """A second pass keeps the placeholder a first pass wrote, even when
+    blanks or a lone line break other than a newline follow it (found by
+    fuzzing: a CR, a vertical tab or U+2028 in the value)."""
+    once = redact.redact_text(text, KEY)
+    assert SECRET not in once
+    assert redact.redact_text(once, KEY) == once
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f'msg "key":"\n"psk": "{SECRET}"',
+        f'"key":"x\n"psk": "{SECRET}"\n',
+        f'"key": "x\n  "psk": "{SECRET}",\n',
+        f'"Wkey":"x\r\n"wpa_psk": "{SECRET}"\r\n',
+        f'"key":"x\\\n"psk": "{SECRET}"\n',
+        f'x"key":\n"admin_password": "{SECRET}"',
+        f'"key": "psk": "{SECRET}"',
+        f'"key": "{SECRET}": x',
+        f'a"key":""key":{SECRET}',
+        f'<ekey="key":""key": "{SECRET}"',
+    ],
+)
+def test_an_unclosed_json_string_does_not_hide_the_next_lines_secret(text):
+    """A JSON string ends, unclosed, at a quote that opens the next member's
+    name: read as a close, that quote hid the member and its secret was
+    shown.  A
+    string with a colon after it, or a closing quote that also opens the
+    next name, hid the next member the same way (found by fuzzing; a log
+    line can end in '"key":"')."""
+    out = redact.redact_text(text, KEY)
+    assert SECRET not in out
+    assert redact.redact_text(out, KEY) == out
+
+
+_NAME = "psk"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f'"{_NAME}"::"{_NAME}": "{_NAME}":"\n{SECRET}',
+        f'"{_NAME}": "{_NAME}":"\n{SECRET}',
+        f'"{_NAME}":x "{_NAME}":"\n{SECRET}',
+        f'"{_NAME}"::"{_NAME}": "{_NAME}"\n:"\n{SECRET}',
+        f'"{_NAME}": "{_NAME}": "\n{SECRET}',
+    ],
+)
+def test_a_malformed_value_before_an_unclosed_secret_string_keeps_it_redacted(text):
+    """A malformed value is cut at the end of its line, but when it is itself
+    a secret member's name whose value is a string that opens on that line (or
+    after a colon on the next) and never closes, the cut runs to the end of
+    the text: the lone member is redacted whole, and so is the same member
+    after a malformed prefix."""
+    out = redact.redact_text(text, KEY)
+    assert SECRET not in out
+    assert redact.redact_text(out, KEY) == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '"key":[""]key":"',
+        '"key":[""""""]:',
+        f'"key":[""]key": "{SECRET}"',
+        f'"key": abc :{SECRET}',
+    ],
+)
+def test_redaction_is_its_own_fixed_point(text):
+    """A placeholder can make the text beside it read as a new secret form;
+    the passes run until the text stops changing, so a second call changes
+    nothing (found by fuzzing)."""
+    out = redact.redact_text(text, KEY)
+    assert SECRET not in out
+    assert redact.redact_text(out, KEY) == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f'{{"password": "abc\n{SECRET}"}}',
+        f'{{"psk": "abc\n{SECRET}\n"}}',
+    ],
+)
+def test_a_json_secret_broken_over_lines_is_redacted_whole(text):
+    """A secret JSON string that runs over a newline is redacted to its
+    closing quote, as before the member-name fix; only a quote that opens
+    the next member name ends it early."""
+    out = redact.redact_text(text, KEY)
+    assert SECRET not in out
+    assert redact.redact_text(out, KEY) == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f'{{"psk": "line1\nline2{SECRET}": 5}}',
+        f'{{\n  "key": "part1\n  {SECRET}": "x"\n}}',
+        f'{{"psk": "x": 1, "key":\n  "{SECRET}"}}',
+        f'{{"psk": 1 : "key":\n  "{SECRET}"}}',
+        f'{{"psk": x"psk": ": {SECRET}\\"',
+        f'{{"psk": "abc"glued {SECRET}"}}',
+        f'{{"psk": "abc""glued {SECRET}"}}',
+        f'{{"psk": "x": 1, "name": "a", "key":\n  "{SECRET}"}}',
+        f'{{"psk": "abc""key": "{SECRET}"}}',
+        f'{{"psk": "wifi_psk": \n  {SECRET}"}}',
+    ],
+)
+def test_a_json_value_with_a_colon_after_it_does_not_show_what_follows(text):
+    """A value with a colon after it is redacted to the end of the line its
+    own end is on, and that cut stops at a secret member name inside it, so
+    the member's value on the next line is still judged (found by review)."""
+    out = redact.redact_text(text, KEY)
+    assert SECRET not in out
+    assert redact.redact_text(out, KEY) == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f'ssid="home"\rpsk="pa"ss {SECRET}"\r',
+        f'x\rpassword: "abc" {SECRET}',
+        f'x\x0cpsk="pa"ss {SECRET}"',
+        f'x password: "abc" {SECRET}',
+    ],
+)
+def test_a_line_after_a_lone_break_is_judged_as_a_line(text):
+    """After a lone CR, form feed or U+2028 the next part is a line of its
+    own: a quoted value with text after its closing quote is redacted to the
+    end of that line, not just to the quote (found by review)."""
+    out = redact.redact_text(text, KEY)
+    assert SECRET not in out
+    assert redact.redact_text(out, KEY) == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '"psk": "x" "ssid": "home"',
+        '"psk": 1 "ssid": "home"',
+        '"psk": "x"  "ssid": "home"\n',
+        '"psk": "x""ssid": "home"',
+    ],
+)
+def test_redaction_settles_in_one_round_after_a_value_with_a_member_after_it(text):
+    """A value with a member name after it is malformed and takes the rest
+    of its line; the result, a placeholder with the next member after it,
+    is final, so a second round changes nothing (found by a timing test:
+    every placeholder was redacted again)."""
+    once = redact._redact_once(text, KEY, "<redacted:{fp}>")
+    assert "home" not in once
+    assert redact._redact_once(once, KEY, "<redacted:{fp}>") == once
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f'"psk": "abc" "x": {SECRET}',
+        f'"psk": "abc""x": {SECRET}',
+        f'"psk": abc "x": {SECRET}',
+    ],
+)
+def test_a_secret_with_a_quote_in_it_is_redacted_to_its_line_end(text):
+    """A secret printed with an unescaped quote ('abc" "x": y') reads as a
+    value and a member after it: the rest of the line goes with the value
+    (found by review)."""
+    out = redact.redact_text(text, KEY)
+    assert SECRET not in out
+    assert redact.redact_text(out, KEY) == out

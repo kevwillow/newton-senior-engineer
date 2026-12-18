@@ -52,8 +52,8 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "mcp"))
 
-from newton_mcp import owner_script  # noqa: E402
-from newton_mcp.owner_script import ScriptPlan  # noqa: E402
+from newton_mcp.openwrt import owner_script  # noqa: E402
+from newton_mcp.openwrt.owner_script import ScriptPlan  # noqa: E402
 
 GOLDEN = REPO / "mcp" / "tests" / "fixtures" / "owner"
 HOST_BUSYBOX = "/usr/bin/busybox"
