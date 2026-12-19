@@ -60,8 +60,18 @@ jobs:
           sha256sum -- * > ../SHA256SUMS
           cd ..
           cat SHA256SUMS
+          # The title and notes come from this version's CHANGELOG section, as on every release
+          # before 2.0.0. (gh refuses --notes-from-tag with --repo, and the tag only says "Release vX".)
+          ver="${TAG#v}"
+          notes="$RUNNER_TEMP/notes.md"
+          date=$(awk -v h="## [$ver] - " 'index($0, h) == 1 { print substr($0, length(h) + 1); exit }' CHANGELOG.md)
+          awk -v h="## [$ver] - " 'index($0, h) == 1 { f = 1; next } f && /^## \[/ { exit } f' CHANGELOG.md > "$notes"
+          if [ -z "$date" ] || ! grep -q '[^[:space:]]' "$notes"; then
+            echo "CHANGELOG.md has no dated section for $ver, so the release has no notes. Stopping."
+            exit 1
+          fi
           gh release create "$TAG" dist/* SHA256SUMS --draft --verify-tag \
-            --title "$TAG" --notes-from-tag --repo "$GITHUB_REPOSITORY"
+            --title "$TAG ($date)" --notes-file "$notes" --repo "$GITHUB_REPOSITORY"
 
   pypi:
     if: ${{ !github.event.repository.private && github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v') }}
