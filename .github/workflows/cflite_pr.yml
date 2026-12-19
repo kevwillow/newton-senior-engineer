@@ -31,6 +31,10 @@ jobs:
           language: python
           sanitizer: address
           github-token: ${{ github.token }}
+          # Pruning the targets a change does not reach needs a coverage report, and this repository keeps
+          # none: the lookup pages through the Actions artifacts until the API rate limit stops it (30 minutes
+          # on 2026-12-18), so the run ran out of time. All eight targets build in about four minutes.
+          keep-unaffected-fuzz-targets: true
       - name: Run the fuzzers
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
