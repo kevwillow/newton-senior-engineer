@@ -13,7 +13,7 @@ Two version numbers exist and are separate:
 
 ## [Unreleased]
 
-## [2.0.0] - 2026-12-17
+## [2.0.0] - 2026-12-19
 
 ### Added
 - `CONTRIBUTING.md`: how to report a bug, ask for a feature or send a change; the README links it.
