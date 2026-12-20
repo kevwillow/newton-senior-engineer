@@ -25,3 +25,13 @@ def _host_clock_is_the_lab_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         ad_apply, "_wall_now", lambda: datetime.fromtimestamp(LAB_NOW, timezone.utc)
     )
+
+
+@pytest.fixture(autouse=True)
+def _not_an_ssh_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The build helper refuses its overrides when SSH_CONNECTION or
+    SSH_CLIENT is set, and the tests drive it with overrides.  Run from an
+    ssh login, the helper inherited those and 72 tests failed.  A test of
+    the refusal sets them itself, in the env it passes."""
+    for name in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"):
+        monkeypatch.delenv(name, raising=False)

@@ -443,17 +443,16 @@ def test_refused_password_router_needs_the_admin_key_on_every_later_action(doc, 
 
 
 # ---- the Python check has an upper bound ----
-# The lock file's pydantic-core has wheels for cp311 to cp314 only, and
-# the venv is built with --only-binary=:all: --require-hashes, so a newer
-# Python fails in build_venv after the newton user was created.
+# The venv is built with --only-binary=:all: --require-hashes, so a Python
+# the lock file's pydantic-core has no wheel for fails in build_venv after
+# the newton user was created.  The installer accepts 3.11 to 3.14, the
+# Pythons CI tests.  pydantic-core 2.50 also ships cp315 wheels; accepting
+# 3.15 means testing it in CI first.
 
-def test_lock_file_has_no_wheel_newer_than_cp314():
-    """The upper bound below is the lock file's: pydantic-core has no
-    cp315 or abi3 wheel.  When it gains one, raise the bound and this."""
+def test_lock_file_has_a_pydantic_core_wheel_for_every_python_the_installer_accepts():
     lock = (REPO / "mcp" / "uv.lock").read_text(encoding="utf-8")
-    tags = set(re.findall(r"pydantic_core-[0-9.]+-cp3(\d+)-", lock))
-    assert tags and max(int(t) for t in tags) == 14, tags
-    assert not re.search(r"pydantic_core-[0-9.]+-cp3\d+-abi3", lock)
+    tags = {int(t) for t in re.findall(r"pydantic_core-[0-9.]+-cp3(\d+)-", lock)}
+    assert set(range(11, 15)) <= tags, tags
 
 
 @pytest.mark.parametrize("version", ["3.15", "3.16", "4.0"])
