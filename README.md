@@ -12,8 +12,8 @@ with a safety net: the agent plans the change, you approve it, the undo is armed
 fresh checks pass. It is an agent skill plus an MCP server (`newton-mcp`), so any
 MCP client can use it. The section below says which mode each part holds in.
 
-Newton is made by Kev at **[Guru Technology Services](https://gurutechnology.services)**: IT, networks and AI for
-home offices and small businesses in Maryland.
+Newton is made by Kev at **[Guru Technology Services](https://gurutechnology.services)**, an independent technology
+lab in Maryland.
 
 **Install:** paste this into Claude Code on the Linux machine that will manage your router ([Get started](#get-started) has the details):
 
