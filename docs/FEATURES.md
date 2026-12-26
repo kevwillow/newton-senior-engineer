@@ -13,10 +13,10 @@ prints the same text on your terminal before it asks you to agree:
 What Newton puts on your router
 
 Newton's executable code is a small set of POSIX shell scripts; it also writes the configuration and service entries listed below.
-No package is installed and nothing is compiled: about 240 KB of shell in 6 files.
+No package is installed and nothing is compiled: about 242 KB of shell in 6 files.
 
   /usr/libexec/newton/newton-router     166 KB  the program Newton talks to
-  /usr/libexec/newton/newton-safe-apply   26 KB  the change helper
+  /usr/libexec/newton/newton-safe-apply   29 KB  the change helper
   /usr/libexec/newton-guard              33 KB  the rollback guard
   /etc/init.d/newton-guard               525 B  starts the guard at boot
   /usr/libexec/newton/newton-wan-health   12 KB  the dual-WAN health check
@@ -95,7 +95,7 @@ restart demotes that WAN again in its first round.
 
 Everything Newton does, in one list.
 
-- ✓ = in the current release, 2.0.0.
+- ✓ = in the current release, 2.0.1.
 
 A ✓ line says so when the feature works in one mode only, was run only in the virtual lab, or is covered by tests
 with no recorded run on a real router.
@@ -311,7 +311,7 @@ references/               on-demand OpenWrt, nftables and networking-concepts do
 
 ## Release history
 
-**Released: 2.0.0.** OpenWrt in the installed and no-install modes (plus experimental VyOS, MikroTik and Junos), the
+**Released: 2.0.1.** OpenWrt in the installed and no-install modes (plus experimental VyOS, MikroTik and Junos), the
 one-line setup, in-client approvals, undo after confirm, client-side checks and receipts. 1.1 added the no-install
 mode: Newton puts nothing on the router but one limited web-interface user, applies DHCP reservations and DNS entries
 under OpenWrt's own undo timer, and hands every other change to you as a script you approve and run. 1.4.0 adds the

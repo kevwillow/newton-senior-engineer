@@ -2,10 +2,10 @@
 """test-side uci simulator and an independent model of design 5.2; copied from a reference check.
 
 A scenario is a committed config (dict of configs -> list of Sec) and a list of operations; the simulator produces
-  (a) the `uci changes` lines, (b) the staged and committed `uci show` views of the touched sections, (c) the expected set of leash
+  (a) the router's staged list (`uci changes` with the rename and reorder marks), (b) the staged and committed `uci show` views of the touched sections, (c) the expected set of leash
 codes computed by the model from the STRUCTURED data (not from the text).
 
-Two ways uci can name an existing anonymous section in `uci changes` are simulated:
+Two ways uci can name an existing anonymous section in that list are simulated:
   mode "index": `@zone[1]` (the committed index; the staged lookup of that token then follows the STAGED indexes, as real uci would)
   mode "id":    `cfg03dc81` (the internal id); `uci show` prints `@zone[1]` for it
 """
@@ -92,7 +92,7 @@ class Scenario:
         self.zones = zones or {"mgmt-interface": "lan", "mgmt-zone": "lan", "wan-zone": ["wan"]}
         self.mode = mode
 
-    # ---- token used in `uci changes` for a section of the COMMITTED config ----------------------------------------------
+    # ---- token used in the staged list for a section of the COMMITTED config ----------------------------------------------
     def ctoken(self, cfg, sec):
         if sec.name:
             return sec.name

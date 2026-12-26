@@ -802,6 +802,17 @@ def run_named_helper(changes, *, staged=None, live=None, command=None, exports=N
             )
         return "\n".join(lines)
 
+    # `changes` is the list with its marks. rpcd's file holds "|" and "~" for
+    # the list verbs; `uci changes` prints no "@" or "^"
+    records, printed = "", ""
+    for line in changes.splitlines(True):
+        path, eq, value = line.partition("=")
+        if eq and path.endswith(("+", "-")) and not line.startswith("-"):
+            records += ("|" if path.endswith("+") else "~") + path[:-1] + "=" + value
+        else:
+            records += line
+        printed += line.lstrip("@^")
+
     shell = textwrap.dedent(
         f"""\
         uci() {{
@@ -811,8 +822,8 @@ def run_named_helper(changes, *, staged=None, live=None, command=None, exports=N
                 esac
                 return 1
             fi
-            if [ "${{1:-}}" = -P ] && [ "${{3:-}}" = changes ] && [ "${{4:-}}" = firewall ]; then
-                printf '%s' {shlex.quote(changes)}
+            if [ "${{1:-}}" = -P ] && [ "${{3:-}}" = changes ] && [ "$#" = 3 ]; then
+                printf '%s' {shlex.quote(printed)}
                 return 0
             fi
             if [ "${{1:-}}" = -P ] && [ "${{3:-}}" = -q ] && [ "${{4:-}}" = get ]; then
@@ -844,8 +855,17 @@ def run_named_helper(changes, *, staged=None, live=None, command=None, exports=N
     try:
         with open(os.path.join(lock, SID + ".dir"), "w") as f:
             f.write("/var/run/rpcd/uci-{0}\n".format(SID))
+        folder = os.path.join(lock, "var/run/rpcd/uci-" + SID)
+        os.makedirs(folder)
+        os.makedirs(os.path.join(lock, "config"))
+        with open(os.path.join(lock, "config", "firewall"), "w"):
+            pass
+        with open(os.path.join(folder, "firewall"), "w") as f:
+            f.write(records)
         env = os.environ.copy()
         env["NEWTON_LOCK"] = lock
+        env["NEWTON_RPCD_ROOT"] = lock
+        env["NEWTON_CONFIG_DIR"] = os.path.join(lock, "config")
         return subprocess.run(
             [busybox, "sh", "-c", shell],
             env=env,

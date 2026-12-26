@@ -1024,7 +1024,7 @@ sweep_scratch() {
 		[ -e "$f" ] || continue
 		b=${f##*/}
 		case "$b" in
-			rd.*|re.*|hl.*|in.*|st.*|dg.*|ls.*|lc.*|lp.*|lo.*|lu.*|ch.*|df.*|le.*|pb.*) ;;
+			rd.*|re.*|hl.*|in.*|st.*|dg.*|ls.*|lp.*|lo.*|lu.*|ch.*|df.*|le.*|pb.*) ;;
 			*) continue ;;
 		esac
 		rest=${b#??.}
@@ -1522,7 +1522,7 @@ cmd_hello() {
 		'') agentv=0 ;;
 		*) agentv=1 ;;
 	esac
-	printf 'hello %s api=1 version=1.3.7 mode=%s prog=%s helper=%s guard=%s init=%s device=%s profile=%s approval-key=%s guard-state=%s busy=%s caller=%s role=%s door=%s tty=%s agent=%s from=%s\n' \
+	printf 'hello %s api=1 version=1.3.8 mode=%s prog=%s helper=%s guard=%s init=%s device=%s profile=%s approval-key=%s guard-state=%s busy=%s caller=%s role=%s door=%s tty=%s agent=%s from=%s\n' \
 		"$nonce" "$MODE_STR" "$prog" "$helper" "$guard" "$init" "$device" "$profile" "$key" "$gstate" "$busy" "$CALLER" "$ROLE" "$DOOR" "$ttyv" "$agentv" "$FROM_ADDR"
 	if [ "$DOOR" = ssh ]; then
 		hello_record "$nonce"
@@ -1784,7 +1784,7 @@ leash_show() {
 	fail internal 1 uci-show
 }
 
-# leash_classify SID OUTFILE: design 5.2. Gathers the profile, the zones
+# leash_classify SID OUTFILE CHANGES: design 5.2. Gathers the profile, the zones
 # file, the staged uci changes, the staged and committed view of every
 # touched (config, section) pair and the committed firewall config into one
 # tagged stream file, then runs one fixed awk program over it that writes
@@ -1793,14 +1793,12 @@ leash_show() {
 # of the stream. The firewall codes, the renames and reorders and the
 # section lines follow design 5.2.
 leash_classify() {
-	local sid="$1" outfile="$2" st chg pairs showf showe line zk zv rest mi mz wz w nw fw cfg sec sdir
+	local sid="$1" outfile="$2" chg="$3" st pairs showf showe line zk zv rest mi mz wz w nw fw cfg sec sdir
 	: > "$outfile" || fail internal 1 leash-file
 	sdir=$(rpcd_dir "$sid") || fail internal 1 rpcd-dir
 	[ -n "$sdir" ] || fail internal 1 rpcd-dir
 	st=$(mktemp "$R/tmp/newton/ls.$PROG_PID.XXXXXX") || fail internal 1 mktemp
 	SCRATCH="$SCRATCH $st"
-	chg=$(mktemp "$R/tmp/newton/lc.$PROG_PID.XXXXXX") || fail internal 1 mktemp
-	SCRATCH="$SCRATCH $chg"
 	pairs=$(mktemp "$R/tmp/newton/lp.$PROG_PID.XXXXXX") || fail internal 1 mktemp
 	SCRATCH="$SCRATCH $pairs"
 	showf=$(mktemp "$R/tmp/newton/lo.$PROG_PID.XXXXXX") || fail internal 1 mktemp
@@ -1837,8 +1835,8 @@ leash_classify() {
 	for w in $wz; do
 		printf 'Z\twan-zone\t%s\n' "$w" >> "$st"
 	done
-	# the staged changes, raw, as C lines
-	"$UCI" -P "$sdir" changes </dev/null > "$chg" 2>/dev/null || fail internal 1 uci-changes
+	# the staged changes, raw, as C lines: the helper's list, which marks a
+	# rename "@" and a reorder "^"
 	while IFS= read -r line || [ -n "$line" ]; do
 		printf 'C\t%s\n' "$line" >> "$st"
 	done < "$chg"
@@ -2647,7 +2645,7 @@ cmd_seal() {
 	profile=$PROFILE_OUT
 	leashf=$(mktemp "$R/tmp/newton/le.$PROG_PID.XXXXXX") || fail internal 1 mktemp
 	SCRATCH="$SCRATCH $leashf"
-	leash_classify "$sid" "$leashf"
+	leash_classify "$sid" "$leashf" "$dfile"
 	grep -q '^leash ' "$leashf" 2>/dev/null
 	lrc=$?
 	required=0

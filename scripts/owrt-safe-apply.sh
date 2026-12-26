@@ -167,6 +167,69 @@ fw4_first_line() {
 	printf '%s' "$first" | tr '\000-\037\177' ' ' | cut -c1-300
 }
 
+# The staged list, with rpcd's marks.  `uci changes` prints a rename and a
+# reorder like a plain setting; only rpcd's files in the session folder say
+# "@" (rename) and "^" (reorder).  MARK_AWK turns one record of such a file
+# (a value may hold newlines) into the line `uci changes` prints for it, and
+# with m=1 keeps the "@" or "^" in front.
+# shellcheck disable=SC2016  # the awk program is fixed text
+MARK_AWK='
+function out(r, c, i, p) {
+	c = substr(r, 1, 1)
+	i = index(r, "=")
+	p = r
+	if (c == "+" || ((c == "@" || c == "^") && !m)) p = substr(r, 2)
+	else if (c == "-" && i) p = substr(r, 1, i - 1)
+	else if (c == "|" && i) p = substr(r, 2, i - 2) "+" substr(r, i)
+	else if (c == "~" && i) p = substr(r, 2, i - 2) "-" substr(r, i)
+	print p
+}
+{
+	if (!open && $0 == "") next
+	rec = open ? rec "\n" $0 : $0
+	# quotes count in the value only: a path holds none
+	t = $0
+	if (!open) t = index($0, "=") ? substr($0, index($0, "=") + 1) : ""
+	gsub(/\047\\\047\047/, "", t)
+	n += gsub(/\047/, "", t)
+	open = n % 2
+	if (!open) { out(rec); n = 0 }
+}
+END { if (open) exit 1 }
+'
+# staged_files DIR: the bytes of the session's files, in the order `uci
+# changes` reads them: the configs of /etc/config by name (uci skips folders
+# and names with a dot). A link or anything but a plain file is refused.
+staged_files() {
+	for _sf in "${NEWTON_CONFIG_DIR:-/etc/config}"/*; do
+		[ ! -d "$_sf" ] || continue
+		_sn=${_sf##*/}
+		case "$_sn" in *.*) continue ;; esac
+		_sf=$1/$_sn
+		[ -e "$_sf" ] || [ -L "$_sf" ] || continue
+		[ -f "$_sf" ] && [ ! -L "$_sf" ] || return 1
+		cat "$_sf" || return 1
+	done
+}
+# staged_changes DIR: what `uci -P DIR changes` prints, with the "@" and "^"
+# marks. Returns 1, printing nothing, unless the list without its marks is
+# that output byte for byte: an unmarked list is never used instead.
+staged_changes() {
+	_sc_uci=$(uci -P "$1" changes && echo .) || return 1
+	_sc_raw=$(staged_files "$1" && echo .) || return 1
+	_sc_raw=${_sc_raw%.}
+	_sc_plain=$(printf '%s' "$_sc_raw" | LC_ALL=C awk -v m=0 "$MARK_AWK" && echo .) || return 1
+	[ "$_sc_plain" = "$_sc_uci" ] || return 1
+	printf '%s' "$_sc_raw" | LC_ALL=C awk -v m=1 "$MARK_AWK"
+}
+MISMATCH="the staged change list does not match uci changes"
+# unmatched SID: refuse a list that cannot be matched. The staged change is
+# dropped, unless it is applied: its records are what a rollback reads.
+unmatched() {
+	applied "$1" && die "$MISMATCH"
+	drop "$1"; die "$MISMATCH; the staged changes are discarded"
+}
+
 cmd=${1:-}; shift 2>/dev/null
 case "$cmd" in
 stage)
@@ -234,14 +297,14 @@ diff)
 	need_sid "${1:-}"
 	d=$(recorded_dir "$1") || die "could not locate the rpcd session folder"
 	[ -n "$d" ] || die "could not locate the rpcd session folder"
-	uci -P "$(rpcd_path "$d")" changes
+	staged_changes "$(rpcd_path "$d")" || unmatched "$1"
 	;;
 named)
 	need_sid "${1:-}"
 	d=$(recorded_dir "$1") || die "could not locate the rpcd session folder"
 	[ -n "$d" ] || die "could not locate the rpcd session folder"
 	d=$(rpcd_path "$d")
-	ch=$(uci -P "$d" changes firewall) || die "uci changes failed"
+	ch=$(staged_changes "$d") || unmatched "$1"
 	printf '%s\n' "$ch" | sed -n 's/^[-+@^]\{0,1\}firewall\.\([A-Za-z0-9_]*\).*/\1/p' | sort -u | while read -r s; do
 		t=$(uci -P "$d" -q get "firewall.$s") || t=$(uci -q get "firewall.$s")
 		n=$(uci -P "$d" -q get "firewall.$s.name") || n=$(uci -q get "firewall.$s.name")
@@ -272,7 +335,7 @@ check-staged)
 	d=$(rpcd_path "$d")
 	config_dir=${NEWTON_CONFIG_DIR:-/etc/config}
 	live "$1" || say not-checked session-gone
-	ch=$(uci -P "$d" changes 2>/dev/null) || say not-checked changes-unreadable
+	ch=$(staged_changes "$d" 2>/dev/null) || { applied "$1" || drop "$1"; say not-checked changes-mismatch; }
 	[ -n "$ch" ] || say not-checked session-gone
 	command -v fw4 >/dev/null 2>&1 && command -v utpl >/dev/null 2>&1 && command -v nft >/dev/null 2>&1 || say not-checked no-fw4
 	w=$(mktemp -d "${LOCK%/*}/newton-chk.XXXXXX" 2>/dev/null) || say not-checked no-tmp

@@ -215,6 +215,8 @@ def test_happy_full_flow_through_real_guard_and_helper(router):
     res = router.forced("hostname", role="read", timeout=15)
     assert (res.rc, res.out) == (0, "newton-test\n")
     assert res.err == ""
+    # the stub stages no files: from here `uci changes` has nothing either
+    router.set_fake("uci", out="")
 
     # 3. backup (gzip binary stream; just assert rc)
     res = router.direct("backup", timeout=30)
@@ -795,6 +797,7 @@ def _drive_happy_commands(router):
     runs.append(router.forced("hello 0123456789abcdef", role="read", timeout=15))
     router.set_fake("uci", out="newton-test\n")
     runs.append(router.forced("hostname", role="read", timeout=15))
+    router.set_fake("uci", out="")  # no staged files, so no `uci changes`
     runs.append(router.direct("backup", timeout=30))
     runs.append(router.stage(batch=b"set dhcp.cfg01.domain=lan\n"))
     seal_res = router.seal(SID, 90)

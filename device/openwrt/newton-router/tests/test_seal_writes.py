@@ -163,7 +163,7 @@ def test_seal_retry_after_write_failure_succeeds(router):
     leash = txn / "leash"
     assert leash.is_file() and not leash.is_dir()
     # no `leash` lines on a lab profile with no offending change
-    assert leash.read_bytes() == b""
+    assert leash.read_bytes() == b"section dhcp cfg01 - -\n"
     assert lock_is_free(router)
 
 
@@ -220,9 +220,9 @@ def test_apply_empty_leash_copy_lab_is_not_required(router):
     a legitimate empty leash file vs. a missing one (grep exits 1 vs. 2)."""
     plan = router.fresh_plan(profile="lab")
     ready_for_arm(router)
-    # confirm the seal wrote an empty leash file
+    # confirm the seal wrote a leash file with no leash line
     assert (plan.txn / "leash").is_file()
-    assert (plan.txn / "leash").read_bytes() == b""
+    assert (plan.txn / "leash").read_bytes() == b"section dhcp cfg01 - -\n"
     res = router.apply(plan.sid, plan.t, "none", 0, 0)
     assert res.rc == 0, (res.rc, res.out, res.err)
     assert res.err == ""

@@ -233,13 +233,14 @@ def _convert_batch(batch_text: str) -> tuple[list[str], str | None]:
 
 
 def _seal_raw_changes(router, changes: list[str], profile: str, zones: dict) -> "Result":
-    """Mirror of conftest.Router.sealed_scenario for raw uci changes; empty views."""
+    """Mirror of conftest.Router.sealed_scenario for a raw staged list; empty views."""
     import shutil
 
     r = router.root
     router.write("control/uci.json", json.dumps({
         "changes": changes, "staged": {}, "committed": {}, "full_firewall": [],
     }).encode())
+    router.config_files_for(changes)
     router.write("etc/newton/profile", profile + "\n")
     zl = (
         f"mgmt-interface {zones['mgmt-interface']}\n"

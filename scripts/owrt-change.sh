@@ -260,7 +260,7 @@ refusal_next_step() {
 		not-sealed|plan-changed|stale-stage|stale-base)
 			printf '%s' "this session cannot be applied; plan the change again (if the router then says it is busy with this session, abort it first: $0 abort $ROUTER $SID)" ;;
 		session-gone|no-such-txn)
-			printf '%s' "the router no longer has session $SID (rpcd restarted or the router rebooted), so nothing is staged; plan the change again" ;;
+			printf '%s' "the router no longer has session $SID (Newton discarded it, rpcd restarted or the router rebooted), so nothing is staged; plan the change again" ;;
 		role)
 			printf '%s' "the router says this login's key does not hold the role apply needs: it needs the change role, and nothing was applied; apply with a change-role key, or check the session with: $0 status $ROUTER $SID" ;;
 		not-owner)
@@ -795,7 +795,8 @@ plan)
 		if (( rc == 255 )); then
 			discard_staged "the connection to the router failed while sealing the plan: $(oneline "$first")"
 		fi
-		discard_staged "probes refused: $(oneline "$first")"
+		[[ $first == "error bad-probe "* ]] && discard_staged "probes refused: $(oneline "$first")"
+		discard_staged "the router could not seal the plan: $(oneline "$first")"
 	fi
 	# parse the seal reply exactly as the program prints it (design 3.5b step 9); anything else is fatal
 	bad_seal="malformed seal reply"
@@ -928,7 +929,11 @@ apply)
 			IFS= read -r first < "$TMPD/read.err" || true
 			die "$2: $(oneline "$first"); nothing applied; $(refusal_next_step "$first")"
 		fi
-		die "$2; nothing applied, session $SID is still staged"
+		# any other exit but a lost connection: the router's line is named too,
+		# and a change it says it discarded is not called still staged
+		(( $1 == 255 )) || IFS= read -r first < "$TMPD/read.err" || true
+		[[ $first == *"changes are discarded"* ]] && die "$2: $(oneline "$first"); nothing applied; plan the change again"
+		die "$2${first:+: $(oneline "$first")}; nothing applied, session $SID is still staged"
 	}
 	need_sid "$SID"
 	validate_timeout

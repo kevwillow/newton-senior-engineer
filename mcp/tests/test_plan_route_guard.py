@@ -771,3 +771,28 @@ def test_every_fixed_text_ends_with_nothing_planned():
         "ROUTE_CONTROLLER_UNREADABLE",
     ):
         assert getattr(route_guard, name).endswith("; nothing planned")
+
+
+# ---- a rename onto an option the section already has ---------------------------
+# uci then holds the option twice (measured with uci 74f6277a, committed the way
+# rpcd does it), so what the route or the address ends up as is not in the diff.
+
+ONTO_HELD = [
+    pytest.param({"network.r1": "route", "network.r1.target": "198.51.100.0/24"},
+                 ["network.r1.netmask='0.0.0.0/0'", "@network.r1.netmask='target'", "-network.r1.target"],
+                 "SECTION network r1 route r1", id="target"),
+    pytest.param({"network.lab": "interface", "network.lab.ipaddr": "172.20.9.1/24"},
+                 ["network.lab.netmask='172.20.5.1/24'", "@network.lab.netmask='ipaddr'", "-network.lab.ipaddr",
+                  "network.m0='route'", "network.m0.target='172.20.5.0/24'", "network.m0.gateway='203.0.113.9'"],
+                 "SECTION network lab interface lab", id="ipaddr"),
+]
+
+
+@pytest.mark.parametrize("uci, diff, fact", ONTO_HELD)
+def test_a_rename_onto_a_held_option_is_refused(lab, uci, diff, fact):
+    lab.uci.update(uci)
+    verbs = {"@": "rename ", "-": "delete "}
+    batch = "".join(verbs[d[0]] + d[1:] + "\n" if d[0] in verbs else f"set {d}\n" for d in diff)
+    assert _refusal(_plan(lab, batch, diff, [fact])).endswith("; nothing planned")
+    assert lab.aborts == [("quasar", SID)]
+    assert _records(lab) == []

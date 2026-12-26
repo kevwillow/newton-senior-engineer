@@ -122,10 +122,10 @@ def health_setup(router):
 def test_helper_line():
     text = HELPER_PATH.read_text()
     lines = text.splitlines()
-    assert len(lines) == 567, len(lines)
+    assert len(lines) == 630, len(lines)
     assert lines[42] == "SESSION_TIMEOUT=2700", lines[42]
     mention = [i for i, l in enumerate(lines) if "SESSION_TIMEOUT" in l]
-    assert mention == [42, 208], mention
+    assert mention == [42, 271], mention
 
 
 # =====================================================================

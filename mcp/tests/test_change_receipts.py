@@ -194,6 +194,18 @@ def test_cr02_sections_and_undo_advice(configured, monkeypatch):
     assert "sysupgrade -r" in text
 
 
+# CR-02d: the marks of the staged list are explained; a renamed or moved line is not "set or added".
+def test_cr02d_the_receipt_says_what_the_marks_mean(configured, monkeypatch):
+    record = _record(configured, diff="@dhcp.nas.ip='addr'\n^dhcp.nas='0'")
+    _write_plan(configured, record)
+    _write_approval(configured, record)
+    _run(monkeypatch, f"APPLYING session={SID}\napply refused: something odd", 1)
+    server.newton_apply_change("quasar", SID)
+    text = _receipts(configured)[0].read_text()
+    assert "lines starting with `@` were renamed, lines starting with `^` were moved" in text
+    assert "@dhcp.nas.ip='addr'" in text and "^dhcp.nas='0'" in text
+
+
 def test_cr02b_rolled_back_says_nothing_to_undo(configured, monkeypatch):
     _applied(configured, monkeypatch, outcome="rolled_back")
     text = _receipts(configured)[0].read_text()

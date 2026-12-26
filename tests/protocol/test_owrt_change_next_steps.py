@@ -260,6 +260,44 @@ def test_a_pre_apply_read_that_loses_the_connection_keeps_the_staged_text(protoc
     assert _final(result) == f"ERROR: cannot read staged diff; nothing applied, session {SID} is still staged"
 
 
+DISCARDED = ("ERROR: the staged change list does not match uci changes; "
+             "the staged changes are discarded")
+
+
+@pytest.mark.parametrize("knob,what", [("diff_fail", "cannot read staged diff"),
+                                       ("named_fail", "cannot inspect the staged change for named nft objects")])
+def test_a_pre_apply_read_that_discarded_the_stage_never_says_still_staged(protocol, knob, what):
+    set_router_state(protocol, **{knob: {"rc": 1, "stderr": DISCARDED}})
+    result = protocol["run"]()
+    assert result.returncode == 1
+    assert _final(result) == f"ERROR: {what}: {DISCARDED}; nothing applied; plan the change again"
+    assert not any(c.startswith(f"{PROG} apply ") for c in remote_calls(protocol))
+
+
+def test_a_pre_apply_read_that_exits_1_names_the_routers_line(protocol):
+    set_router_state(protocol, diff_fail={"rc": 1, "stderr": "ERROR: could not locate the rpcd session folder"})
+    result = protocol["run"]()
+    assert result.returncode == 1
+    assert _final(result) == ("ERROR: cannot read staged diff: ERROR: could not locate the rpcd session folder; "
+                              f"nothing applied, session {SID} is still staged")
+
+
+def test_the_apply_after_a_discarded_stage_does_not_blame_only_a_restart(protocol):
+    set_router_state(protocol, diff_fail={"rc": 3, "stderr": "error no-such-txn"})
+    result = protocol["run"]()
+    assert result.returncode == 1
+    assert (f"the router no longer has session {SID} (Newton discarded it, rpcd restarted or "
+            "the router rebooted)") in _final(result)
+
+
+def test_a_seal_error_that_is_not_about_probes_is_not_called_one(protocol, tmp_path):
+    set_router_state(protocol, seal_fail={"rc": 1, "stderr": DISCARDED})
+    result = protocol["run_plan"](write_changes(tmp_path))
+    assert result.returncode == 1
+    assert _final(result) == (f"ERROR: the router could not seal the plan: {DISCARDED}; "
+                              "the staged change was discarded")
+
+
 # --- an ssh failure after the rollback is not a health verdict ---
 
 

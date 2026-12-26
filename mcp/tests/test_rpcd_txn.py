@@ -966,6 +966,25 @@ def test_a_change_record_of_an_unknown_kind_is_refused(engine, router) -> None:
     assert router.calls_to("apply") == []
 
 
+@pytest.mark.parametrize(
+    "record",
+    [
+        ["rename", "lab", "other"],
+        ["rename", "lab", "limit", "ports"],
+        ["order", "lab", "0"],
+    ],
+    ids=["section-rename", "option-rename", "reorder"],
+)
+def test_a_rename_or_reorder_record_is_refused(engine, router, record) -> None:
+    """rpcd's list has its own words for these; no op of Newton stages one."""
+    ops = [txn.set("dhcp", "lab", {"limit": "77"})]
+    router.change_records = [("dhcp", ["set", "lab", "limit", "77"]), ("dhcp", record)]
+    result = engine.apply(ops, 30, CREDENTIALS)
+
+    assert result.state == txn.REFUSED
+    assert router.calls_to("apply") == []
+
+
 def test_a_set_record_of_the_wrong_length_is_refused(engine, router) -> None:
     ops = [txn.set("dhcp", "lab", {"limit": "77"})]
     router.change_records = [("dhcp", ["set", "lab"])]

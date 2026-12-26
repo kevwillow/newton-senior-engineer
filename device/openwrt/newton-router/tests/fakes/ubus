@@ -547,10 +547,11 @@ def apply_session_deltas(sid):
         with open(path) as f:
             deltas = [line for line in f.read().splitlines() if line]
         for line in deltas:
-            if line[:1] != "+":
+            # "set" has no mark and "add" has "+" (the other marks are
+            # not applied by this fake)
+            if line[:1] in "-@^|~":
                 continue
-            body = line[1:]
-            dpath, _sep, value = body.partition("=")
+            dpath, _sep, value = line.lstrip("+").partition("=")
             value = value.strip().strip("'")
             parts = dpath.split(".")
             config = parts[0]

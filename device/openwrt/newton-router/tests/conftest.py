@@ -641,6 +641,13 @@ class Router:
         lines.extend(f"wan-zone {w}\n" for w in wan)
         self.write("etc/newton/zones", "".join(lines))
 
+    def config_files_for(self, changes):
+        """`uci` lists a change only for a config that has a file."""
+        for line in changes:
+            name = line.lstrip("+-@^").split(".", 1)[0]
+            if VALID_NAME.fullmatch(name) and not (self.root / "etc/config" / name).exists():
+                self.write("etc/config/" + name, b"")
+
     def sealed_scenario(self, scn, sid=SID):
         """Build the open transaction directly and run seal; returns the seal Result.
 
@@ -654,6 +661,7 @@ class Router:
             changes=built["changes"], staged=built["staged"],
             committed=built["committed"], full_firewall=built["full_firewall"],
         )))
+        self.config_files_for(built["changes"])
         self.write("etc/newton/profile", scn.profile + "\n")
         zones = scn.zones
         zl = (
@@ -664,7 +672,9 @@ class Router:
         self.write("etc/newton/zones", zl)
         # helper diff (seal hashes this too; we mirror the staged changes line-for-line
         # so the program can build the diff sha the same way the helper would)
-        diff = ("\n".join(built["changes"]) + ("\n" if built["changes"] else "")).encode()
+        # (configs by name, as `uci` lists them)
+        ordered = sorted(built["changes"], key=lambda c: c.lstrip("+-@^").split(".", 1)[0])
+        diff = ("\n".join(ordered) + ("\n" if ordered else "")).encode()
         self.write("control/diff.txt", diff)
         lock = self.root / "tmp/owrt-safe-apply.lock"
         txn = lock / f"{sid}.txn"

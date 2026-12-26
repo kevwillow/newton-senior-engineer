@@ -19,7 +19,7 @@ from newton_mcp import route_guard, scans, server
 from newton_mcp import ssh_path as _ssh_path
 
 HELLO = (
-    "hello {nonce} api=1 version=1.3.7 mode=key prog=aa helper=bb guard=cc init=dd "
+    "hello {nonce} api=1 version=1.3.8 mode=key prog=aa helper=bb guard=cc init=dd "
     "device=quasar profile=lab approval-key=present guard-state=idle busy=0 caller=newton "
     "role=agent door=ssh tty=0 agent=0 from=192.0.2.5"
 )

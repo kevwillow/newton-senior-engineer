@@ -360,7 +360,7 @@ def render(
         "",
         "## What changed",
         "",
-        f"{len(diff_lines)} diff lines, {removed} of them removals. Lines starting with `-` were removed; the rest were set or added.",
+        f"{len(diff_lines)} diff lines, {removed} of them removals. Lines starting with `-` were removed, lines starting with `@` were renamed, lines starting with `^` were moved, and the rest were set or added.",
         "",
         _block(diff_lines),
         "",

@@ -19,7 +19,7 @@ MUTANTS = [
     ('FA1', 'F-A: SIGTERM is not trapped (the EXIT trap does not run)', "trap 'sig_exit 143' TERM\n", '', [B + "/test_scratch_signals.py"]),
     ('FA2', 'F-A: a signal exit leaves RC at 0 (the syslog line says rc=0)', 'sig_exit() {\n\tRC=$1\n\texit "$1"\n}', 'sig_exit() {\n\texit "$1"\n}', [B + "/test_scratch_signals.py"]),
     ('FA3', 'F-A: the sweep also removes the files of live calls', '\t\tkill -0 "$pid" 2>/dev/null && continue\n', '', [B + "/test_scratch_signals.py"]),
-    ('FA4', 'F-A: the sweep removes any pid-shaped name, not only the scratch prefixes', '\t\t\trd.*|re.*|hl.*|in.*|st.*|dg.*|ls.*|lc.*|lp.*|lo.*|lu.*|ch.*|df.*|le.*|pb.*) ;;\n\t\t\t*) continue ;;', '\t\t\t*) ;;', [B + "/test_scratch_signals.py"]),
+    ('FA4', 'F-A: the sweep removes any pid-shaped name, not only the scratch prefixes', '\t\t\trd.*|re.*|hl.*|in.*|st.*|dg.*|ls.*|lp.*|lo.*|lu.*|ch.*|df.*|le.*|pb.*) ;;\n\t\t\t*) continue ;;', '\t\t\t*) ;;', [B + "/test_scratch_signals.py"]),
     ('FA5', 'F-A: the runner capture file has no pid in its name', 'OUT=$(mktemp "$R/tmp/newton/rd.$PROG_PID.XXXXXX")', 'OUT=$(mktemp "$R/tmp/newton/rd.XXXXXX")', [B + "/test_scratch_signals.py"]),
     ('FA6', 'F-A: the sweep is never called', '\tlocal rc\n\tsweep_scratch\n\tcompute_from', '\tlocal rc\n\tcompute_from', [B + "/test_scratch_signals.py"]),
     # ---- F-D: the index-shift fail-safe of the leash

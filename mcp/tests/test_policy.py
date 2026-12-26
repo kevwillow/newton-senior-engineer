@@ -317,7 +317,7 @@ def test_non_staging_verbs_are_refused(verb_line):
 
 
 @pytest.mark.parametrize(("batch", "diff"), [
-    ("rename dhcp.lan=host", "@dhcp.lan=host"),                      # renders like a new host section in `uci changes`
+    ("rename dhcp.lan=host", "@dhcp.lan=host"),                      # marked in the router's staged list
     ("reorder dhcp.lan=0", "^dhcp.lan=0"),
     ("delete firewall.cfg0592bd", "-firewall.cfg0592bd"),
     ("delete dhcp.lan.leasetime", "-dhcp.lan.leasetime"),

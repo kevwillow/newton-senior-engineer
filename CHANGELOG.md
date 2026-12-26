@@ -13,6 +13,27 @@ Two version numbers exist and are separate:
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-25
+
+One fix, for routers in the installed mode. The fix is in the files on the router, so after the update run
+`sudo -u newton /usr/local/bin/newton-router-setup <device> upgrade` for each of them. Until you do, Newton refuses to
+plan a change on that router and names the command to run.
+
+### Fixed
+- A rename or a move of a section or an option is now shown and judged as one. In every released version from 1.1.2
+  to 2.0.0 the router's change list printed it like an ordinary setting, because `uci changes` leaves out the mark
+  that tells them apart. So the approval screen didn't show it, and approval or route-safety decisions could be
+  wrong. The list now carries rpcd's own marks, `@` for a rename and `^` for a move, and the receipt says what they
+  mean.
+- The router compares that list with `uci changes` byte for byte. When they don't match, the plan is refused and the
+  staged change is discarded; a change that is already applied is left alone, with the records its undo needs.
+- When the router can't seal a plan, or says it discarded a staged change, Newton's message now says so.
+
+The no-install mode was not affected: there Newton doesn't apply a rename or a move itself.
+
+### Changed
+- `newton-router` goes from 1.3.7 to 1.3.8.
+
 ## [2.0.0] - 2026-12-19
 
 ### Added

@@ -41,7 +41,7 @@ SID = "0123456789abcdef0123456789abcdef"
 POST_DHCP = b"config dnsmasq\n\toption domainneeded '0'\n"
 ORIGINAL_DHCP = b"config dnsmasq\n\toption domainneeded '1'\n"
 #: The staged change, as the rpcd session folder holds it: a delta line.
-DIFF_TEXT = b"+dhcp.cfg01.domain='lan'\n"
+DIFF_TEXT = b"dhcp.cfg01.domain='lan'\n"
 #: The config the apply leaves behind: the committed config plus the delta.
 APPLIED_DHCP = ORIGINAL_DHCP + b"\nconfig cfg01\n\toption domain 'lan'\n"
 
@@ -172,6 +172,7 @@ UCI_FAKE = textwrap.dedent(
     import json
     import os
     import re
+    import shlex
     import sys
     from pathlib import Path
 
@@ -221,8 +222,9 @@ UCI_FAKE = textwrap.dedent(
     def write_delta(folder, path, value):
         config = path.split(".", 1)[0]
         folder.mkdir(parents=True, exist_ok=True)
+        value = "".join(shlex.split(value)).replace("'", "'\\\\''")
         with (folder / config).open("a") as f:
-            f.write("+" + path + "='" + value + "'\\n")
+            f.write(path + "='" + value + "'\\n")
 
     cmd = args[0]
     target = args[1] if len(args) > 1 else ""
@@ -231,7 +233,8 @@ UCI_FAKE = textwrap.dedent(
         if staged:
             config = args[1] if len(args) > 1 else None
             for line in deltas(Path(staged_dir), config):
-                print(line)
+                if (CONFIG / line.split(".", 1)[0]).is_file():
+                    print(line)
         sys.exit(0)
 
     if cmd == "batch":
@@ -1178,6 +1181,7 @@ def test_f_approval_positive_and_negative(e2e):
     (bad-approval / needs-approval), the session stays staged, nothing
     applied, config bytes unchanged, then ``abort`` cleans up.
     """
+    e2e.router.write("etc/config/dropbear", "config dropbear\n", mode=0o600)
     import importlib as _il
     sys.path.insert(0, str(REPO / "mcp"))
     import newton_mcp  # noqa: F401  - register the package

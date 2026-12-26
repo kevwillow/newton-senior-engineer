@@ -23,7 +23,7 @@ Install Newton from https://github.com/kevwillow/newton-senior-engineer and foll
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![OpenWrt 25.12](https://img.shields.io/badge/OpenWrt-25.12-00B5E2)](#supported-devices)
-[![Status: 2.0.0](https://img.shields.io/badge/Status-2.0.0-2f9a54)](#status)
+[![Status: 2.0.1](https://img.shields.io/badge/Status-2.0.1-2f9a54)](#status)
 
 ## Who it is for, and the safety model
 
@@ -68,7 +68,7 @@ modes are shown side by side, in plain words, before the router is touched.
 
 **no-install:** Newton puts nothing on the router except one web-interface user. Every change uses OpenWrt's own undo timer. Limit: if the router reboots or its web service restarts while a change waits for confirmation, the change stays. Limit: whoever steals Newton's router password could take an interface down, restart Wi-Fi, kick a device off, or store files in /etc/luci-uploads, without your approval. Newton applies only DHCP static leases and DNS entries itself; every other change is a script you approve and run.
 
-**installed:** Newton puts a program on the router: a small set of shell scripts (6 files, about 240 KB), no packages and no compiled code. Newton's key can run that program and nothing else, so the agent never gets a root shell. If a Newton change is still waiting for confirmation at boot, the guard puts the last good settings back, so a reboot cannot leave that change stuck. More checks can run, and fewer changes need a script. uninstall removes Newton's program and key; it keeps the guard's saved settings and the rest of /etc/newton (its lock and log), the program directory, the WAN-health settings in /etc/config/newton_wanhealth, the keys from before swap-key and the sysupgrade file: the saved settings and the copy of your keys are what you restore by hand.
+**installed:** Newton puts a program on the router: a small set of shell scripts (6 files, about 242 KB), no packages and no compiled code. Newton's key can run that program and nothing else, so the agent never gets a root shell. If a Newton change is still waiting for confirmation at boot, the guard puts the last good settings back, so a reboot cannot leave that change stuck. More checks can run, and fewer changes need a script. uninstall removes Newton's program and key; it keeps the guard's saved settings and the rest of /etc/newton (its lock and log), the program directory, the WAN-health settings in /etc/config/newton_wanhealth, the keys from before swap-key and the sysupgrade file: the saved settings and the copy of your keys are what you restore by hand.
 
 The uninstall takes out every Newton key line on the router, for every host and label, including the key the Newton
 server itself uses; the next section lists what it removes and keeps, and how to put each key back.
@@ -236,7 +236,7 @@ The full table, with versions and what is not tested, is generated from the test
 
 ## Status
 
-**Released: 2.0.0.** [`CHANGELOG.md`](CHANGELOG.md) lists what each version added, and
+**Released: 2.0.1.** [`CHANGELOG.md`](CHANGELOG.md) lists what each version added, and
 [`docs/FEATURES.md`](docs/FEATURES.md#release-history) has the release history. The Active Directory recipes are
 `ad-offboard-user`, `ad-onboard-user` (two approvals, or both in one sitting) and `ad-department-ou` (an owner script:
 Newton returns the commands and runs nothing); the last two were proven live on Samba 4.22 only.

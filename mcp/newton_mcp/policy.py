@@ -11,8 +11,9 @@ wherever the diff alone carries the facts:
 * ``profile = "lab"``: no approval, EXCEPT leash operations, which require
   approval on every profile.
 
-The leash (risk CRITICAL) is judged on the staged diff (the ``uci changes``
-output between the ``----- diff`` markers).  A leading ``-``/``@``/``^``
+The leash (risk CRITICAL) is judged on the staged diff (the router's staged
+list between the ``----- diff`` markers: ``uci changes`` with rpcd's rename and
+reorder marks, which ``uci`` itself does not print).  A leading ``-``/``@``/``^``
 marks a delete/rename/reorder line (a list add may show either a leading
 ``+`` or the ``option+='value'`` form, a list-item delete the matching
 ``option-='value'`` form); a new section shows as ``config.name=type``, its
@@ -144,7 +145,7 @@ PATH_URL_EXEMPT_RE = re.compile(r"https?://")
 
 @dataclass(frozen=True)
 class Change:
-    """One parsed ``uci changes`` line; ``config is None`` means unparsed."""
+    """One parsed line of the router's staged list; ``config is None`` means unparsed."""
 
     op: str                    # "" set / new section, "-" delete or del_list, "+" add_list, "@" rename, "^" reorder
     config: str | None
@@ -165,7 +166,7 @@ def _unquote(value: str) -> str:
 
 
 def parse_diff_line(line: str) -> Change | None:
-    """Parse one ``uci changes`` line; None for blank lines, unparsed Change for garbage."""
+    """Parse one line of the router's staged list; None for blank lines, unparsed Change for garbage."""
     text = line.strip()
     if not text:
         return None
