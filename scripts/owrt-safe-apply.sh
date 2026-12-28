@@ -56,6 +56,18 @@ uptime_s() {
 	case "$_up" in ''|*[!0-9]*) return 1 ;; esac
 	printf '%s\n' "$_up"
 }
+# new_warnings OLD NEW: the fw4 warnings in the file NEW that OLD does not have. An unnamed section moves up when one
+# before it goes, so "@rule[4]" and "@rule[3]" read the same: those are counted. Two kinds of warning do no harm
+# and are left out: a section switched off on purpose, and a port forward without its loopback from inside (the WAN has
+# no address right now).
+new_warnings() {
+	[ -f "$1" ] || set -- /dev/null "$2"
+	awk 'function same(l) { sub(/\[[0-9]+\] /, "[] ", l); return l }
+		index($0, "[!]") == 0 || /is disabled, ignoring section$/ || /cannot be determined, disabling reflection$/ || seen[FILENAME, $0]++ { next }
+		FILENAME == ARGV[1] { old[same($0)]++; next }
+		old[same($0)]-- > 0 { next }
+		{ print }' "$1" "$2"
+}
 # rpcd_dir SID: the canonical folder rpcd keeps a session's changes in.
 rpcd_dir() { echo "/var/run/rpcd/uci-$1"; }
 # rpcd_path CANONICAL: the folder as this host sees it.
@@ -349,15 +361,31 @@ check-staged)
 	}
 	render() {	# render SAVEDIR OUT: the ruleset fw4 would load, over /etc/config plus the delta in SAVEDIR
 		printf '{%%\nlet uci = require("uci");\nlet orig = uci.cursor;\nuci.cursor = function() { return orig("%s", "%s"); };\ninclude("/usr/share/firewall4/main.uc");\n%%}\n' "$config_dir" "$1" > "$w/w.uc" || return 1
-		ACTION=print utpl -S "$w/w.uc" > "$2" 2>/dev/null
+		ACTION=print utpl -S "$w/w.uc" > "$2" 2> "$2.err"
 	}
 	mkdir "$w/canary" && cn="newton-canary-$$" &&
 		printf '%s\n' 'add firewall rule' "set firewall.@rule[-1].name='$cn'" "set firewall.@rule[-1].proto='tcp'" \
 			"set firewall.@rule[-1].dest_port='9'" "set firewall.@rule[-1].target='DROP'" | uci -P "$w/canary" batch >/dev/null 2>&1 || say not-checked wrapper-unverified
 	render "$w/canary" "$w/canary.nft" || say not-checked wrapper-failed
 	grep -Fq "$cn" "$w/canary.nft" || say not-checked wrapper-unverified
-	render "$d" "$w/staged.nft" || say not-checked wrapper-failed
+	render "$d" "$w/staged.nft"; rc=$?
+	# the canary render worked, so what stops this one is the change (a bad value in the defaults section does,
+	# with exit 254); 129 to 192 is a signal
+	if [ "$rc" -gt 128 ] && [ "$rc" -lt 193 ]; then say not-checked wrapper-failed; fi
+	[ "$rc" -eq 0 ] || say fail "fw4 stops at this config: $(line_of "$w/staged.nft.err")"
 	grep -q 'table inet fw4' "$w/staged.nft" || say not-checked wrapper-failed
+	# fw4 leaves a section with a bad value out and only warns: a rule that blocked would be gone. The health check
+	# looks for new warnings after the apply; here the plan is refused before anything is live. Beside a network
+	# change, what fw4 says about addresses may only mean that the new network is not up yet: health check's part.
+	new_warnings "$w/canary.nft.err" "$w/staged.nft.err" > "$w/new.warn" || say not-checked wrapper-failed
+	if printf '%s\n' "$ch" | grep -qE '^[-+@^]?(network|wireless)\.'; then
+		later="option '(subnet|masq_src|masq_dest|src_ip|src_dip|dest_ip|snat_ip)' specifies invalid value|ignoring invalid ipset entry|skipped due to invalid options$|, skipping$"
+		# a zone left out for its address takes every rule along that names it
+		grep -qE "option '(subnet|masq_src|masq_dest)' specifies invalid value" "$w/new.warn" && later="$later|option '(src|dest)' specifies invalid value"
+		grep -vE "$later" "$w/new.warn" > "$w/own.warn"
+		mv "$w/own.warn" "$w/new.warn"
+	fi
+	[ ! -s "$w/new.warn" ] || say fail "new firewall warning: $(line_of "$w/new.warn")"
 	if nft -c -f "$w/staged.nft" > "$w/nft.out" 2>&1; then
 		printf '%s\n' "$ch" | grep -qE '^[-+@^]?(network|wireless)\.' && say not-checked network-live-state
 		say pass
@@ -530,20 +558,13 @@ health-check)
 			echo "health: fw4 check failed: $first" >&2
 			exit 1
 		fi
-		grep -F '[!]' "$health/fw4.now" | LC_ALL=C sort -u > "$health/fw4.warnings.now" || :
-		rm -f "$health/fw4.now"
-		while IFS= read -r warning; do
-			[ -n "$warning" ] || continue
-			case "$warning" in
-				*"is disabled, ignoring section") continue ;;
-			esac
-			if ! grep -Fqx "$warning" "$health/fw4.warnings" 2>/dev/null; then
-				rm -f "$health/fw4.warnings.now"
-				echo "health: new firewall warning: $warning" >&2
-				exit 1
-			fi
-		done < "$health/fw4.warnings.now"
-		rm -f "$health/fw4.warnings.now"
+		LC_ALL=C sort -u "$health/fw4.now" > "$health/fw4.warnings.now"
+		warning=$(new_warnings "$health/fw4.warnings" "$health/fw4.warnings.now"); rc=$?
+		rm -f "$health/fw4.now" "$health/fw4.warnings.now"
+		if [ "$rc" -ne 0 ] || [ -n "$warning" ]; then
+			echo "health: new firewall warning: $(printf '%s\n' "${warning:-the warnings could not be compared}" | sed -n 1p)" >&2
+			exit 1
+		fi
 	fi
 	;;
 fwrestart)

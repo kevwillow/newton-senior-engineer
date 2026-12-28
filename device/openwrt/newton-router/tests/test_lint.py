@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import types
 from pathlib import Path
 
 import pytest
@@ -339,24 +340,47 @@ def trace_scan(res, router, allowed):
     return seen_words, offenders
 
 
+def lasting_offenders(run, router, allowed, need=(), ignore=None):
+    """(all words seen, {word: line} not allowed in ANY of up to five tries).
+
+    The processes of one pipeline write their trace lines to the same stderr, so
+    two lines can be spliced into one (seen: "printfcut"; about every sixth call).
+    A real violation shows on every run, a splice does not."""
+    seen, last = set(), None
+    for _ in range(5):
+        res = run()
+        assert res.err
+        words, offenders = trace_scan(res, router, allowed)
+        seen |= set(words)
+        last = {word: line for word, line in offenders
+                if (last is None or word in last) and not (ignore and re.match(ignore, line))}
+        if not last and seen >= set(need):
+            break
+    return seen, last
+
+
+@pytest.mark.parametrize("traces,offenders", [
+    (["+ printfcut -d x", "+ echo a"], set()),
+    (["+ printfcut -d x", "+ cutprintf", "+ echo a"], set()),
+    (["+ nc host", "+ nc host\n+ printfcut", "+ nc host"], {"nc"}),
+])
+def test_a_splice_is_no_offender_and_a_wrong_tool_is(router, traces, offenders):
+    runs = iter(traces + traces[-1:] * 5)
+    run = lambda: types.SimpleNamespace(err=next(runs))
+    assert set(lasting_offenders(run, router, {"echo", "cut", "printf"})[1]) == offenders
+
+
 def test_traced_command_words_are_allowed(router):
     tools = set(tools_names())
     funcs = set(function_bodies(PROGRAM_TEXT))
     allowed = ASH_BUILTINS | tools | funcs
     assert allowed > ASH_BUILTINS  # the lists were actually loaded
     for mode, argv, role in TRACE_CALLS:
-        # The processes of one pipeline write their trace lines to the same stderr, so
-        # under heavy load two lines can be spliced together (seen: "printfcut"). A real
-        # violation shows on every run, a splice does not: try up to three times.
-        for _ in range(3):
-            if mode == "direct":
-                res = router.direct(*argv, xtrace=True, timeout=20)
-            else:
-                res = router.forced(argv, role=role, xtrace=True, timeout=20)
-            assert res.err, (mode, argv)
-            seen_words, offenders = trace_scan(res, router, allowed)
-            if not offenders:
-                break
+        if mode == "direct":
+            run = lambda: router.direct(*argv, xtrace=True, timeout=20)
+        else:
+            run = lambda: router.forced(argv, role=role, xtrace=True, timeout=20)
+        seen_words, offenders = lasting_offenders(run, router, allowed)
         assert not offenders, (mode, argv, offenders)
         assert seen_words, (mode, argv)
 

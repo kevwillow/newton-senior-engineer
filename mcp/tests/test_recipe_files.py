@@ -37,6 +37,7 @@ import pytest
 from newton_mcp.openwrt import noinstall_checks
 from newton_mcp import probes
 from newton_mcp import recipes as recipes_mod
+from newton_mcp import redact
 from newton_mcp.openwrt import touched
 from newton_mcp.recipes import RecipeError
 
@@ -345,6 +346,9 @@ WIREGUARD_PROBES = [
     ["uci-equals", "network.wg0.proto", "wireguard"],
     ["uci-equals", "firewall.wg_in.dest_port", "51820"],
     ["uci-equals", "network.wg_peer.allowed_ips", "10.99.0.2/32"],
+    # the config can be right while the tunnel does not exist (measured on
+    # lab-r1), so the interface itself has to be up
+    ["iface-field", "wg0", "up", "true"],
 ]
 
 BUFFERBLOAT_BATCH = """\
@@ -413,6 +417,21 @@ def test_the_golden_batch_of_a_recipe(recipe_id: str) -> None:
 
     assert resolved["uci_batch"] == batch
     assert resolved["probes"] == expected_probes
+
+
+# ---- the text the owner approves --------------------------------------------
+
+
+def test_the_wireguard_risk_tells_the_owner_to_restart_the_network() -> None:
+    """The approval screen prints the risk of the recipe, so that is where
+    the owner reads it before the yes: netifd learns the WireGuard protocol
+    only when it starts, and without one restart after the packages go in
+    the tunnel stays down and the change is undone."""
+    risk = recipes_mod.load_recipe("wireguard")["risk"]
+
+    assert "/etc/init.d/network restart" in risk
+    # the screen masks the text it prints: the command must come out whole
+    assert redact.redact_text(risk) == risk
 
 
 # ---- the optional params ----------------------------------------------------

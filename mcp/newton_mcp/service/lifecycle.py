@@ -54,6 +54,16 @@ def require_session(session_id: str, name: str = "session_id") -> None:
         raise NewtonError(f"{name} must be 32 lowercase hexadecimal characters")
 
 
+def _add_running(result: dict[str, Any], stdout: str, session_id: str) -> None:
+    """Put the host's RUNNING line next to the result of a status, apply or abort."""
+    running = _status_running(stdout, session_id)
+    if running is None:
+        return
+    result["running"] = running
+    if running in ("differs", "unproven"):
+        result["next_step"] = RUNNING_MISMATCH_NEXT_STEP
+
+
 class LifecycleMixin:
     def apply(
         self, device_name: str, session_id: str, hold: Any = False
@@ -311,6 +321,7 @@ class LifecycleMixin:
                 )
                 if failed is not None:
                     outcome["failed_claim"] = failed
+                _add_running(outcome, stdout, session_id)
             return outcome
         finally:
             # The rule of the held apply: the spec of a held apply stays on
@@ -570,11 +581,7 @@ class LifecycleMixin:
         # value is Newton's own answer, so it does not live in the
         # untrusted envelope only: a warning that the running network may
         # not match the files on the router belongs next to the result.
-        running = _status_running(stdout, session_id)
-        if running is not None:
-            result["running"] = running
-            if running in ("differs", "unproven"):
-                result["next_step"] = RUNNING_MISMATCH_NEXT_STEP
+        _add_running(result, stdout, session_id)
         return result
 
     def _record_reconciled_confirm(
@@ -778,6 +785,7 @@ class LifecycleMixin:
             "exit_code": cp.returncode,
             "log": _envelope.envelope(f"{device_name}:abort", abort_stdout + (cp.stderr or "")),
         }
+        _add_running(result, abort_stdout, session_id)
         # The wrapper's own refusal for a confirmed session, matched as a
         # whole line (router text reaches the output only after a prefix
         # and never starts a line with it).

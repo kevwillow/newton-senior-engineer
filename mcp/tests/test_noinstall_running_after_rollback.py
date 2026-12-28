@@ -49,8 +49,7 @@ from test_noinstall_apply import (
 #: mode says the same thing about the same question.
 NEXT_STEP = (
     "the router put the old settings back on its own, but Newton cannot show the running "
-    "network matches them; on the router run: reload_config; /etc/init.d/firewall restart; "
-    "wifi reload"
+    "network matches them; reboot the router: it then starts from the settings that are back"
 )
 
 #: The running state of a router Newton cannot prove: the same word the

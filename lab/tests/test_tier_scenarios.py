@@ -286,7 +286,7 @@ def test_core_and_openwrt_scenario_counts_unchanged():
     core = sorted(p.stem for p in CORE_DIR.glob("*.toml"))
     openwrt = sorted(p.stem for p in OPENWRT_DIR.glob("*.toml"))
     assert len(core) == 9, f"core scenario count drifted: {core}"
-    assert len(openwrt) == 63, f"openwrt scenario count drifted: {openwrt}"
+    assert len(openwrt) == 64, f"openwrt scenario count drifted: {openwrt}"
 
 
 # ---- [[post]] checks the new files carry --------------------------------

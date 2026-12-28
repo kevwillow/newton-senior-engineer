@@ -25,11 +25,12 @@ unexplained and the change is not grantable.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Iterable, Mapping
 
 from .openwrt import touched
-from .consequences import Facts, Types, _sections, _types, _values
+from .consequences import Facts, Types, _sections, _types
+from .policy import lets_in, parse_section_fact_line
 
 
 # The four kinds of change a grant may cover, in the order they are
@@ -349,6 +350,52 @@ def classify(
     )
 
 
+def classify_sealed(
+    uci_batch: str, leash: Any, sections: Any, sections_was: Any
+) -> Classification:
+    """:func:`classify`, held to what the router's seal says about the change.
+
+    ``leash`` and ``sections`` are the seal's lines as the plan holds
+    them, ``sections_was`` the sections it reports another type for.
+    This can only take ``grantable`` away, never give it: the router's
+    types are used to refuse, and a change the batch alone does not
+    explain stays unexplained.
+    """
+    classification = classify(uci_batch)
+    if classification.grantable and not _seal_allows(
+        uci_batch, leash, sections, sections_was
+    ):
+        return replace(classification, grantable=False)
+    return classification
+
+
+def _seal_allows(
+    uci_batch: str, leash: Any, sections: Any, sections_was: Any
+) -> bool:
+    """Has the router's seal nothing against a grant covering the change?"""
+    if not all(isinstance(value, list) for value in (leash, sections, sections_was)):
+        return False
+    # the only leash code that says nothing about the change itself
+    if not all(
+        isinstance(line, str) and line.split()[:1] == ["profile-prod"]
+        for line in leash
+    ):
+        return False
+    if sections_was:
+        return False
+    types: Types = {}
+    for line in sections:
+        fact = parse_section_fact_line(line) if isinstance(line, str) else None
+        if fact is None:
+            return False
+        key, (section_type, _name) = fact
+        # no type, or two lines that disagree: the router does not say
+        # what the section is
+        if section_type is None or types.setdefault(key, section_type) != section_type:
+            return False
+    return classify(uci_batch, types=types).grantable
+
+
 #: The section address uci writes: ``@type[index]``.
 _ANON_ADDRESS_RE = re.compile(r"^@([A-Za-z0-9_-]{1,32})\[(-?[0-9]{1,3}|\*)\]$")
 
@@ -532,25 +579,13 @@ def _high_reasons(
         reasons.add(REASON_MANAGEMENT_ACCESS)
     for config, section in _sections(types, "firewall", "redirect"):
         reasons.add(REASON_INTERNET_EXPOSURE)
-    for config, section in _sections(types, "firewall", "rule"):
-        if "wan" in _values(facts, config, section, "src") and (
-            "ACCEPT" in _values(facts, config, section, "target")
-        ):
-            reasons.add(REASON_INTERNET_EXPOSURE)
-    for config, section in _sections(types, "firewall", "zone"):
-        if "wan" in _values(facts, config, section, "name") and (
-            "ACCEPT" in _values(facts, config, section, "input")
-            or "ACCEPT" in _values(facts, config, section, "forward")
-        ):
-            reasons.add(REASON_INTERNET_EXPOSURE)
-    # An option set on an EXISTING firewall section (its type is not in the
-    # batch) can open the router to the internet too: treat ACCEPT as the
-    # value of target/input/forward in the firewall as exposure.
+    # Whatever the section is: on an EXISTING one the batch does not show the
+    # type.  A value that does not surely block counts as exposure.
     for fact in facts:
         if (
             fact.cfg == "firewall"
             and fact.option in ("target", "input", "forward")
-            and fact.value == "ACCEPT"
+            and lets_in(fact.value)
         ):
             reasons.add(REASON_INTERNET_EXPOSURE)
     for config, section in _sections(types, "firewall", "include"):

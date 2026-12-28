@@ -954,7 +954,7 @@ def test_the_apply_stops_on_a_leftover_undo_file_and_says_the_way_out(
     ) in run.out
     assert (
         "To undo the change, as root run: cp /var/run/rpcd/snapshot-files/* "
-        "/etc/config/ && reload_config && rm -rf /var/run/rpcd/snapshot-files."
+        "/etc/config/ && sync && reboot."
     ) in run.out
     _no_apply(run)
 

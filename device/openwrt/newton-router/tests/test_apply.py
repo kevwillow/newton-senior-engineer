@@ -643,11 +643,11 @@ def _apply_with_crash(router, plan, n):
 def test_apply_crash_points_then_abort_restores(router):
     """For n=1..6 the apply is run with NEWTON_ROUTER_CRASH_AT=n and a
     kill is expected for as long as the program has that many crash_points
-    in `cmd_apply` (4 today: after `applying`, `applied`, helper-format,
-    `post`). After each kill, the guard is `pending <sid> ...` and the
+    in `cmd_apply` (5 today: before `applying`, after `applying`, `applied`,
+    helper-format, `post`). After each kill, the guard is `pending <sid> ...` and the
     follow-up `abort` restores etc/config to the original bytes. The
     first run that is NOT killed stops the loop, and we then assert that
-    at least 4 crash points existed."""
+    at least 5 crash points existed."""
     seen_killed = 0
     saw_non_killed = False
     for n in range(1, 7):
@@ -675,7 +675,7 @@ def test_apply_crash_points_then_abort_restores(router):
             assert lock_is_free(router)
             break
     assert saw_non_killed, "no run survived up to n=6"
-    assert seen_killed >= 4, seen_killed
+    assert seen_killed >= 5, seen_killed
 
 
 # ---- 8. SIGHUP during apply -------------------------------------------

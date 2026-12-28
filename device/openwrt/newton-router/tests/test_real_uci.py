@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from newton_mcp import policy
+from newton_mcp import network_replay, policy
 
 from conftest import SID
 
@@ -251,3 +251,124 @@ def test_a_list_delete_by_index_is_an_ordinary_change(real):
     assert (real.folder / "network").read_text() == "-network.lan.dns='0'\n"
     assert real.diff() == real.uci("changes").stdout == b"-network.lan.dns\n"
     real.seal()
+
+
+# ---- the replay next to what uci commits -------------------------------------
+
+
+def commit_as_rpcd(real):
+    """rpcd's apply: the session's file goes to the save folder, then a plain commit."""
+    save = real.router.root / "save"
+    shutil.rmtree(save, ignore_errors=True)
+    shutil.copytree(real.folder, save)
+    subprocess.run([str(REAL), "-c", str(real.router.root / "etc/config"), "-t", str(save),
+                    "commit", "network"], check=True, timeout=20)
+
+
+def shown(real):
+    return network_replay.parse_show(subprocess.run(
+        [str(REAL), "-c", str(real.router.root / "etc/config"), "show", "network"],
+        capture_output=True, text=True, check=True, timeout=20).stdout)
+
+
+def comparable(sections):
+    """The kept options of every section; an id and an @type[n] name are one unnamed section."""
+    return sorted(
+        ("" if name is None or name.startswith(("@", "cfg")) else name, state.type,
+         sorted((k, v if isinstance(v, list) else [v]) for k, v in state.options.items()))
+        for name, state in sections)
+
+
+def replayed(committed, diff):
+    """The network config as the replay leaves it (raises ReplayError)."""
+    run = network_replay._Replay(committed, lambda name: None, False)
+    for change in network_replay.network_changes(diff):
+        run.run(change)
+    return [(item.name, item.now) for item in run.items if item.now is not None]
+
+
+def stage(real, lines):
+    real.fresh()
+    for line in lines:
+        verb, rest = line.split(" ", 1)
+        res = real.uci(verb, rest)
+        assert res.returncode == 0, (line, res.stderr)
+    return real.diff().decode()
+
+
+ONTO_HELD = [
+    pytest.param(["set network.r1.netmask=0.0.0.0/0", "rename network.r1.netmask=target",
+                  "delete network.r1.target"], "r1", "0.0.0.0/0", id="then-the-first-copy-deleted"),
+    pytest.param(["set network.r2=route", "set network.r2.interface=lan",
+                  "set network.r2.gateway=192.168.1.2", "set network.r2.netmask=203.0.113.0/24",
+                  "set network.r2.target=0.0.0.0/0", "rename network.r2.netmask=target"],
+                 "r2", "0.0.0.0/0", id="over-the-target-of-a-new-route"),
+]
+
+
+@pytest.mark.parametrize("lines, section, target", ONTO_HELD)
+def test_a_rename_onto_a_held_option_is_not_followed(real, lines, section, target):
+    """uci commits a target the lines do not show in its place: the replay refuses."""
+    committed = (real.fresh(), shown(real))[1]
+    diff = stage(real, lines)
+    commit_as_rpcd(real)
+    assert dict(shown(real))[section].options["target"] == target
+    with pytest.raises(network_replay.ReplayError):
+        replayed(committed, diff)
+
+
+def test_a_rename_to_its_own_name_changes_nothing(real):
+    committed = (real.fresh(), shown(real))[1]
+    diff = stage(real, ["rename network.r1.target=target"])
+    commit_as_rpcd(real)
+    assert comparable(replayed(committed, diff)) == comparable(shown(real)) == comparable(committed)
+
+
+KEPT_NAMES = ["target", "netmask", "ipaddr", "disabled", "proto"]
+PLAIN = ["0", "1", "10.0.0.0/8", "0.0.0.0/0", "192.0.2.7", "static"]
+
+
+def random_network_line(rng, sections):
+    section = rng.choice(sections)
+    dotted = f"network.{section}.{rng.choice(KEPT_NAMES + ['note', 'dns'])}"
+    verb = rng.choice(["set", "set", "rename", "rename", "rename", "delete", "add_list",
+                       "rename-section", "reorder"])
+    if verb == "rename":
+        return f"rename {dotted}={rng.choice(KEPT_NAMES + ['note'])}"
+    if verb == "delete":
+        return f"delete {dotted}"
+    if verb == "rename-section":
+        return f"rename network.{section}=s{rng.randint(0, 9)}"
+    if verb == "reorder":
+        return f"reorder network.{section}={rng.randint(0, 2)}"
+    return f"{verb} {dotted}={rng.choice(PLAIN)}"
+
+
+def test_random_batches_replayed_equal_what_uci_commits(real):
+    """The replay ends where uci ends, or it refuses."""
+    rng = random.Random(1223)
+    followed = refused = 0
+    for number in range(400):
+        real.router.write("etc/config/network", CONFIGS["network"])
+        real.fresh()
+        committed = shown(real)
+        sections, lines = ["r1", "lan"], []
+        for _ in range(rng.randint(1, 6)):
+            line = random_network_line(rng, sections)
+            verb, rest = line.split(" ", 1)
+            if real.uci(verb, rest).returncode != 0:
+                continue
+            lines.append(line)
+            if verb == "rename" and rest.split("=")[0].count(".") == 1:
+                old, new = rest.split("=")
+                sections[sections.index(old.split(".")[1])] = new
+        diff = real.diff().decode()
+        try:
+            got = replayed(committed, diff)
+        except network_replay.ReplayError:
+            refused += 1
+            continue
+        commit_as_rpcd(real)
+        followed += 1
+        assert comparable(got) == comparable(shown(real)), (number, lines, diff)
+    assert followed > 100 and refused > 0, (followed, refused)

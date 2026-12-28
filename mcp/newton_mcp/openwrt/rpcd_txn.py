@@ -185,7 +185,7 @@ def leftover_undo_message(seconds: int) -> str:
         "change: /var/run/rpcd/snapshot-files holds the settings from before "
         "it, and a reboot or deleting that folder loses them. To undo the "
         "change, as root run: cp /var/run/rpcd/snapshot-files/* /etc/config/ "
-        "&& reload_config && rm -rf /var/run/rpcd/snapshot-files. To keep it, "
+        "&& sync && reboot. To keep it, "
         "if nobody is changing the router right now, reboot it, or as root "
         "run: rm -rf /var/run/rpcd/snapshot-files"
     )

@@ -138,6 +138,45 @@ SECTION_WAS_LINE_RE = re.compile(r"^section-was.*$", re.MULTILINE | re.IGNORECAS
 LEASH_LINE_RE = re.compile(r"^LEASH (.+)$", re.MULTILINE)
 
 
+# What the router program and the wrapper print for a seal line.  The program
+# puts every field through ``rf``: these characters only, 64 at most, ``-``
+# for none.  The wrapper cuts what follows the word at 120 bytes, which a
+# ``section`` line can reach; a ``leash`` line cannot.
+_SEAL_FIELD = r"[A-Za-z0-9_.@:\[\]-]{1,64}"
+_SEAL_FIELD_RE = re.compile(_SEAL_FIELD)
+_LEASH_GRAMMAR_RE = re.compile(
+    rf"LEASH (?:profile-prod -|(?!profile-prod )[a-z0-9-]+ {_SEAL_FIELD})"
+)
+_SEAL_CUT = 120
+
+
+def _seal_line_ok(line: str) -> bool:
+    """Is a head line that looks like a seal line exactly one?
+
+    Any line that starts with the word, in any case and after any blanks,
+    must be what the program prints: a line that was read past would say
+    the router has nothing against the change.
+    """
+    word = line.lstrip().upper()
+    if word.startswith("SECTION-WAS"):
+        return parse_section_was_line(line) is not None
+    if word.startswith("LEASH"):
+        return _LEASH_GRAMMAR_RE.fullmatch(line) is not None
+    if not word.startswith("SECTION"):
+        return True
+    if not line.startswith("SECTION "):
+        return False
+    rest = line[len("SECTION "):]
+    fields = rest.split(" ")
+    if len(rest) == _SEAL_CUT:
+        # cut short by the wrapper: it may end early, or right after a space
+        if fields[-1] == "":
+            fields.pop()
+    elif len(fields) != 4 or len(rest) > _SEAL_CUT:
+        return False
+    return len(fields) <= 4 and all(_SEAL_FIELD_RE.fullmatch(field) for field in fields)
+
+
 def parse_section_was_line(line: str) -> tuple[str, str, str] | None:
     """Parse one ``SECTION-WAS <cfg> <section> <committed type>`` plan line.
 
@@ -185,6 +224,13 @@ def parse_plan(output: str) -> dict[str, Any] | None:
     approval = APPROVAL_LINE_RE.search(head)
     digest = PLANDIGEST_LINE_RE.search(head)
     if not probes_line or not profile or not approval or not digest:
+        return None
+    if not all(_seal_line_ok(line) for line in head.split("\n")):
+        return None
+    # a lab router asks for approval exactly when its leash has a line
+    # (newton-router, cmd_seal): asking with none means a line was lost
+    if (profile.group(1) == "lab" and approval.group(1) == "required"
+            and not LEASH_LINE_RE.search(head)):
         return None
     diff = block.group(1).rstrip("\n")
     configs = sorted({_safe_config_name(m.group(1)) for line in diff.splitlines() if (m := re.match(r"^[-@^+]?([a-z0-9_-]+)\.", line.strip()))})

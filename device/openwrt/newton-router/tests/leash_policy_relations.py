@@ -46,7 +46,7 @@ RELATIONS = {
         "router-narrower",
         "wan-redirect fails safe: the committed src of an existing redirect is not in the diff (it is lan, not wan)",
     ),
-    "rule wan REJECT other set": (
+    "rule wan REJECT enabled yes": (
         "router-narrower",
         "wan-rule fails safe: the committed src/target of an existing rule are not in the diff (target is REJECT, so the router stays quiet)",
     ),
@@ -57,5 +57,70 @@ RELATIONS = {
     "rule lan deleted": (
         "router-narrower",
         "wan-rule fails safe on delete of an existing rule whose committed src (lan) is not in the diff",
+    ),
+    # ---- what opens without the word ACCEPT in the change (look 14) ----
+    "new interface on the internet port": (
+        "router-wider",
+        "zone-exposure: which device the wan or management interface has is in the committed network config, not in the diff",
+    ),
+    "guest interface on the internet port": (
+        "router-wider",
+        "zone-exposure: which device the wan or management interface has is in the committed network config, not in the diff",
+    ),
+    "guest interface on the lan bridge": (
+        "router-wider",
+        "zone-exposure: which device the wan or management interface has is in the committed network config, not in the diff",
+    ),
+    "internet port moves to a guest port": (
+        "router-wider",
+        "zone-exposure: which device the wan or management interface has is in the committed network config, not in the diff",
+    ),
+    "zone still off": (
+        "router-narrower",
+        "zone-exposure fails safe: whether the zone was on, and what the defaults do, is not in the diff (nothing opens here, so the router stays quiet)",
+    ),
+    "closed zone switched off": (
+        "router-narrower",
+        "zone-exposure fails safe: whether the zone was on, and what the defaults do, is not in the diff (nothing opens here, so the router stays quiet)",
+    ),
+    "rule guest to lan off, port changed": (
+        "router-narrower",
+        "wan-rule fails safe: the committed src/enabled of an existing rule are not in the diff (it is a guest rule that is off)",
+    ),
+    "rule guest to lan off, deleted": (
+        "router-narrower",
+        "wan-rule fails safe: the committed src/enabled of an existing rule are not in the diff (it is a guest rule that is off)",
+    ),
+    "wan block that was off gets a port": (
+        "router-narrower",
+        "wan-rule fails safe: the committed enabled of an existing rule is not in the diff (the block rule was off)",
+    ),
+    "rule guest to lan renamed": (
+        "router-narrower",
+        "wan-rule fails safe: the committed src/target of an existing rule are not in the diff (it is a guest rule and only its own name changes)",
+    ),
+    "wan block renamed": (
+        "router-narrower",
+        "wan-rule fails safe: the committed target of an existing rule is not in the diff (it is REJECT and only the rule's own name changes)",
+    ),
+    "rename a non-mgmt interface": (
+        "router-narrower",
+        "zone-exposure fails safe: the devices of an interface and the zones that list its new name are not in the diff (nothing special is on this one)",
+    ),
+    "guest network renamed": (
+        "router-narrower",
+        "zone-exposure fails safe: the devices of an interface and the zones that list its new name are not in the diff (nothing special is on this one)",
+    ),
+    "wan moves to the lan bridge": (
+        "router-wider",
+        "the device of the management network is only in the committed config, so the host cannot see that wan takes it",
+    ),
+    "wan block switched on by the word true": (
+        "router-narrower",
+        "wan-rule fails safe: the committed src/target of an existing rule are not in the diff (target is REJECT, so the router stays quiet)",
+    ),
+    "port forward lan renamed": (
+        "router-narrower",
+        "wan-redirect fails safe: the committed src of an existing redirect is not in the diff (it is lan, not wan)",
     ),
 }

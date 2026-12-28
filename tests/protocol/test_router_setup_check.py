@@ -404,6 +404,49 @@ def test_check_prints_both_proofs_when_key_file_exists(setup_env):
 	assert "PASS proof unknown-and-empty: rejected" in lines
 
 
+def _source_states_version(env, version):
+	"""Give the host's copy of the router program the hello line the real
+	program carries, so the tool can read the version this install ships.
+	The router keeps the copy install_ok put there (version 1.0.0)."""
+	prog = env.src / "device/openwrt/newton-router/newton-router"
+	with prog.open("a") as fh:
+		fh.write("# printf 'hello %%s api=1 version=%s mode=%%s'\n" % version)
+
+
+def test_check_prints_the_router_program_version(setup_env):
+	"""The owner can see which router program the router runs without
+	reading files only the newton account may open (2026-12-21)."""
+	env = setup_env
+	_seed_restricted_setup(env)
+	r = run_check(env)
+	assert r.rc == 0
+	assert "INFO router program 1.0.0" in r.out.splitlines()
+
+
+def test_check_says_when_the_router_program_matches_this_install(setup_env):
+	env = setup_env
+	_seed_restricted_setup(env)
+	_source_states_version(env, "1.0.0")
+	r = run_check(env)
+	assert r.rc == 0
+	assert "INFO router program 1.0.0, the same as this install's" in r.out.splitlines()
+
+
+def test_check_warns_when_the_router_program_is_behind_this_install(setup_env):
+	"""An outdated program is a warning with the upgrade command, not a
+	failed check: the router still works, Newton refuses what it lacks."""
+	env = setup_env
+	_seed_restricted_setup(env)
+	_source_states_version(env, "2.0.0")
+	r = run_check(env)
+	assert r.rc == 0
+	assert "DONE check r1" in r.out.splitlines()
+	assert (
+		"WARN router program 1.0.0, this install has 2.0.0: update it with "
+		"sudo -u newton /usr/local/bin/newton-router-setup r1 upgrade"
+	) in r.out.splitlines()
+
+
 def test_check_warns_when_inventory_has_no_key_file(setup_env):
 	"""R5: with no key_file in the inventory, check prints the WARN
 	skip line, prints NO proof lines, exits 0; the doctor stays

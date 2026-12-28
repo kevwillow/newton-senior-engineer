@@ -518,7 +518,8 @@ def _print_plan_head(
     print("Approval: required for every change, whatever the risk reasons below say.")
     print("Risk reasons:")
     if shown_reasons is None:
-        print("  - none (approval is still required for every change)")
+        # the reasons come from a list of known ways to open something, and there are more ways than the list has
+        print("  - none found. Newton can miss one, so read the diff (approval is still required for every change)")
     else:
         for reason in shown_reasons:
             print(f"  - {_sanitize_terminal_value(reason)}")

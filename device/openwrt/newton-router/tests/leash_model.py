@@ -14,8 +14,30 @@ import re
 
 KNOWN = {"dhcp", "dropbear", "firewall", "luci", "network", "rpcd", "system", "uhttpd", "upnpd", "wireless", "https-dns-proxy", "newton_wanhealth"}
 MGMT_CONFIGS = {"dropbear", "rpcd", "uhttpd"}
+OFF = {"0", "off", "false", "no", "disabled"}
 
 _uid = [0]
+
+
+def switched_on(value):
+    """fw4's reading of a switch: not set, or one of four words. A list is not a switch."""
+    return value is None or (not isinstance(value, list) and str(value) in ("1", "on", "true", "yes"))
+
+
+def lets_in(value):
+    """fw4 takes any beginning of a word and leaves a section with an unknown one out."""
+    return str(value).upper() not in ("DROP", "REJECT")
+
+
+def devices(sec):
+    return as_list(sec.opts.get("device")) + as_list(sec.opts.get("ifname"))
+
+
+def only_basics(protos, ports):
+    """Ping, or DNS and DHCP: fw4 looks at the ports only when the protocol is tcp or udp."""
+    if protos and set(protos) <= {"icmp", "icmpv6", "ipv6-icmp"}:
+        return True
+    return set(protos) <= {"tcp", "udp", "tcpudp"} and bool(ports) and set(ports) <= {"53", "67", "68", "547", "546", "67-68", "546-547"}
 
 
 class Sec:
@@ -229,11 +251,11 @@ class Scenario:
                     hit = (p == tok) or (s.name == tok and s.name)
                 if hit:
                     staged_view[f"{cfg}.{tok}"] = show_lines(cfg, p, s)
-        full_fw = []
-        fw = self.committed.get("firewall", [])
-        for s, p in zip(fw, printed_names(fw)):
-            full_fw += show_lines("firewall", p, s)
-        return dict(changes=changes, staged=staged_view, committed=committed_view, full_firewall=full_fw, events=events, staged_cfg=staged)
+        full = {}
+        for cfg in ("firewall", "network"):
+            secs = self.committed.get(cfg, [])
+            full[cfg] = [line for sec, printed in zip(secs, printed_names(secs)) for line in show_lines(cfg, printed, sec)]
+        return dict(changes=changes, staged=staged_view, committed=committed_view, full_firewall=full["firewall"], full_network=full["network"], events=events, staged_cfg=staged)
 
     # ---- the model (design 5.2), written over the structured data ----------------------------------------------------
     def expected(self):
@@ -269,6 +291,27 @@ class Scenario:
                 codes.add("exec-config")
             if cfg not in KNOWN:
                 codes.add("unknown-package")
+        wan_nets = {"wan", "wan6"}
+        for s in self.committed.get("firewall", []):
+            if s.type == "zone" and s.opts.get("name") in wan_zones:
+                wan_nets |= set(as_list(s.opts.get("network")))
+        defaults_open = any(
+            s.type == "defaults" and any(s.opts.get(o) is not None and lets_in(s.opts[o]) for o in ("input", "forward"))
+            for view in (self.committed, staged) for s in view.get("firewall", [])
+        )
+        special = wan_nets | {mgmt_if}
+        renamed = {s.uid: s.name for s in staged.get("network", []) if s.uid}
+        port_of = {}   # interface name -> its devices, before and after the change
+        for view in (self.committed, staged):
+            for s in view.get("network", []):
+                if s.type == "interface":
+                    for name in {s.name, renamed.get(s.uid)}:
+                        port_of.setdefault(name, set()).update(devices(s))
+        special_ports = {d for name in special for d in port_of.get(name, ())}
+
+        def taken(device):
+            return device in special_ports or (device.startswith("@") and device[1:] in special)
+
         for key in order:
             cfg = key[0]
             evs = groups[key]
@@ -313,11 +356,11 @@ class Scenario:
                 elif k in ("delsec", "renamesec", "reorder", "retype"):
                     section_level.append(k)
             for (o, kind, v) in opts_changed:
-                if (cfg == "dhcp" and o in ("dhcpscript", "leasetrigger")) or (cfg == "system" and o == "log_file") or (cfg == "network" and o == "pppd_options"):
+                if (cfg == "dhcp" and o in ("dhcpscript", "leasetrigger", "extraconftext")) or (cfg == "system" and o == "log_file") or (cfg == "network" and o == "pppd_options"):
                     codes.add("exec-option")
                 if v is not None and not slash_exempt(v):
                     codes.add("path-option")
-                if cfg == "upnpd" and o in ("enabled", "enable_upnp", "enable_natpmp") and kind == "set" and str(v) == "1":
+                if cfg == "upnpd" and o in ("enabled", "enable_upnp", "enable_natpmp") and kind == "set" and str(v) not in OFF:
                     codes.add("upnp-on")
             if is_deleted:
                 for o, v in cs.opts.items():
@@ -332,7 +375,7 @@ class Scenario:
             if ss is not None and cs is not None and ss.type != cs.type:
                 judged.append(cs.type)
             for typ in judged:
-                if cfg == "system" and typ == "timeserver" and ss is not None and str(sval("enable_server")) == "1" and not as_list(sval("interface")):
+                if cfg == "system" and typ == "timeserver" and ss is not None and sval("enable_server") is not None and str(sval("enable_server")) not in OFF and not as_list(sval("interface")):
                     codes.add("ntp-server-open")
                 if cfg == "network":
                     if typ is None:
@@ -343,6 +386,21 @@ class Scenario:
                         codes.add("bridge-member")
                     if typ in ("route", "route6") and (sval("interface") == mgmt_if or cval("interface") == mgmt_if):
                         codes.add("mgmt-route")
+                    # another interface on the device of the internet or the management network
+                    if typ == "interface" and ss is not None:
+                        if any(o.startswith("zone") for (o, _, _) in opts_changed):
+                            codes.add("zone-exposure")   # netifd tells fw4 this zone for the interface
+                        new = set(devices(ss))
+                        if cs is not None and staged_name == committed_name:
+                            new -= set(devices(cs))
+                        elif committed_name in wan_nets:
+                            codes.add("zone-exposure")
+                        if staged_name in wan_nets:
+                            others = {d for s in staged["network"] if s.type == "interface" and s.name not in wan_nets for d in devices(s)}
+                            if new & others or any(d.startswith("@") and d[1:] not in wan_nets for d in new):
+                                codes.add("zone-exposure")
+                        elif mgmt_if not in (staged_name, committed_name) and any(taken(d) for d in new):
+                            codes.add("zone-exposure")
                 if cfg != "firewall":
                     continue
                 if typ is None:
@@ -367,26 +425,31 @@ class Scenario:
                         if not exempt_all:
                             codes.add("wan-zone")
                     if not is_mgmt and not is_wan:
-                        fire = False
+                        fire = "reorder" in section_level
                         for (o, kind, v) in opts_changed:
-                            if o in ("input", "forward") and ((kind == "set" and str(v).upper() == "ACCEPT") or kind == "del"):
+                            if o in ("input", "forward") and ((kind == "set" and lets_in(v)) or kind == "del"):
                                 fire = True
-                            if o in ("device", "subnet", "family", "extra", "extra_src", "extra_dest") and kind == "set":
+                            if o in ("device", "subnet", "family", "extra", "extra_src", "extra_dest"):
                                 fire = True
                         if is_new and ss is not None and ("input" not in ss.opts or "forward" not in ss.opts):
                             fire = True
-                        wan_nets = set()
-                        for s in self.committed.get("firewall", []):
-                            if s.type == "zone" and s.opts.get("name") in wan_zones:
-                                wan_nets |= set(as_list(s.opts.get("network")))
-                        if (set(as_list(sval("network"))) - set(as_list(cval("network")))) & ({"wan", "wan6"} | wan_nets):
+                        gained = set(as_list(sval("network"))) - set(as_list(cval("network")))
+                        lost = set(as_list(cval("network"))) - set(as_list(sval("network")))
+                        if gained & wan_nets or any(net.startswith("!") or any(taken(d) for d in port_of.get(net, ())) for net in gained):
+                            fire = True
+                        listed = any(ev[0] == "addlist" and ev[3] == "enabled" for ev in evs)
+                        works = ss is not None and not listed and switched_on(sval("enabled"))
+                        worked = cs is not None and switched_on(cval("enabled"))
+                        if cs is not None and works and not worked and (lets_in(sval("input")) or lets_in(sval("forward"))):
+                            fire = True
+                        if worked and defaults_open and (lost or not works):
                             fire = True
                         if fire:
                             codes.add("zone-exposure")
                 elif typ == "forwarding":
                     srcs = [x for x in (sval("src"), cval("src")) if x]
                     dests = [x for x in (sval("dest"), cval("dest")) if x]
-                    if mgmt_zone in srcs or mgmt_zone in dests:
+                    if mgmt_zone in srcs or mgmt_zone in dests or "*" in dests:
                         codes.add("forwarding-mgmt")
                     if any(s in wan_zones or s == "*" for s in srcs):
                         codes.add("wan-forwarding")
@@ -394,21 +457,36 @@ class Scenario:
                     srcs = [x for x in (sval("src"), cval("src")) if x]
                     if not srcs or any(s in wan_zones or s == "*" for s in srcs):
                         codes.add("wan-redirect")
+                    elif ss is not None and sval("src") not in (None, mgmt_zone) and switched_on(sval("enabled")) and not str(sval("target") or "").upper().startswith("S"):
+                        matters = is_new or section_level or {o for (o, _, _) in opts_changed} - {"name", "log", "log_limit"}
+                        ports = as_list(sval("dest_port")) or as_list(sval("src_dport"))
+                        if matters and (sval("dest_ip") is not None or not only_basics(as_list(sval("proto")), ports)):
+                            codes.add("zone-exposure")
                 elif typ == "rule":
                     srcs = [x for x in (sval("src"), cval("src")) if x]
                     if any(s in wan_zones or s == "*" for s in srcs):
                         target = cval("target") if is_deleted else sval("target")
-                        fire = target is None or str(target).upper() == "ACCEPT"
+                        fire = target is None or lets_in(target)
                         for ev in evs:
                             if ev[0] in ("delsec", "reorder"):
                                 fire = True
-                            if ev[0] == "set" and ev[3] == "enabled" and str(ev[4]) == "0":
+                            if ev[0] == "set" and ev[3] == "enabled" and str(ev[4]) not in ("1", "on", "true", "yes"):
                                 fire = True
+                            if ev[0] == "addlist" and ev[3] == "enabled":
+                                fire = True
+                        blocked = cval("src") in {"*", *wan_zones} and cval("target") is not None and not lets_in(cval("target")) and switched_on(cval("enabled"))
+                        if blocked and {o for (o, _, _) in opts_changed} - {"target", "enabled", "name", "log", "log_limit"}:
+                            fire = True
                         if fire:
                             codes.add("wan-rule")
+                    elif ss is not None and sval("src") not in (None, mgmt_zone) and lets_in(sval("target")) and switched_on(sval("enabled")):
+                        to_router = sval("dest") is None and not only_basics(as_list(sval("proto")), as_list(sval("dest_port")))
+                        matters = is_new or "reorder" in section_level or {o for (o, _, _) in opts_changed} - {"name", "log", "log_limit"}
+                        if matters and (sval("dest") in (mgmt_zone, "*") or to_router):
+                            codes.add("zone-exposure")
                 elif typ == "defaults":
                     for (o, kind, v) in opts_changed:
-                        if o in ("input", "forward") and kind == "set" and str(v).upper() == "ACCEPT":
+                        if o in ("input", "forward") and kind == "set" and lets_in(v):
                             codes.add("defaults-accept")
                 elif typ == "include":
                     codes.add("exec-include")

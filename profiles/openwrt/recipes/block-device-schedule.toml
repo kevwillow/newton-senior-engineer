@@ -4,7 +4,7 @@ summary = "One device, named by its MAC address, can no longer reach the interne
 platform = "openwrt"
 version = 1
 requires_unset = ["firewall.{name}"]
-risk = "LOW: as block-device, only in the window; the router's clock decides the hours (often UTC); a window across midnight is untested."
+risk = "LOW: as block-device, only in the window; the router's clock decides the hours (often UTC). Over midnight, the hours after it count for their own day: fri 22 to 6 blocks early fri, not early sat."
 
 [params.name]
 kind = "name"
@@ -25,11 +25,11 @@ help = "The time the block starts, as hh:mm:ss, like 21:00:00."
 
 [params.stop]
 kind = "time"
-help = "The time the block stops, as hh:mm:ss, like 23:59:59."
+help = "The time the block stops, as hh:mm:ss, like 23:59:59. A time before the start means a window over midnight."
 
 [params.days]
 kind = "weekdays"
-help = "The days the block runs, like mon tue wed thu fri."
+help = "The days the block runs, like mon tue wed thu fri. Over midnight, name the next day too if its early hours should be blocked."
 
 [[steps]]
 kind = "uci"

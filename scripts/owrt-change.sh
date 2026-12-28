@@ -238,10 +238,24 @@ running_note() {
 	RVAL=${BASH_REMATCH[1]}
 	case "$RVAL" in
 		differs|unproven)
-			RNOTE="the router put the old settings back on its own, but Newton cannot show the running network matches them; on the router run: reload_config; /etc/init.d/firewall restart; wifi reload"
+			RNOTE="the router put the old settings back on its own, but Newton cannot show the running network matches them; reboot the router: it then starts from the settings that are back"
 			;;
 	esac
 }
+# running_lines LINE: print the running NOTE and the machine line of an apply
+# or abort that ended in a guard restore; nothing for any other line.
+running_lines() {
+	running_note "$1"
+	[[ -z $RNOTE ]] || log "NOTE session=$SID: $RNOTE"
+	[[ -z $RVAL ]] || echo "RUNNING session=$SID $RVAL"
+}
+# RELOAD_FAILED: the guard put the files back, but the router could not load
+# them, or the guard could not show that it did, such as when its list could
+# not be written (guard=unreloaded:<reason> in the status line, reload_failed
+# LINE). The config then compares equal while the change may still run, so
+# this is never a clean rollback.
+RELOAD_FAILED="the router could not load the old settings it put back, or could not show that it did, so the change may still be live: reboot the router, it then starts from the settings that are back"
+reload_failed() { [[ $1 == *" guard=unreloaded:"* ]]; }
 # refusal_next_step FIRST: the true next step for a router's exit-3 apply
 # refusal (its first stderr line, "error <code> [detail]"). Only the codes
 # that leave an applicable staged session say "still staged"; an unknown
@@ -503,7 +517,7 @@ handshake() {
 		log "unchecked profile"
 	fi
 	[[ ${H[guard-state]-} != failed ]] || die "the router's newton-guard is in state failed; fix the guard on the router before running changes"
-	[[ ${H[guard-state]-} != unreloaded ]] || die "the router's newton-guard put the last change's files back but could not reload them, so the running config is unknown; reboot the router (the boot loads the restored files), then run the change again"
+	[[ ${H[guard-state]-} != unreloaded ]] || die "the router's newton-guard put the last change's files back but could not load them, or could not show that it did, so the running config is unknown; reboot the router (the boot loads the restored files), then run the change again"
 	if [[ $mode == plan ]]; then
 		[[ ${H[busy]-} == - || ${H[busy]-} == "${H[caller]-}" ]] || die "router busy with another change (owner $(oneline "${H[busy]:-?}")); wait for it or abort it first"
 	fi
@@ -825,6 +839,12 @@ plan)
 	fi
 	if printf '%s\n' "$DIFF_RAW" | LC_ALL=C awk -v m="$MASK_MAX_ASSIGNMENTS" '{ if (gsub("=", "=") > m) found = 1 } END { exit !found }'; then
 		discard_staged "the staged diff has a line with more than $MASK_MAX_ASSIGNMENTS '=' signs, which Newton will not show or check cut short; nothing applied"
+	fi
+	# a change to rpcd reloads rpcd, which then forgets its rollback: such a
+	# change is never confirmed, and only the guard is left to undo it. What
+	# rides along would go live and be rolled back every time.
+	if printf '%s\n' "$DIFF_RAW" | LC_ALL=C awk '{ sub(/^[-+@^]/, ""); sub(/\..*/, ""); if ($0 == "") next; if ($0 == "rpcd") r = 1; else o = 1 } END { exit !(r && o) }'; then
+		discard_staged "the change touches rpcd together with another config; an rpcd change makes the router forget its rollback and can never be confirmed, so everything in this change would be rolled back; plan the other configs without rpcd, and change rpcd by hand on the console"
 	fi
 	printf '%s\n' "$SEAL_DIFF" > "$PLANS/$SID.sha256"
 	printf '%s\n' "$SEAL_BASE" > "$PLANS/$SID.base"
@@ -1281,13 +1301,22 @@ apply)
 			fi
 			safe_st=$(oneline "$st")
 			safe_config_diff=$(oneline "$CONFIG_DIFF")
-			# the guard may have restored only now, in the abort: ask again
-			q_line=$st_full
-			if [[ $abort_how == rolled-back-by-guard ]]; then
+			# the guard may have restored only now, in the abort or at its
+			# deadline just before it: ask again
+			for (( attempt=1; attempt <= 3; attempt++ )); do
 				q_line=$(r "$PROG status $SID" </dev/null 2>/dev/null) || q_line=
 				q_line=${q_line%%$'\n'*}
+				[[ -z $q_line ]] || break
+				(( attempt < 3 )) && sleep 5
+			done
+			if [[ -z $q_line ]]; then
+				q_line=$st_full
+				add_rollback_reason "the router did not answer the status call after the abort, so whether it runs the old settings is not known"
 			fi
+			! reload_failed "$q_line" || add_rollback_reason "$RELOAD_FAILED"
 			quarantine_note "$q_line"
+			# before the outcome line, which must stay the last one
+			running_lines "$q_line"
 			if [[ -n $CONFIG_DIFF ]]; then
 				log "ALERT session=$SID status=$safe_st after the rollback window, but the committed config differs from its state before the apply in: $safe_config_diff — the change may still be live (rpcd restarted during the window, or the change was confirmed outside Newton)${rollback_reason:+; also: $rollback_reason} — check the router now; compare it with $(plan_backup) (abort: $(oneline "$abort_how"))${QNOTE:+; $QNOTE}"
 			elif [[ -z $rollback_reason ]]; then
@@ -1301,7 +1330,11 @@ apply)
 			log "ALERT session=$SID status=confirmed after the rollback window — the change was confirmed outside this run; check the router now; compare it with $(plan_backup)"
 			;;
 		staged|inconsistent|unreachable)
-			log "ALERT session=$SID status=$st after rollback window — check the router now; compare it with $(plan_backup)$(fw_restart_owed && printf '; %s' "$(owed_fw_next)")"
+			quarantine_note "$st_full"
+			running_lines "$st_full"
+			reason=
+			! reload_failed "$st_full" || reason="$RELOAD_FAILED; "
+			log "ALERT session=$SID status=$st after rollback window — ${reason}check the router now; compare it with $(plan_backup)${QNOTE:+; $QNOTE}$(fw_restart_owed && printf '; %s' "$(owed_fw_next)")"
 			;;
 		*) log "ALERT session=$SID status=unexpected ($(oneline "$st")) after rollback window — check the router now; compare it with $(plan_backup)$(fw_restart_owed && printf '; %s' "$(owed_fw_next)")" ;;
 		esac
@@ -1463,6 +1496,7 @@ abort)
 			# a held apply from it
 			[[ -e $PLANS/$SID.held ]] && log "HELD APPLY ROLLED BACK session=$SID (the abort found the session gone; the router's status says rolled-back)"
 			rm -f "$PLANS/$SID.sha256" "$PLANS/$SID.held"
+			running_lines "${st%%$'\n'*}"
 			restart_owed_firewall "after abort" || die_fw_restart_failed
 			log "the router no longer has session $SID and its status says rolled-back; this abort rolled nothing back"
 			exit 0
@@ -1488,10 +1522,11 @@ abort)
 		# a line of its own (router text never starts a line): the server
 		# writes the rolled-back receipt of a held apply from it
 		[[ -e $PLANS/$SID.held ]] && log "HELD APPLY ABORTED session=$SID"
-		if [[ $out == "aborted $SID rolled-back-by-guard" ]]; then
+		if [[ $out == "aborted $SID "*rolled-back* ]]; then
 			st=$(r "$PROG status $SID" </dev/null 2>/dev/null) || st=
 			quarantine_note "${st%%$'\n'*}"
 			[[ -z $QNOTE ]] || log "NOTE session=$SID: $QNOTE"
+			running_lines "${st%%$'\n'*}"
 		fi
 		rm -f "$PLANS/$SID.sha256" "$PLANS/$SID.held"
 		restart_owed_firewall "after abort" || die_fw_restart_failed
@@ -1501,6 +1536,14 @@ abort)
 		die "abort refused: session $SID was already confirmed; the change stays live. To undo it, plan the reverse change (newton_plan_undo)"
 	else
 		first=; IFS= read -r first < "$TMPD/abort.err" || true
+		st=$(r "$PROG status $SID" </dev/null 2>/dev/null) || st=
+		st=${st%%$'\n'*}
+		if reload_failed "$st"; then
+			quarantine_note "$st"
+			[[ -z $QNOTE ]] || log "NOTE session=$SID: $QNOTE"
+			running_lines "$st"
+			die "abort did not finish: $RELOAD_FAILED"
+		fi
 		die "abort did not report success: $(oneline "$first"); run: $0 status $ROUTER $SID"
 	fi
 	;;

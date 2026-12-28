@@ -61,6 +61,8 @@ commit/import/revert (and anything else) raise ``ValueError``.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import re
 from dataclasses import dataclass, field
 from typing import Any, Mapping
@@ -72,7 +74,6 @@ DEFAULT_MGMT_INTERFACE = "lan"
 DEFAULT_MGMT_ZONE = "lan"
 DEFAULT_WAN_ZONES = ("wan",)        # used when the device has no wan_zones attribute
 WILDCARD_SOURCE = "*"               # uci's src '*' matches every zone, wan included
-ACCEPT_TARGET = "ACCEPT"
 DROP_TARGETS = ("DROP", "REJECT")   # the only wan-zone tightenings (case-insensitive)
 MANAGEMENT_CONFIGS = ("dropbear", "rpcd", "uhttpd")
 KNOWN_PACKAGES = (
@@ -87,10 +88,18 @@ WAN_NETWORK_NAMES = ("wan", "wan6")
 BRIDGE_SECTION_TYPES = ("device", "bridge-vlan", "switch", "switch_vlan", "switch_port")
 ROUTE_SECTION_TYPES = ("route", "route6")
 EXEC_OPTION_NAMES = {
-    "dhcp": ("dhcpscript", "leasetrigger"),
+    # extraconftext goes into dnsmasq's own config file as it is, with \0057 read as a slash
+    "dhcp": ("dhcpscript", "leasetrigger", "extraconftext"),
     "system": ("log_file",),
     "network": ("pppd_options",),
 }
+FW4_ON = ("1", "on", "true", "yes")   # fw4 reads any other word as off, or leaves the section out
+SWITCHED_OFF = ("0", "off", "false", "no", "disabled")   # what OpenWrt's start scripts read as off
+RULE_TEXT_OPTIONS = ("name", "log", "log_limit")   # the only options of a rule that don't say what it matches or does
+# what every own network needs of the router: ping, DNS and DHCP
+BASIC_PORTS = {"53", "67", "68", "546", "547", "67-68", "546-547"}
+PORT_PROTOCOLS = {"tcp", "udp", "tcpudp"}   # fw4 looks at the ports only for these
+PING_PROTOCOLS = {"icmp", "icmpv6", "ipv6-icmp"}
 UPNP_OPTIONS = ("enabled", "enable_upnp", "enable_natpmp")
 # the fail-safe set: options on an existing zone the diff cannot
 # identify that may change the management or wan zone
@@ -257,14 +266,13 @@ class SectionGroup:
                 state, value = "set", change.value
         return state, value
 
-    def network_tokens(self) -> list[str]:
-        """The staged ``network`` members the diff shows (split on blanks, like the router)."""
-        tokens: list[str] = []
-        for change in self.changes:
-            if change.option != "network" or change.op == "-" or change.value is None:
-                continue
-            tokens.extend(member for member in change.value.split() if member)
-        return tokens
+    def tokens(self, option: str) -> list[str]:
+        """The staged members of a list option the diff shows (split on blanks, like the router)."""
+        return [
+            member for change in self.changes
+            if change.option == option and change.op != "-" and change.value is not None
+            for member in change.value.split()
+        ]
 
 
 def _groups(
@@ -372,8 +380,35 @@ def _require_staging_verbs(uci_batch: str) -> None:
             raise ValueError(f"only {'/'.join(STAGING_VERBS)} are allowed, got: {line[:80]}")
 
 
-def _is_accept(value: str | None) -> bool:
-    return value is not None and value.upper() == ACCEPT_TARGET
+def lets_in(value: str | None) -> bool:
+    """True unless a firewall target or policy surely blocks.
+
+    fw4 takes any beginning of a word (``acc`` is ACCEPT) and leaves a
+    section out when it does not know the word, so a block rule with a typo no
+    longer blocks.  Only DROP and REJECT, written out, count as blocking.
+    """
+    return value is None or value.upper() not in DROP_TARGETS
+
+
+def _change_lets_in(change: Change) -> bool:
+    """``lets_in`` for one change line. fw4 leaves a section out when the option is a list."""
+    return change.op == "+" or lets_in(change.value)
+
+
+def _is_wg_public_key(config: str, option: str, token: str) -> bool:
+    """True for exactly one WireGuard public key (44 characters of base64
+    that decode to 32 bytes) in a ``network`` ``public_key`` option.
+
+    Base64 uses '/', so a key often holds one and read as a file path: on
+    lab-r1 one peer needed the passphrase and the next did not (2026-12-04,
+    M52). The maintainer ruled the key shape exempt there only (2026-12-21).
+    """
+    if config != "network" or option != "public_key" or len(token) != 44:
+        return False
+    try:
+        return len(base64.b64decode(token, validate=True)) == 32
+    except (binascii.Error, ValueError):
+        return False
 
 
 def _path_is_bad(token: str) -> bool:
@@ -414,13 +449,13 @@ def _zone_reasons(group: SectionGroup, mgmt_interface: str, mgmt_zone: str, wan_
             piece = change.line[:120]
             if change.option is None:
                 return [f"mgmt-zone: zone change on an unidentified zone that may be the management zone '{mgmt_zone}' or a wan zone: {piece}"]
-            if change.option in ZONE_EXPOSURE_POLICY_OPTIONS and change.op != "-" and _is_accept(change.value):
-                return [f"wan-zone: WAN exposure: {change.option}='{ACCEPT_TARGET}' on an unidentified zone that may be a wan zone or the management zone '{mgmt_zone}': {piece}"]
+            if change.option in ZONE_EXPOSURE_POLICY_OPTIONS and change.op != "-" and lets_in(change.value):
+                return [f"wan-zone: WAN exposure: {change.option}='{change.value}' on an unidentified zone that may be a wan zone or the management zone '{mgmt_zone}': {piece}"]
             if change.option in MGMT_ZONE_FAILSAFE_OPTIONS:
                 return [f"mgmt-zone: '{change.option}' change on an unidentified zone that may be the management zone '{mgmt_zone}' or a wan zone: {piece}"]
         return []
 
-    network = group.network_tokens()
+    network = group.tokens("network")
     # The router also identifies the mgmt zone by the COMMITTED network
     # holding the mgmt interface, and the wan zone by the committed name;
     # neither is on the host.  A name change on an existing zone hides the
@@ -430,7 +465,7 @@ def _zone_reasons(group: SectionGroup, mgmt_interface: str, mgmt_zone: str, wan_
     # differences, 5.2).
     name_changed = not group.is_new and any(c.option == "name" and c.op != "-" for c in group.changes)
     is_mgmt = mgmt_zone in names or mgmt_interface in network or name_changed
-    is_wan = any(name in wan_zones for name in names) or name_changed
+    is_wan = any(name in wan_zones for name in names)
     label = names[0] if names else group.section
 
     reasons: list[str] = []
@@ -459,7 +494,7 @@ def _zone_reasons(group: SectionGroup, mgmt_interface: str, mgmt_zone: str, wan_
                 break
             value = change.value if change.value is not None else ""
             if change.option in ZONE_EXPOSURE_POLICY_OPTIONS:
-                if value.upper() not in DROP_TARGETS:
+                if _change_lets_in(change):
                     reasons.append(f"wan-zone: WAN exposure: change to a wan zone ('{change.option}'='{value}' is not a DROP/REJECT tightening): {piece}")
                     break
             elif change.option not in WAN_ZONE_EXEMPT_OPTIONS:
@@ -469,17 +504,23 @@ def _zone_reasons(group: SectionGroup, mgmt_interface: str, mgmt_zone: str, wan_
 
     # zone-exposure: any other zone, new or existing
     new_word = "new zone " if group.is_new else "zone "
+    if group.reordered:
+        return [f"zone-exposure: zone '{label}' moves (the first zone that lists an interface decides about it, so an open zone above wan opens the internet port): {snippet}"]
     for change in group.changes:
         if change.option in ZONE_EXPOSURE_POLICY_OPTIONS:
             piece = change.line[:120]
             if change.op == "-":
                 reasons.append(f"zone-exposure: {new_word}'{label}' deletes {change.option} (the zone then follows defaults): {piece}")
                 break
-            if _is_accept(change.value):
-                reasons.append(f"zone-exposure: {new_word}'{label}' sets {change.option}='{change.value}' (ACCEPT): {piece}")
+            if _change_lets_in(change):
+                reasons.append(f"zone-exposure: {new_word}'{label}' sets {change.option}='{change.value}' (can mean ACCEPT; only DROP and REJECT surely block): {piece}")
                 break
-        if change.op != "-" and change.option in ZONE_EXPOSURE_CAPTURE_OPTIONS:
-            reasons.append(f"zone-exposure: {new_word}'{label}' sets '{change.option}' (the diff cannot show what it captures): {change.line[:120]}")
+        if change.option == "enabled" and not group.is_new:
+            reasons.append(f"zone-exposure: zone '{label}' has its on/off switch set (on, it lets in what it says; off, its networks follow the defaults; the diff cannot show what it was): {change.line[:120]}")
+            break
+        if change.option in ZONE_EXPOSURE_CAPTURE_OPTIONS:
+            verb = "deletes" if change.op == "-" else "sets"
+            reasons.append(f"zone-exposure: {new_word}'{label}' {verb} '{change.option}' (the diff cannot show what it captures): {change.line[:120]}")
             break
     if not reasons:
         # The router also fires when the staged network gains, over the
@@ -487,6 +528,9 @@ def _zone_reasons(group: SectionGroup, mgmt_interface: str, mgmt_zone: str, wan_
         # network is not on the host, so only the staged wan/wan6 names
         # count here (design 5.2 intended differences).
         for member in network:
+            if member.startswith("!"):
+                reasons.append(f"zone-exposure: {new_word}'{label}' takes every network but one ('{member}'), the WAN networks too: {snippet}")
+                break
             if member in WAN_NETWORK_NAMES:
                 reasons.append(f"zone-exposure: {new_word}'{label}' lists the '{member}' network (a WAN network): {snippet}")
                 break
@@ -507,7 +551,9 @@ def _forwarding_reasons(group: SectionGroup, mgmt_zone: str, wan_zones: tuple[st
     # The router reads the committed src/dest too; for an existing section
     # whose src/dest the diff does not show they are unknown here, so the
     # reasons fire (fail safe: it may involve the mgmt zone / come from wan).
-    if (src_state == "set" and src == mgmt_zone) or (dest_state == "set" and dest == mgmt_zone):
+    if dest_state == "set" and dest == WILDCARD_SOURCE:
+        reasons.append(f"forwarding-mgmt: forwarding to every zone ('*'), the management zone '{mgmt_zone}' too: {snippet}")
+    elif (src_state == "set" and src == mgmt_zone) or (dest_state == "set" and dest == mgmt_zone):
         reasons.append(f"forwarding-mgmt: forwarding involving the management zone '{mgmt_zone}': {snippet}")
     elif src_state == "unknown" or dest_state == "unknown":
         reasons.append(
@@ -521,11 +567,29 @@ def _forwarding_reasons(group: SectionGroup, mgmt_zone: str, wan_zones: tuple[st
     return reasons
 
 
-def _redirect_reasons(group: SectionGroup, wan_zones: tuple[str, ...]) -> list[str]:
+def _only_basics(group: SectionGroup, *port_options: str) -> bool:
+    """Ping, or DNS and DHCP, of a new section: every option is in the diff."""
+    protocols = set(group.tokens("proto"))
+    if protocols and protocols <= PING_PROTOCOLS:
+        return True
+    ports = next((found for found in map(group.tokens, port_options) if found), [])
+    return protocols <= PORT_PROTOCOLS and bool(ports) and set(ports) <= BASIC_PORTS
+
+
+def _redirect_reasons(group: SectionGroup, mgmt_zone: str, wan_zones: tuple[str, ...]) -> list[str]:
     src_state, src = group.option_state("src")
     snippet = group.changes[0].line[:120]
     if src_state == "set" and src not in wan_zones and src != WILDCARD_SOURCE:
-        return []
+        if not group.is_new:
+            # the source it had is not in the diff: it may have been one from wan
+            return [f"wan-redirect: WAN exposure: an existing redirect gets the source zone '{src}' (where it came from is not shown): {snippet}"]
+        _, target = group.option_state("target")
+        enabled_state, enabled = group.option_state("enabled")
+        if src == mgmt_zone or (target or "").upper().startswith("S") or (enabled_state == "set" and enabled not in FW4_ON):
+            return []
+        if group.option_state("dest_ip")[0] == "absent" and _only_basics(group, "dest_port", "src_dport"):
+            return []
+        return [f"zone-exposure: port forward lets zone '{src}' reach another address, or the router itself: {snippet}"]
     if src_state == "set":
         return [f"wan-redirect: WAN exposure: redirect from a wan zone ('{src}'): {snippet}"]
     # a redirect with no src the host can see: a new redirect without src is
@@ -534,13 +598,35 @@ def _redirect_reasons(group: SectionGroup, wan_zones: tuple[str, ...]) -> list[s
     return [f"wan-redirect: WAN exposure: redirect whose source zone is not shown (it may be wan): {snippet}"]
 
 
-def _rule_reasons(group: SectionGroup, wan_zones: tuple[str, ...]) -> list[str]:
+def _inner_rule_reasons(group: SectionGroup, src: str | None, mgmt_zone: str) -> list[str]:
+    """A rule from a zone that is neither wan nor the management zone: does it reach the LAN or the router?"""
+    target_state, target = group.option_state("target")
+    enabled_state, enabled = group.option_state("enabled")
+    if group.deleted or src == mgmt_zone or (target_state == "set" and not lets_in(target)):
+        return []
+    if enabled_state == "set" and enabled not in FW4_ON:
+        return []
+    dest_state, dest = group.option_state("dest")
+    snippet = group.changes[0].line[:120]
+    if dest_state == "set":
+        if dest not in (mgmt_zone, WILDCARD_SOURCE):
+            return []
+        return [f"zone-exposure: rule lets zone '{src}' into the management zone '{mgmt_zone}' (dest '{dest}'): {snippet}"]
+    if dest_state != "unknown" and _only_basics(group, "dest_port"):
+        return []
+    return [f"zone-exposure: rule lets zone '{src}' reach the router itself, or a zone the diff does not show: {snippet}"]
+
+
+def _rule_reasons(group: SectionGroup, mgmt_zone: str, wan_zones: tuple[str, ...]) -> list[str]:
     src_state, src = group.option_state("src")
     if src_state == "absent":
         # a new rule shows every option: no src line means an output rule
         return []
     if src_state == "set" and src not in wan_zones and src != WILDCARD_SOURCE:
-        return []
+        if not group.is_new:
+            # the source it had is not in the diff: it may have been a rule that blocks wan
+            return [f"wan-rule: WAN exposure: an existing rule gets the source zone '{src}' (it may have blocked traffic from wan): {group.changes[0].line[:120]}"]
+        return _inner_rule_reasons(group, src, mgmt_zone)
     snippet = group.changes[0].line[:120]
     # src is wan, '*' or unknown (an existing rule whose src the diff does
     # not show; the committed src is not on the host -> fail safe, it may be
@@ -549,13 +635,18 @@ def _rule_reasons(group: SectionGroup, wan_zones: tuple[str, ...]) -> list[str]:
     fire = group.deleted or group.reordered
     if not fire:
         for change in group.changes:
-            if change.option == "enabled" and change.op != "-" and change.value == "0":
+            if change.option == "enabled":
+                if change.op == "+" or (change.op != "-" and change.value not in FW4_ON):
+                    fire = True
+                    break
+            elif not group.is_new and change.option not in ("src", "target", *RULE_TEXT_OPTIONS):
+                # an existing rule that blocks may not match the traffic any more
                 fire = True
                 break
     if not fire:
-        # target unset (a new rule) or ACCEPT fires; an UNKNOWN target (an
+        # target unset (a new rule) or not a blocking one fires; an UNKNOWN target (an
         # existing rule whose target is not in the diff) fires fail safe
-        fire = target_state != "set" or _is_accept(target)
+        fire = target_state != "set" or lets_in(target)
     if not fire:
         return []
     if src_state == "set":
@@ -566,8 +657,8 @@ def _rule_reasons(group: SectionGroup, wan_zones: tuple[str, ...]) -> list[str]:
 
 def _defaults_reasons(group: SectionGroup) -> list[str]:
     for change in group.changes:
-        if change.option in ZONE_EXPOSURE_POLICY_OPTIONS and change.op != "-" and _is_accept(change.value):
-            return [f"defaults-accept: firewall defaults sets {change.option}='{change.value}' (ACCEPT): {change.line[:120]}"]
+        if change.option in ZONE_EXPOSURE_POLICY_OPTIONS and change.op != "-" and _change_lets_in(change):
+            return [f"defaults-accept: firewall defaults sets {change.option}='{change.value}' (can mean ACCEPT; only DROP and REJECT surely block): {change.line[:120]}"]
     return []
 
 
@@ -600,6 +691,11 @@ def _group_reasons(
         judged_types.append(group.committed_type)
 
     if group.config == "network":
+        for change in group.changes:
+            if change.option is not None and change.option.startswith("zone"):
+                # netifd passes it on, and fw4 adds the interface to that zone (fw4.uc, related_ubus_networks)
+                reasons.append(f"zone-exposure: network.{group.section} names its own firewall zone: {change.line[:120]}")
+                break
         named_mgmt = group.section == mgmt_interface
         fact_named_mgmt = (
             group.fact is not None
@@ -629,6 +725,16 @@ def _group_reasons(
                 # a facts-absent existing (non-new) named section of unknown
                 # type stays free, as before
             elif judged_type == "interface":
+                if group.renamed:
+                    # fw4 finds an interface by its name: a zone that lists the new one gets its port
+                    found.append(f"zone-exposure: network.{group.section} gets another name, so another firewall zone may decide about its port: {snippet}")
+                # the devices of the other interfaces are not in the diff: only the "@name" form shows it here
+                for change in group.changes:
+                    if change.option in ("device", "ifname") and change.op != "-" and (change.value or "").startswith("@") and (
+                        change.value[1:] in (*WAN_NETWORK_NAMES, mgmt_interface)
+                    ) and group.section not in (*WAN_NETWORK_NAMES, mgmt_interface):
+                        found.append(f"zone-exposure: network.{group.section} uses the device of the '{change.value[1:]}' network: {change.line[:120]}")
+                        break
                 if named_mgmt or fact_named_mgmt:
                     found.append(f"mgmt-interface: change to the management interface '{mgmt_interface}' (network.{group.section}): {snippet}")
                 elif group.fact is None and ANON_SECTION_RE.fullmatch(group.section):
@@ -671,9 +777,9 @@ def _group_reasons(
             elif judged_type == "forwarding":
                 found.extend(_forwarding_reasons(group, mgmt_zone, wan_zones))
             elif judged_type == "redirect":
-                found.extend(_redirect_reasons(group, wan_zones))
+                found.extend(_redirect_reasons(group, mgmt_zone, wan_zones))
             elif judged_type == "rule":
-                found.extend(_rule_reasons(group, wan_zones))
+                found.extend(_rule_reasons(group, mgmt_zone, wan_zones))
             elif judged_type == "defaults":
                 found.extend(_defaults_reasons(group))
             elif judged_type == "include":
@@ -687,6 +793,19 @@ def _group_reasons(
                 if reason not in reasons:
                     reasons.append(reason)
 
+    # A type line on a @TYPE[N] selector retypes whatever section the index
+    # names.  The router's leash gives this code, in every config, when it
+    # names the section by index; by cfg id it sends a section-was line with
+    # the old type instead.  One such reason per section is enough.
+    if not any(reason.startswith("section-unidentified:") for reason in reasons):
+        for change in group.changes:
+            if change.op == "" and change.option is None and ANON_SECTION_RE.fullmatch(change.section):
+                reasons.append(
+                    f"section-unidentified: {group.config}.{change.section} is given a type through a @TYPE[N] selector, "
+                    f"so the section that changes is named only by its index: {change.line[:120]}"
+                )
+                break
+
     # per-option codes, every config
     for change in group.changes:
         if change.option is None:
@@ -694,8 +813,8 @@ def _group_reasons(
         piece = change.line[:120]
         if change.option in EXEC_OPTION_NAMES.get(group.config, ()):
             reasons.append(f"exec-option: the '{change.option}' option in config {group.config} can run commands or write files: {piece}")
-        if group.config == "upnpd" and change.option in UPNP_OPTIONS and change.op != "-" and (change.value is None or change.value == "1"):
-            reasons.append(f"upnp-on: upnpd {change.option} switched to 1: {piece}")
+        if group.config == "upnpd" and change.option in UPNP_OPTIONS and change.op != "-" and change.value not in SWITCHED_OFF:
+            reasons.append(f"upnp-on: upnpd {change.option} switched on: {piece}")
 
     # path-option: the values the change itself sets; deleted values fail safe
     # unless the committed view of a named section supplies their exact value.
@@ -724,6 +843,7 @@ def _group_reasons(
                         for item in items
                         for token in item.split()
                         if _path_is_bad(token)
+                        and not _is_wg_public_key(group.config, change.option, token)
                     ),
                     None,
                 )
@@ -736,7 +856,7 @@ def _group_reasons(
                 reasons.append(f"path-option: the renamed option '{change.option}' may hold a path (its staged value is not in the diff): {change.line[:120]}")
                 break
             for token in change.value.split():
-                if _path_is_bad(token):
+                if _path_is_bad(token) and not _is_wg_public_key(group.config, change.option, token):
                     reasons.append(f"path-option: '{change.option}' holds a path ('{token}'): {change.line[:120]}")
                     break
             else:
@@ -744,13 +864,13 @@ def _group_reasons(
             break
 
     if group.config == "system" and section_type == "timeserver":
-        # the router reads the staged view (enable_server '1' and no staged
+        # the router reads the staged view (enable_server on and no staged
         # interface); the host sees only the diff, so only a diff-set
         # enable_server counts
         state, value = group.option_state("enable_server")
         iface_state, iface = group.option_state("interface")
-        if state == "set" and value == "1" and not (iface_state == "set" and iface):
-            reasons.append(f"ntp-server-open: the timeserver answers on every interface (enable_server=1, no interface): {snippet}")
+        if state == "set" and value not in SWITCHED_OFF and not (iface_state == "set" and iface):
+            reasons.append(f"ntp-server-open: the timeserver answers on every interface (enable_server on, no interface): {snippet}")
 
     return reasons
 

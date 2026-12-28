@@ -478,3 +478,23 @@ def test_the_recipe_scenarios_of_the_repo_load_and_validate():
         assert scen.expect == "confirmed", scen.name
         assert scen.target == "lab-r1", scen.name
         assert scen.reset == ["lab-r1"], scen.name
+
+
+def test_the_wireguard_scenario_restarts_the_network_after_the_packages():
+    """netifd learns the WireGuard protocol only when it starts, so without
+    a restart the recipe's live check never passes.  The restart comes before
+    the key: wg0 is then not up before the change, and a passing check means
+    the change itself brought it up."""
+    from conftest import lab_toml_path
+
+    lab_dir = Path(__file__).resolve().parent.parent
+    lab = nl.load_lab(lab_toml_path())
+    scens = nl.load_scenarios(lab_dir / "scenarios" / "recipes")
+    scen = next(scen for scen in scens if scen.name == "rc-06-wireguard")
+
+    assert scen.setup == [
+        "portfwd_on", "recipe_pkgs_install", "network_restart", "wg_key_on",
+    ]
+    step = lab.steps["network_restart"]
+    assert step.device == "lab-r1"
+    assert "/etc/init.d/network restart" in step.cmd

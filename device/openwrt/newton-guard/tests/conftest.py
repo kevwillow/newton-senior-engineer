@@ -124,6 +124,8 @@ if [ -f "$hold" ]; then
         while [ -f "$hold" ]; do /usr/bin/sleep 0.05; done
     fi
 fi
+# sleep-instant: every sleep returns at once, for the lock-wait tests.
+[ ! -f "$NEWTON_GUARD_ROOT/control/sleep-instant" ] || exit 0
 # Skip long sleeps (two or more leading digits, e.g. 15) so tests never wait for the retry gap.
 case "${1:-}" in
     [0-9][0-9]*) exit 0 ;;
@@ -202,6 +204,33 @@ exit 0
         """#!/bin/sh
 echo reload >> "$NEWTON_GUARD_ROOT/control/reload.calls"
 [ ! -f "$NEWTON_GUARD_ROOT/control/reload-fails" ]
+""",
+    )
+    executable(
+        root / "bin/ubus",
+        """#!/bin/sh
+echo "$*" >> "$NEWTON_GUARD_ROOT/control/ubus.calls"
+# ubus-times-out-calls: the numbers of the calls (from 1) that exit 7.
+if [ -f "$NEWTON_GUARD_ROOT/control/ubus-times-out-calls" ]; then
+    n=$(wc -l < "$NEWTON_GUARD_ROOT/control/ubus.calls")
+    case " $(cat "$NEWTON_GUARD_ROOT/control/ubus-times-out-calls") " in *" $((n)) "*) exit 7 ;; esac
+fi
+# ubus-hangs-once: the next call hangs, later ones answer.
+if [ -f "$NEWTON_GUARD_ROOT/control/ubus-hangs-once" ]; then
+    rm -f "$NEWTON_GUARD_ROOT/control/ubus-hangs-once"
+    sleep 9
+    exit 1
+fi
+# ubus-hangs: no answer. Not exec'd, so the kill leaves a child behind, as a real hang could.
+# Below 10 s, and the guard's PATH finds the real sleep.
+[ ! -f "$NEWTON_GUARD_ROOT/control/ubus-hangs" ] || { sleep 9; exit 1; }
+[ ! -f "$NEWTON_GUARD_ROOT/control/ubus-times-out" ] || exit 7
+# ubus-refuses: "CODE NAME", that one config's event exits CODE.
+if [ -f "$NEWTON_GUARD_ROOT/control/ubus-refuses" ]; then
+    read -r code name < "$NEWTON_GUARD_ROOT/control/ubus-refuses"
+    case "$*" in *"\\\"$name\\\""*) exit "$code" ;; esac
+fi
+[ ! -f "$NEWTON_GUARD_ROOT/control/ubus-fails" ]
 """,
     )
     executable(

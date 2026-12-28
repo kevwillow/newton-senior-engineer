@@ -84,8 +84,11 @@ def plan_output(diff=None):
         f"STAGED session={SID}\n"
         f"BASEHASH {BASE}\n"
         f"PROBES 0 {'a' * 64}\n"
-        "PROFILE lab\n"
+        # a prod router asks with its own leash line: a lab one never
+        # asks with none
+        "PROFILE prod\n"
         "SECTION dhcp skilltest host skilltest\n"
+        "LEASH profile-prod -\n"
         "APPROVAL required\n"
         f"PLANDIGEST {DIGEST}\n"
         "----- diff -----\n"

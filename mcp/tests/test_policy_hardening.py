@@ -674,8 +674,9 @@ def test_wan_zones_come_from_the_device_zone_named_differently_from_wan():
     facts = {("firewall", "@zone[2]"): ("zone", "extern")}
     fires("firewall.@zone[2].family='ipv4'", "wan-zone", device=device, section_facts=facts)
     fires("^firewall.@zone[2]=0", "wan-zone", device=device, section_facts=facts)
-    # without 'extern' in the list the same reorder is an ordinary zone change
-    assert free("^firewall.@zone[2]=0", section_facts=facts)
+    # without 'extern' in the list the same reorder is one of an ordinary zone
+    result = fires("^firewall.@zone[2]=0", "zone-exposure", section_facts=facts)
+    assert not any(reason.startswith("wan-zone:") for reason in result["reasons"])
 
 
 def test_bare_simple_namespace_without_wan_zones_still_works():

@@ -15,6 +15,7 @@ import dataclasses
 import fcntl
 import json
 import os
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -3708,3 +3709,135 @@ def test_the_status_never_follows_a_symlink_at_the_lock_name(tmp_path: Path) -> 
         assert _recipe_apply()._lock_held(RECIPE_ID) is False
     finally:
         os.close(held)
+
+
+# ---- the lock of a plan never follows a symlink ----------------
+
+
+#: The id of the plan of the tests of the plan lock.
+PLAN_ID = "d" * 32
+
+
+def _plan_lock_name(plan_id: str = PLAN_ID) -> Path:
+    directory = store.receipts_dir()
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return directory / f".{plan_id}.lock"
+
+
+def _plan_lock_refusal(plan_id: str = PLAN_ID) -> str:
+    """The code the take of the plan lock is refused with; a lock that is
+    taken instead is given back, and fails the test."""
+    try:
+        lock = ad_apply._take_plan_lock(plan_id)
+    except ad_apply.PlanLockError as exc:
+        return exc.code
+    os.close(lock)
+    pytest.fail("the lock of the plan was taken")
+
+
+def test_a_dangling_symlink_at_the_plan_lock_is_refused_and_creates_nothing(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "planted-target"
+    _plan_lock_name().symlink_to(target)
+
+    assert _plan_lock_refusal() == "unavailable"
+    assert not target.exists()
+
+
+def test_a_symlink_at_the_plan_lock_is_never_opened_through(tmp_path: Path) -> None:
+    """The file the symlink points at is held locked: a take that opened it
+    would read busy, so unavailable says the link was not followed."""
+    target = tmp_path / "planted-file"
+    target.write_bytes(b"kept\n")
+    _plan_lock_name().symlink_to(target)
+    held = os.open(target, os.O_RDWR)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert _plan_lock_refusal() == "unavailable"
+    finally:
+        os.close(held)
+
+    # and with the file free, the link is still no lock of the plan
+    assert _plan_lock_refusal() == "unavailable"
+    assert target.read_bytes() == b"kept\n"
+
+
+def test_a_fifo_at_the_plan_lock_is_refused_without_blocking() -> None:
+    """The take runs in a thread of its own, so an open that waits for the
+    other end of the FIFO fails the test and does not hang the suite."""
+    fifo = _plan_lock_name()
+    os.mkfifo(fifo, 0o600)
+    codes: list[str] = []
+
+    def take() -> None:
+        try:
+            ad_apply._take_plan_lock(PLAN_ID)
+        except ad_apply.PlanLockError as exc:
+            codes.append(exc.code)
+        else:
+            codes.append("taken")
+
+    thread = threading.Thread(target=take, daemon=True)
+    thread.start()
+    thread.join(timeout=10)
+
+    assert not thread.is_alive(), "the take of the lock blocked on the FIFO"
+    assert codes == ["unavailable"]
+    # the refusal gives the descriptor back
+    opened = [
+        name
+        for name in os.listdir("/proc/self/fd")
+        if os.path.realpath(f"/proc/self/fd/{name}") == os.path.realpath(fifo)
+    ]
+    assert opened == []
+
+
+def test_a_plain_plan_lock_is_taken_and_a_second_take_is_busy() -> None:
+    first = ad_apply._take_plan_lock(PLAN_ID)
+    try:
+        assert _plan_lock_refusal() == "busy"
+    finally:
+        os.close(first)
+    # a lock file an earlier apply left is taken again
+    os.close(ad_apply._take_plan_lock(PLAN_ID))
+
+
+def test_an_apply_whose_plan_lock_is_a_symlink_answers_not_sent(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "planted-target"
+    _plan_lock_name().symlink_to(target)
+
+    result = ad_apply.apply_change(PLAN_ID)
+
+    assert result["code"] == "not_sent"
+    assert result["state"] == ad_apply.STATE_REFUSED
+    assert not target.exists()
+    assert not store.receipt_path(PLAN_ID).exists()
+
+
+def test_a_recipe_whose_step_lock_is_a_symlink_is_refused_and_sends_nothing(
+    tmp_path: Path,
+) -> None:
+    """The link is at the lock of the second step: the run is refused, its
+    approval is kept, and the lock of the first step is given back."""
+    lab = _lab()
+    devices = _devices(lab)
+    record = _record(lab, devices, count=2)
+    approval = _approval(record)
+    fake = Fake(lab)
+    clock = FakeClock()
+    recipe_id = str(record["recipe_id"])
+    target = tmp_path / "planted-target"
+    _plan_lock_name(str(record["steps"][1]["plan_id"])).symlink_to(target)
+
+    with pytest.raises(WriteError) as caught:
+        _run(record, approval, fake, clock, devices)
+
+    assert str(caught.value) == _recipe_apply().NOT_RECORDED
+    assert fake.sent == []
+    assert not target.exists()
+    assert not store.recipe_pending_path(recipe_id).exists()
+    assert store.recipe_approval_path(recipe_id).exists()
+    os.close(ad_apply._take_plan_lock(str(record["steps"][0]["plan_id"])))

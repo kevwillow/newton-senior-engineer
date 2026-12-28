@@ -19,7 +19,7 @@ The 21 recipes, one line each:
 - `wireguard`: one peer reaches your network through a tunnel on the internet side; parameters `addr`, `port`, `peer`, `peer_key`, `peer_ip`.
 - `bufferbloat`: shapes the traffic of the WAN device to the speeds you give; parameters `device`, `down`, `up`.
 - `block-device`: one device, by its MAC address, can no longer reach the internet but still reaches the LAN and the router; parameters `name`, `mac`, `zone` (default `lan`). Never block the machine Newton runs on: the change is confirmed and stays.
-- `block-device-schedule`: as `block-device`, only between two times on the days you choose; parameters `name`, `mac`, `zone` (default `lan`), `start`, `stop`, `days`. The router's clock decides the hours (often UTC); a window across midnight is untested.
+- `block-device-schedule`: as `block-device`, only between two times on the days you choose; parameters `name`, `mac`, `zone` (default `lan`), `start`, `stop`, `days`. The router's clock decides the hours (often UTC). Over midnight, the hours after it count for their own day: `fri` from 22:00:00 to 06:00:00 blocks early Friday, not early Saturday.
 - `ssh-hardening`: SSH answers on one inside interface only, with a limit on login tries and an idle timeout, on port 22; parameters `net` (default `lan`), `tries` (default 3), `idle` (default 600 seconds). Password login does not change. A router with more than one SSH server is refused.
 - `ssh-key-only`: SSH stops accepting passwords, so only keys can log in; no parameters. It is applied only with hold: test a new key login, then confirm. A router with more than one SSH server is refused.
 - `admin-lan-only`: the router's web page answers on its own LAN address only, and plain HTTP moves to HTTPS; parameter `lan_ip`. IPv6 access to the page ends.
@@ -39,6 +39,7 @@ Refusals, each before anything is staged:
 - a package the recipe needs is missing: the plan is refused with the `apk add` line for the owner. Newton installs no package.
 - a path the recipe needs is not set: the plan is refused with the owner's own command.
 - a path the recipe needs absent exists: the plan is refused. Every recipe that names a new section after a parameter (`block-device`, `block-device-schedule`, `dhcp-reservation`, `dns-alias`, `dns-host`, `force-dns`, `guest-network`, `lan-to-zone`, `port-forward`, `static-route`, `wireguard`, `zone-allow`) needs that name free, so a name the router already holds is refused rather than retyped or overwritten; to change one, remove the old section or choose a new name. `ssh-key-only` and `ssh-hardening` are refused on a router with a second SSH server.
+- the router lets its networks reach each other by default (`firewall.@defaults[0].forward` is not `REJECT` or `DROP`): `guest-network`, `lan-to-zone`, `zone-allow` and `zone-no-internet` are refused, because they say one network can't reach another and that wouldn't be true there. Not set is fine, the firewall then drops. Setting it to `REJECT` is a change of its own: networks that so far reached each other without a rule lose that.
 - a value is refused by the kind of its parameter: the refusal names the parameter and never the value.
 
 Known limits:

@@ -14,7 +14,7 @@ import math
 import os
 import time
 from time import time as _wall_clock
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal
 
@@ -329,6 +329,34 @@ def _dialog_text(
     return message
 
 
+def _is_no_install(plan: dict[str, Any]) -> bool:
+    return (
+        plan.get("router_leash") == NO_INSTALL_LEASH
+        and plan.get("router_profile") == NO_INSTALL_PROFILE
+    )
+
+
+def _classification_of_record(
+    plan: dict[str, Any],
+) -> change_classes.Classification:
+    """What the plan's change is, and whether a grant may approve it.
+
+    A plan the router sealed is grantable only when the planner said so
+    (``grant_eligible``, bound by the plan hash) and the leash and
+    section lines of the record still allow it.  A record without the
+    key was planned before it existed: the owner is asked.
+    """
+    uci_batch = str(plan.get("uci_batch", ""))
+    classification = change_classes.classify(uci_batch, types=_types_of_record(plan))
+    if _is_no_install(plan):
+        return classification
+    if plan.get("grant_eligible") is True and change_classes.classify_sealed(
+        uci_batch, plan.get("router_leash"), plan.get("router_sections"), []
+    ).grantable:
+        return classification
+    return replace(classification, grantable=False)
+
+
 def _types_of_record(plan: dict[str, Any]) -> dict[tuple[str, str], str] | None:
     """The types of the sections a no-install record touches.
 
@@ -343,9 +371,7 @@ def _types_of_record(plan: dict[str, Any]) -> dict[tuple[str, str], str] | None:
     An installed record carries no such types: it classifies without
     them, exactly as it always did.
     """
-    if plan.get("router_leash") != NO_INSTALL_LEASH:
-        return None
-    if plan.get("router_profile") != NO_INSTALL_PROFILE:
+    if not _is_no_install(plan):
         return None
     stored = plan.get("router_digest")
     if not isinstance(stored, str) or not stored:
@@ -403,16 +429,9 @@ async def collect_approval(
     except approve.ApprovalRefused as exc:
         return _fallback(str(exc), session_id)
 
-    # the types the router holds for the sections the change touches:
-    # the class of a change of a section the router already holds needs
-    # them, and the grant is decided from that class.  Only a no-install
-    # record whose router digest verifies carries them: an installed
-    # record has no such types, and a record whose digest does not
-    # verify is a record that was edited.
-    classification = change_classes.classify(
-        str(plan.get("uci_batch", "")),
-        types=_types_of_record(plan),
-    )
+    # the class, from the batch; whether a grant may approve it, from the
+    # router's seal as well
+    classification = _classification_of_record(plan)
     # The risk word is outside the plan hash; the reasons are inside it.
     # Critical is read from the hashed reasons, so a record whose risk
     # was edited on disk cannot lend a critical plan to a grant.

@@ -11,7 +11,7 @@ recipe_values = { name = "rc_sched", mac = "02:00:00:00:00:63", zone = "lan", st
 
 # What this scenario cannot prove: the lab has no client whose MAC the scenario can set, so it does NOT show that the blocked MAC
 # loses the internet by sending traffic. The window covers the whole day on every day, so it cannot show a rule that waits
-# outside its window, and it cannot show a window that crosses midnight (the recipe leaves that untested). It shows the rule
+# outside its window, and it cannot show a window that crosses midnight (measured by hand on Pulsar, 2026-12-25). It shows the rule
 # is configured (uci), rendered with its MAC and a time match (the recipe's own nft probe plus posts 3 and 4), that the router
 # keeps its wan, and that another client keeps the router.
 

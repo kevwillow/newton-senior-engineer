@@ -350,3 +350,77 @@ def test_determinism_section_and_leash_lines_identical_on_replay(router):
     first_block = _collect_scn_lines(first)
     second_block = _collect_scn_lines(second)
     assert first_block == second_block, (first_block, second_block)
+
+
+@pytest.mark.parametrize("option", ["input", "forward"])
+@pytest.mark.parametrize("policy,fires", [("ACCEPT", True), ("a", True), ("REJECT", False), ("drop", False)])
+def test_a_zone_that_stops_beside_the_routers_own_defaults(router, option, policy, fires):
+    """What the defaults do is only in the committed firewall: no line of the change shows it."""
+    zone = ["firewall.g=zone", "firewall.g.name='guest'", "firewall.g.network='guest'", "firewall.g.input='REJECT'", "firewall.g.forward='REJECT'"]
+    other = {"input": "forward", "forward": "input"}[option]
+    res = seal(router, raw(
+        ["firewall.g.enabled='0'"], committed={"firewall.g": zone}, staged={"firewall.g": [*zone, "firewall.g.enabled='0'"]},
+        full_firewall=["firewall.@defaults[0]=defaults", f"firewall.@defaults[0].{option}='{policy}'", f"firewall.@defaults[0].{other}='REJECT'", *zone],
+    ))
+    assert lines_of(res, "leash ") == (["leash zone-exposure firewall.g.enabled"] if fires else []), res.out
+
+
+def _edited(edit):
+    """The corpus base with one thing changed in what is already on the router."""
+    base = base_config()
+    edit({(cfg, sec.name or sec.opts.get("name")): sec.opts for cfg, secs in base.items() for sec in secs}, base)
+    return base
+
+
+def _second_uplink(by_name, base):
+    by_name["firewall", "wan"]["network"].append("wanb")
+    base["network"] += [Sec("interface", "wanb", proto="dhcp", device="eth5"), Sec("interface", "modem", proto="static", device="eth1")]
+
+
+def _old_ifname(by_name, base):
+    by_name["network", "wan"]["ifname"] = by_name["network", "wan"].pop("device")
+    by_name["network", "wan6"].pop("device")
+
+
+def _wan_without_a_device(by_name, base):
+    for name in ("wan", "wan6"):   # a mobile modem: its protocol finds the device
+        by_name["network", name].pop("device")
+
+
+def _zone_by_device(by_name, base):
+    by_name["firewall", "guest"]["device"] = ["tun0"]
+    next(sec for sec in base["firewall"] if sec.type == "defaults").opts["input"] = "ACCEPT"
+
+
+def _guest_forward(by_name, base):
+    by_name["firewall", "ssh-fwd"].update(src="guest", dest="lan", dest_ip="192.168.1.10")
+
+
+def _guest_everywhere(by_name, base):
+    next(sec for sec in base["firewall"] if sec.type == "forwarding" and sec.opts["src"] == "guest").opts["dest"] = "*"
+
+
+@pytest.mark.parametrize("edit,ops,expect", [
+    (_second_uplink, [("set", "network", "guest", "device", "eth5")], {"zone-exposure"}),
+    (_second_uplink, [("set", "network", "guest", "device", "@wanb")], {"zone-exposure"}),
+    (_second_uplink, [("set", "network", "wanb", "device", "eth1")], {"zone-exposure"}),   # the modem network has that port
+    (_second_uplink, [("set", "network", "wanb", "device", "@wan")], set()),
+    (_second_uplink, [("set", "network", "wanb", "device", "@guest")], {"zone-exposure"}),
+    (_second_uplink, [("addlist", "firewall", "@zone[2]", "network", "modem")], {"zone-exposure"}),
+    (_second_uplink, [("renamesec", "network", "modem", "vpn")], {"zone-exposure"}),
+    (_second_uplink, [("renamesec", "network", "wanb", "vpn")], {"zone-exposure"}),
+    (_second_uplink, [("addlist", "firewall", "@zone[2]", "network", "loopback")], set()),
+    (_wan_without_a_device, [("renamesec", "network", "wan", "inet")], {"zone-exposure"}),
+    (_old_ifname, [("set", "network", "guest", "device", "eth1")], {"zone-exposure"}),
+    (_old_ifname, [("set", "network", "guest", "ifname", "eth1")], {"zone-exposure"}),
+    (_zone_by_device, [("delopt", "firewall", "@zone[2]", "device")], {"zone-exposure"}),
+    (_guest_forward, [("set", "firewall", "@redirect[0]", "name", "ssh2")], set()),
+    (_guest_forward, [("set", "firewall", "@redirect[0]", "dest_port", "23")], {"zone-exposure"}),
+    (_guest_forward, [("delsec", "firewall", "@redirect[0]")], set()),
+    (_guest_everywhere, [("set", "firewall", "@forwarding[1]", "dest", "wan")], {"forwarding-mgmt"}),
+])
+def test_what_the_router_already_has_decides(router, edit, ops, expect):
+    scn = Scenario(_edited(edit), ops)
+    assert scn.expected() == expect, "the model"
+    res = seal(router, scn)
+    assert {line.split()[1] for line in lines_of(res, "leash ")} == expect, res.out

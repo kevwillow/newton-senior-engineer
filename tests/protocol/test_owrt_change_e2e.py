@@ -1162,6 +1162,34 @@ def test_e_failing_probe_rolls_back(e2e):
         f"restored {sid}"), guard_line
 
 
+def test_a_rollback_whose_reload_fails_is_never_a_clean_rollback(e2e):
+    """The real guard puts the files back and its reload fails: the config
+    compares equal, but the router may still run the change.  The host must
+    not end with ROLLBACK WINDOW PASSED, and must say to reboot."""
+    _prep_plannable(e2e)
+    e2e.ready_for_arm()
+    e2e.router.set_fake("pidof", out="411\n")
+    probes = e2e.root / "probes.txt"
+    probes.write_bytes(b"fail\n")
+    changes = e2e.root / "changes.uci"
+    changes.write_text("set dhcp.cfg01.domain=lan\n")
+    res_plan = e2e.run_plan(changes=changes, timeout=60, probes=probes)
+    assert res_plan.returncode == 0, (res_plan.returncode, res_plan.stdout)
+    meta, _ = _parse_plan_stdout(res_plan.stdout)
+    sid = _sid_from_staged(meta["STAGED"])
+    e2e.router.write("control/reload-fails", "")
+
+    res_apply = e2e.run_apply(sid, timeout=60)
+
+    assert res_apply.returncode == 1, res_apply.stdout
+    assert e2e.snap_cfg()["dhcp"] == ORIGINAL_DHCP
+    assert "ROLLBACK WINDOW PASSED" not in res_apply.stdout, res_apply.stdout
+    lines = [line for line in res_apply.stdout.splitlines() if line.strip()]
+    assert lines[-1].startswith(f"ALERT session={sid} "), lines[-1]
+    assert "the change may still be live: reboot the router" in lines[-1]
+    assert f"RUNNING session={sid} unproven" in lines
+
+
 def test_f_approval_positive_and_negative(e2e):
     """APPROVAL positive: a leash batch (e.g. a dropbear option) planned on
     a lab profile router says ``APPROVAL required`` and a PLANDIGEST; the

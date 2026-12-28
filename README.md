@@ -68,7 +68,7 @@ modes are shown side by side, in plain words, before the router is touched.
 
 **no-install:** Newton puts nothing on the router except one web-interface user. Every change uses OpenWrt's own undo timer. Limit: if the router reboots or its web service restarts while a change waits for confirmation, the change stays. Limit: whoever steals Newton's router password could take an interface down, restart Wi-Fi, kick a device off, or store files in /etc/luci-uploads, without your approval. Newton applies only DHCP static leases and DNS entries itself; every other change is a script you approve and run.
 
-**installed:** Newton puts a program on the router: a small set of shell scripts (6 files, about 242 KB), no packages and no compiled code. Newton's key can run that program and nothing else, so the agent never gets a root shell. If a Newton change is still waiting for confirmation at boot, the guard puts the last good settings back, so a reboot cannot leave that change stuck. More checks can run, and fewer changes need a script. uninstall removes Newton's program and key; it keeps the guard's saved settings and the rest of /etc/newton (its lock and log), the program directory, the WAN-health settings in /etc/config/newton_wanhealth, the keys from before swap-key and the sysupgrade file: the saved settings and the copy of your keys are what you restore by hand.
+**installed:** Newton puts a program on the router: a small set of shell scripts (6 files, about 257 KB), no packages and no compiled code. Newton's key can run that program and nothing else, so the agent never gets a root shell. If a Newton change is still waiting for confirmation at boot, the guard puts the last good settings back, so a reboot cannot leave that change stuck. More checks can run, and fewer changes need a script. uninstall removes Newton's program and key; it keeps the guard's saved settings and the rest of /etc/newton (its lock and log), the program directory, the WAN-health settings in /etc/config/newton_wanhealth, the keys from before swap-key and the sysupgrade file: the saved settings and the copy of your keys are what you restore by hand.
 
 The uninstall takes out every Newton key line on the router, for every host and label, including the key the Newton
 server itself uses; the next section lists what it removes and keeps, and how to put each key back.
@@ -199,7 +199,7 @@ Every feature, with how it was tested, is in [`docs/FEATURES.md`](docs/FEATURES.
 - **OpenWrt changes with undo:** in the installed mode, DHCP reservations, port forwards, DNS, firewall rules, VLANs
   and zones, Wi-Fi and dual-WAN, each planned by the agent and approved by you, with the router's own undo timer armed
   first. VLAN changes work today in the installed mode through the same plan, approval and automatic rollback; a recipe
-  that puts one LAN port on its own VLAN is planned for 2.2. In the no-install mode Newton applies DHCP reservations
+  that puts one LAN port on its own VLAN is planned for 2.1. In the no-install mode Newton applies DHCP reservations
   and DNS entries itself, and every other change is a script you approve and run.
 - **21 reviewed OpenWrt recipes** for the common jobs: a guest network, a DHCP reservation, a port forward, local DNS
   names, DNS upstream servers, forced DNS, a blocked domain, a WireGuard tunnel, bufferbloat control, a block on one

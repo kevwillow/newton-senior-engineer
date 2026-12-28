@@ -5,7 +5,7 @@ reset = ["lab-r1"]
 expect = "confirmed"
 timeout = 300
 approval = true
-setup = ["portfwd_on", "recipe_pkgs_install", "wg_key_on"]
+setup = ["portfwd_on", "recipe_pkgs_install", "network_restart", "wg_key_on"]
 regression = "default"
 recipe = "wireguard"
 recipe_values = { addr = "10.99.0.1/24", peer = "rc_peer", peer_key = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", peer_ip = "10.99.0.2" }

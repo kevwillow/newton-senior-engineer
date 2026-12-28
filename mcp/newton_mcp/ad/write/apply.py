@@ -47,6 +47,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import stat
 import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
@@ -850,6 +851,12 @@ def _check_approval_window(
     nbf, exp = approval["nbf"], approval["exp"]
     if any(type(value) is not int for value in (nbf, exp)):
         return
+    # JSON holds ints no clock has, and the arithmetic below cannot take
+    # them: the contract rule of the signed request goes first
+    try:
+        request._check_approval_window(approval)
+    except request.RequestRefused:
+        raise WriteError("the plan is not approved") from None
     # not floored: 149.5 s left is less than the reserve
     moment = (_wall_now() if now is None else now).timestamp()
     if moment < nbf:
@@ -1076,7 +1083,7 @@ APPLY_BUSY_MESSAGE = (
 class PlanLockError(Exception):
     """The lock of a plan could not be taken on this host."""
 
-    #: The lock file of the plan could not be opened.
+    #: The lock file of the plan could not be opened, or is no regular file.
     UNAVAILABLE = "unavailable"
 
     #: The lock of the plan is held by another run of it.
@@ -1098,10 +1105,23 @@ def _take_plan_lock(plan_id: str) -> int:
     directory = store.receipts_dir()
     try:
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        lock = os.open(directory / f".{store.receipt_path(plan_id).stem}.lock",
-                       os.O_RDWR | os.O_CREAT, 0o600)
+        # As the lock of a recipe (recipe_apply._take_lock): a symlink at the
+        # name would make this host create or lock a file somewhere else, so
+        # it is never followed, and the open never blocks on a FIFO.
+        lock = os.open(
+            directory / f".{store.receipt_path(plan_id).stem}.lock",
+            os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+            0o600,
+        )
     except OSError:
         raise PlanLockError(PlanLockError.UNAVAILABLE) from None
+    try:
+        regular = stat.S_ISREG(os.fstat(lock).st_mode)
+    except OSError:
+        regular = False
+    if not regular:
+        os.close(lock)
+        raise PlanLockError(PlanLockError.UNAVAILABLE)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:

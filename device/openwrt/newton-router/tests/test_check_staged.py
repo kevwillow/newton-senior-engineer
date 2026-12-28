@@ -307,3 +307,98 @@ def test_cs27_a_failed_helper_is_never_trusted(router, answer):
     setup(router, FW_GOOD)
     stub_helper_answer(router, answer, rc=1)
     assert one_line(run(router)) == "fw4 not-checked bad-helper-output"
+
+
+# ---- what fw4 warns about: it leaves the section out, and nft never sees it ----
+
+OLD_WARNING = "[!] Section @rule[4] (old) option 'proto' specifies invalid value 'x'\n"
+LIST = "[!] Section cfg0a1b2c (allow-8443) option 'enabled' must not be a list\n"
+SKIPPED = "[!] Section cfg0a1b2c (allow-8443) skipped due to invalid options\n"
+
+
+def test_cs28_a_new_warning_refuses(router):
+    """`fw4 check` passes here: the rule is only missing from the ruleset."""
+    setup(router, FW_GOOD)
+    router.write("control/utpl.err", OLD_WARNING)
+    router.write("control/utpl.staged-err", LIST + SKIPPED)
+    line = one_line(run(router))
+    assert line.startswith("fw4 fail new firewall warning: [!] Section cfg0a1b2c (allow-8443) option 'enabled' must not be a list"), line
+    assert "@rule[4]" not in line, "a warning that was there before is not this change's"
+    assert not list((router.root / "tmp").glob("newton-chk.*"))
+
+
+@pytest.mark.parametrize("said", [
+    OLD_WARNING,   # said again by the staged render
+    "[!] Section cfg0a1b2c (allow-8443) is disabled, ignoring section\n",   # switched off on purpose
+    "a line that is no warning\n",
+    # WAN is down: the port forward is loaded, only its loopback from inside is not (measured with the real fw4)
+    "[!] Section cfg0a1b2c (x) external address range cannot be determined, disabling reflection\n",
+    "[!] Section cfg0a1b2c (x) internal rewrite IP cannot be determined, disabling reflection\n",
+])
+def test_cs29_no_new_warning_passes(router, said):
+    setup(router, FW_GOOD)
+    router.write("control/utpl.err", OLD_WARNING)
+    router.write("control/utpl.staged-err", said)
+    assert one_line(run(router)) == "fw4 pass"
+
+
+@pytest.mark.parametrize("changes,answer", [
+    (NET_CHANGE, "fw4 not-checked network-live-state"),
+    ([], "fw4 fail new firewall warning: [!] Section cfg0a1b2c (x)"),
+])
+@pytest.mark.parametrize("said", [
+    *(f"[!] Section cfg0a1b2c (x) option '{option}' specifies invalid value 'iot'\n" + SKIPPED
+      for option in ("subnet", "masq_src", "masq_dest", "src_ip", "src_dip", "dest_ip", "snat_ip")),
+    "[!] Section cfg0a1b2c (x) specifies conflicting address families, skipping\n",
+    "[!] Section cfg0a1b2c (x) ignoring invalid ipset entry 'iot'\n",
+    # the zone is left out, and with it every rule that names it (measured with the real fw4)
+    "[!] Section cfg0a1b2c (x) option 'masq_src' specifies invalid value 'iot'\n" + SKIPPED
+    + "[!] Section ping (Allow-Ping) option 'src' specifies invalid value 'wan'\n[!] Section ping (Allow-Ping) skipped due to invalid options\n"
+    "[!] Section f (f) option 'dest' specifies invalid value 'wan'\n",
+])
+def test_cs30_a_warning_the_new_network_may_settle(router, said, changes, answer):
+    """fw4 asks the running network: one that comes with the change isn't there yet."""
+    setup(router, FW_GOOD + changes)
+    router.write("control/utpl.staged-err", said)
+    assert one_line(run(router)).startswith(answer)
+
+
+def test_cs31_a_warning_about_the_change_itself_refuses_beside_a_network_change(router):
+    setup(router, FW_GOOD + NET_CHANGE)
+    router.write("control/utpl.staged-err", LIST + SKIPPED)
+    assert one_line(run(router)).startswith("fw4 fail new firewall warning: [!] Section cfg0a1b2c (allow-8443) option 'enabled'")
+
+
+def test_cs31b_a_wrong_zone_beside_a_network_change_refuses(router):
+    """No zone was left out, so the name itself is wrong."""
+    setup(router, FW_GOOD + NET_CHANGE)
+    router.write("control/utpl.staged-err", "[!] Section cfg0a1b2c (x) option 'src' specifies invalid value 'lann'\n" + SKIPPED)
+    assert one_line(run(router)).startswith("fw4 fail new firewall warning: [!] Section cfg0a1b2c (x) option 'src'")
+
+
+@pytest.mark.parametrize("name", [" (old)", ""])
+def test_cs31c_an_old_warning_whose_section_moved_up_passes(router, name):
+    """An unnamed rule before it was deleted: fw4 counts them again."""
+    setup(router, FW_GOOD)
+    old = f"[!] Section @rule[%d]{name} option 'proto' specifies invalid value 'x'\n"
+    router.write("control/utpl.canary-err", old % 4)
+    router.write("control/utpl.staged-err", old % 3)
+    assert one_line(run(router)) == "fw4 pass"
+    # a second section with the same fault is a new one
+    router.write("control/utpl.staged-err", old % 3 + old % 4)
+    assert one_line(run(router)).strip() == "fw4 fail new firewall warning: " + (old % 4).strip()
+
+
+def test_cs32_a_change_that_crashes_fw4_refuses(router):
+    """A bad value in the defaults section: no ruleset comes out at all."""
+    setup(router, FW_GOOD)
+    router.write("control/utpl.staged-err", "[!] Section @defaults[0] option 'drop_invalid' specifies invalid value 'junk'\nReference error: left-hand side expression is null\n")
+    router.write("control/utpl.staged-rc", "254")
+    line = one_line(run(router))
+    assert line.startswith("fw4 fail fw4 stops at this config: [!] Section @defaults[0] option 'drop_invalid'"), line
+
+
+def test_cs33_a_render_that_was_killed_is_not_checked(router):
+    setup(router, FW_GOOD)
+    router.write("control/utpl.staged-rc", "137")
+    assert one_line(run(router)) == "fw4 not-checked wrapper-failed"

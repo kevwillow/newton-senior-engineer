@@ -354,7 +354,7 @@ def run_leash():
                 sys.exit(fault["rc"])
         if "." not in target:
             if not staged:
-                lines = data.get("full_firewall") if target == "firewall" else None
+                lines = data.get("full_" + target) if target in ("firewall", "network") else None
                 if lines is not None:
                     for l in lines:
                         print(l)

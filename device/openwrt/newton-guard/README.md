@@ -29,8 +29,9 @@ The final command prints exactly `idle`.
   diverges, while it is being copied.
 - `confirm TXN` prints `confirmed <txn>`.
 - `restore REASON` prints `restored <txn> <reason>` or `nothing-pending`; when the files are back but
-  `reload_config` failed it prints `unreloaded <txn> <reason>` instead, and `status` keeps saying so until the
-  next `arm`, a `boot` (which loads the restored files) or a restore whose reload works.
+  `reload_config` or a `config.change` event failed, or `restore_changed` cannot be written, it prints
+  `unreloaded <txn> <reason>` instead, and `status` keeps saying so until the next `arm`, a `boot` (which loads
+  the restored files) or a restore whose reload works.
 - `recover` and `recover restore TXN` are operator-only commands for the
   console; the caller protocol never runs them. They clear a guard that no
   longer moves on its own: a corrupt `pending` (restore fails with
@@ -131,6 +132,21 @@ Persistent state is below `/etc/newton`:
   `pending` exists); `recover` moves both to quarantine.
 - `last_revert` — `<txn> <reason>` of the last completed restore; removed by
   the next `arm`.
+- `restore_changed`: one `<txn> <name>` line for each config a restore put back
+  or moved aside, written before the file is touched, so a retry after a kill
+  still knows what to reload. Each line is written with a newline before it as
+  well as after it, so a line that a full disk cut short cannot swallow the
+  next one. Readers skip the empty lines, and the guard also reads a last line
+  that has no newline. It stays after the restore for the status, and
+  goes at the next `arm` or at a boot with nothing pending. A write that fails
+  never stops the restore: the guard writes the missed names again once the
+  files are back, and a restore outside boot says `unreloaded` when that fails
+  or the list cannot be opened for writing. Known limit: if the first write
+  fails, the guard is killed, and the list is writable again on the retry,
+  nothing is left that shows the missed name, so no event is sent for it and
+  the retry can say `restored`. A full flash does this without a kill: the
+  first write fails, the restore fails too, and the restore run after space is
+  freed finds nothing to copy and no name, and says `restored`.
 - `lkg/<txn>/` — the sealed snapshot: config copies plus `.seq` (a recency
   counter), `.manifest` (`<md5>  <name>` rows, sorted), and `.seal`, a
   one-line seal `<sha256-of-.manifest> <count> <name1> ... <nameN>` written
@@ -165,8 +181,10 @@ Persistent state is below `/etc/newton`:
   (`du -sk`, never file reads). Pruning can never make a `confirm` or
   restore fail, and logs each removal to `guard.log`.
 - `guard.lock` — the state lock. Every state-changing command opens it with
-  `exec 9>>` and takes `flock 9`; it is never written (so no flash wear). It
-  lives here, not in `tmp`, because `/etc/newton` is mode 700 and root-owned:
+  `exec 9>>` and locks fd 9; it is never written (so no flash wear). Only
+  `timer` and `boot` wait for it without limit. Every other command tries for
+  30 seconds, then prints `error lock-timeout`, exits 1 and changes nothing.
+  It lives here, not in `tmp`, because `/etc/newton` is mode 700 and root-owned:
   a local non-root user (a compromised `dnsmasq`, say) can pre-plant a file or
   a symlink at a fixed name under the world-writable `tmp`, but can neither
   create nor hold this one. Nothing that lists or seals the state directory
@@ -215,8 +233,18 @@ second, and stops itself after pending state clears or failure is recorded.
 The init script uses `START=09`: S09 runs after S00 but before S10boot, so the
 LKG is restored before Wi-Fi detection, uci-defaults, boot's `reload_config`
 snapshot, and every service that reads `/etc/config`. A restore outside boot
-(`tick`, `restore`) calls a bare `reload_config`, which sends no reload events
-when the restored files match its md5 snapshot; see Limits.
+(`tick`, `restore`) calls `reload_config`, which sends no reload events when the
+restored files match its md5 snapshot (after a lost rpcd rollback they do), so
+the guard first sends `config.change` itself for every config it put back. A
+failed event makes the restore `unreloaded`. Each call is `ubus -t 5`, killed
+after 6 seconds. The first call of a restore that gets no answer (killed, or
+`ubus` exit 7) is made once more for the same config; if that is answered, the
+restore goes on as usual. A second call with no answer ends the events and
+skips `reload_config`, which waits on `ubus` with no limit of the guard's. So a
+`ubus` that hangs holds the guard's lock for two calls, about 12 seconds,
+however many configs changed. A refused event is not retried and does not stop
+the others. The call and its watchdog do not keep the guard's lock (fd 9) or
+the router program's (fd 8).
 
 ## Tests
 
@@ -252,10 +280,11 @@ failure controls. Every wrapper logs its calls to
   files are retained in quarantine until the owner removes them.
 - A uci or LuCI commit that lands while restore is running is overwritten,
   and no copy of it is kept.
-- A guard-only restore puts the files back; running firewall, network and
-  rpcd settings can stay changed until a reboot, and the controller's
-  firewall/logd repairs do not run if the controller is gone. This limit goes
-  when the contract release ships the reload events and loud warnings.
+- A guard-only restore puts the files back and sends the reload events, but a
+  reload does not reach everything (WireGuard peers, named nft sets, open
+  connections): running firewall, network and rpcd settings can stay changed until a reboot, and the controller's
+  firewall/logd repairs do not run if the controller is gone. The status then
+  says `running=unproven`.
 - Names matching `.newton-tmp.*` in `/etc/config` are reserved for the guard
   and are deleted by restore and boot.
 - A root process can still wedge the guard until reboot by swapping a config

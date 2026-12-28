@@ -37,6 +37,11 @@ These docs describe OpenWrt 25.12, the only release Newton plans changes on: a c
 | recipes.md | original Newton text (1.6.1) | MIT (same as SKILL.md) | the reviewed recipe files: the two recipe tools, the seven recipes, the refusals and the known limits |
 | blast-radius.md | original Newton text (1.6.6) | MIT (same as SKILL.md) | what depends on a change: how to read the block, when the recovery card shows and what it says |
 | tiers.md | original Newton text (0.3.0) | MIT (same as SKILL.md) | the hardening tiers: how a tier is planned, one batch at a time |
+| network-maps.md | original Newton text, moved from `../SKILL.md` | MIT (same as SKILL.md) | three example maps (physical and logical, VLAN, zone and firewall) and the reads each comes from |
+| other-platforms-bootstrap.md | original Newton text, moved from `../SKILL.md` | MIT (same as SKILL.md) | first access to MikroTik RouterOS and VyOS |
+| serial-console.md | original Newton text, moved from `../SKILL.md` | MIT (same as SKILL.md) | `run`, `push`, `send` and `--no-marker` on the serial console, what was tested, the cables |
+| dual-wan-timing.md | original Newton text, moved from `../SKILL.md` | MIT (same as SKILL.md) | how long the dual-WAN health tool takes to fail over and restore |
+| linux-net-rollback.md | original Newton text, moved from `../SKILL.md` | MIT (same as SKILL.md) | what was tested for the Linux host network rollback recipe |
 
 ## Provenance and accuracy
 - nftables files: converted mechanically from the wiki's MediaWiki source (a few table cells may be imperfectly formatted).

@@ -394,7 +394,7 @@ def test_status_rule_10_no_txn_last_confirmed(router):
 def test_status_guard_unreloaded_is_never_rolled_back(router):
     """The guard put the files back but its reload failed
     (`unreloaded <sid> <reason>`): the running config is unknown, so the word
-    is `inconsistent`, never `rolled-back`."""
+    is `inconsistent`, never `rolled-back`, and the guard field says why."""
     plan = applied(router)
     drop_guard_pending(router)
     write_restored(router, plan.sid, reason="deadline")
@@ -402,7 +402,8 @@ def test_status_guard_unreloaded_is_never_rolled_back(router):
     assert router.guard_status() == f"unreloaded {plan.sid} deadline"
     res, word, fields = status(router, plan.sid)
     assert word == "inconsistent"
-    assert fields["guard"] == "other"
+    assert fields["guard"] == "unreloaded:deadline"
+    assert fields["running"] == "unproven"
 
 
 # ---- rule 11: no txn, G = restored <SID> <reason> -> rolled-back --------
@@ -972,7 +973,8 @@ def test_status_names_quarantined_entries_after_guard_restore(router):
     assert (qdir / "myvpn").read_bytes() == b"config vpn 'x'\n"
     line = _status_line(router, plan.sid)
     assert line.startswith(f"rolled-back sid={plan.sid} "), line
-    assert line.endswith(" quarantined=2"), line
+    # the guard moved files aside, so the live state is not proven either
+    assert line.endswith(" quarantined=2 running=unproven"), line
     # another session's status does not carry this session's count
     assert " quarantined=" not in _status_line(router, "f" * 32)
 

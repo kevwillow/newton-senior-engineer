@@ -1731,9 +1731,9 @@ SHIPPED_RECIPE_SHA256 = {
     "dhcp-reservation": "38b0e82e7adcb0a018ff6ebc71cb0175698a6355d0329ab0b509aca79583e2dd",
     "dns-host": "d870d5949abe91f5a2caa9c240b0c846c20a74efe2290564a6ad1471d45cb530",
     "dns-upstream": "7ae75b7adc5295a7f053c5261b400c3e0c1975a75eeeee2b8d90df84e2d279bf",
-    "guest-network": "c6ef334c1615a7eeb4384cc4d9c245b17a46d432c8700ea430415a7a31d2eacd",
+    "guest-network": "937977967a313075dd24e592dd8460b4c2575fa44d9eea0c2bc33a3da62a4bbd",
     "port-forward": "655dd21d7ab27691d41175043b3bb22f7b91285fa95283066cff01bafebad220",
-    "wireguard": "648c3330eafde6ee59e14e2988a70292f4e1645aaf0c6cd3d9e91416df2e79a8",
+    "wireguard": "16988395cfbfbb255c249e0a04f2bbfdf192afffd983fddf395a3e1bcc392459",
 }
 
 

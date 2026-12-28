@@ -148,8 +148,8 @@ def _unquote(raw: str) -> str | list[str] | None:
     return values[0] if len(values) == 1 else values
 
 
-def parse_uci_show(text: str, config: str) -> dict[str, Section]:
-    """``uci show CONFIG`` (or one section of it) as sections in their order; only ``KEPT_OPTIONS`` are kept.
+def parse_uci_show(text: str, config: str, keep: frozenset[str] = KEPT_OPTIONS) -> dict[str, Section]:
+    """``uci show CONFIG`` (or one section of it) as sections in their order; only the ``keep`` options are kept.
 
     A line that is neither a section line nor an option line with uci's quoting is a value that spans lines (or not
     uci's output at all): the whole answer is refused, so such a value can never forge a line of its own."""
@@ -168,7 +168,7 @@ def parse_uci_show(text: str, config: str) -> dict[str, Section]:
         value = _unquote(m.group(4))
         if value is None:
             raise ValueError("a value spans lines")
-        if m.group(1) != config or m.group(3) not in KEPT_OPTIONS:
+        if m.group(1) != config or m.group(3) not in keep:
             continue
         section = sections.get(m.group(2))
         if section is not None:

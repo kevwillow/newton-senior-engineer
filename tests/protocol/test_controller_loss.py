@@ -69,15 +69,11 @@ from test_owrt_change_e2e import (  # noqa: E402,F401
 
 #: The fake router's answer to "does the router run the settings the guard
 #: put back?" after it restored the pre-change config at its deadline.
-#: MEASURED on this fake router: the router program's
-#: running field answers "match" when the helper's health check passes, and
-#: on this fake router it does: the check asks the router for the list of
-#: running services and compares it with the snapshot the apply took, and
-#: the fake service list (dnsmasq running) and the fake ucode answer the
-#: same before and after the guard's restore, so nothing looks stopped and
-#: the comparison passes.  It is not a proof that a real router runs the
-#: restored settings - it is what this fake router answers, pinned.
-RUNNING_VALUE = "match"
+#: On this fake router the guard, not rpcd, puts the files back. The health
+#: check passes there too (the fake service list stays the same), but it does
+#: not read rules, routes or peers, so the router program says "unproven" for
+#: every restore in which the guard put a file back.
+RUNNING_VALUE = "unproven"
 
 
 # ----- the fake ssh with the controller-loss hook -------------------------

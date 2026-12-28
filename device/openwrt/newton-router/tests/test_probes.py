@@ -375,7 +375,7 @@ def test_iface_absent_ok_when_ifstatus_fails(router):
     router.set_fake("ifstatus", rc=1)
     res = router.probe("iface-absent", "wan6")
     assert (res.rc, res.out, res.err) == (0, "probe iface-absent ok\n", "")
-    assert router.calls() == ["ifstatus wan6"]
+    assert router.calls() == ["ifstatus wan6", "ubus list network.interface"]
 
 
 def test_iface_absent_present(router):
@@ -540,3 +540,9 @@ def test_uci_equals_compares_the_whole_value(router):
     router.set_fake("uci", out="REJ\n")
     res = router.probe("uci-equals", "firewall.@defaults[0].input", "REJECT")
     assert (res.rc, res.out) == (1, "probe uci-equals fail mismatch\n")
+
+
+def test_uci_equals_reads_a_value_without_a_final_newline(router):
+    router.set_fake("uci", out="REJECT")
+    res = router.probe("uci-equals", "firewall.@defaults[0].input", "REJECT")
+    assert (res.rc, res.out, res.err) == (0, "probe uci-equals ok\n", "")

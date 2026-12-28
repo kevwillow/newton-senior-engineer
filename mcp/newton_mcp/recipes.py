@@ -60,7 +60,7 @@ PLACEHOLDER_RE = re.compile(r"\{([a-z][a-z0-9_]{0,31})\}")
 HEADER_KEYS = frozenset({
     "id", "title", "summary", "platform", "version", "risk",
     "packages", "requires_set", "requires_unset", "owner_command", "suggest_rule",
-    "noinstall", "noinstall_reason", "requires_hold",
+    "noinstall", "noinstall_reason", "requires_hold", "requires_blocked_forward",
     "params", "steps", "checks",
 })
 #: The keys the header needs.
@@ -625,6 +625,13 @@ def _check(recipe_id: str, data: Any) -> dict[str, Any]:
         raise RecipeError(
             f"recipe {recipe_id}: requires_hold must be true or false"
         )
+    # The recipe says one network cannot reach another: that only holds when
+    # the firewall blocks what no rule and no zone decides.
+    requires_blocked_forward = data.get("requires_blocked_forward", False)
+    if not isinstance(requires_blocked_forward, bool):
+        raise RecipeError(
+            f"recipe {recipe_id}: requires_blocked_forward must be true or false"
+        )
 
     raw_params = data.get("params", {})
     if not isinstance(raw_params, dict):
@@ -694,6 +701,7 @@ def _check(recipe_id: str, data: Any) -> dict[str, Any]:
         "owner_command": owner_command,
         "suggest_rule": suggest_rule,
         "requires_hold": requires_hold,
+        "requires_blocked_forward": requires_blocked_forward,
         "params": params,
         "steps": steps,
         "checks": checks,

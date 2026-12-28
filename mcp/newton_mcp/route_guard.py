@@ -27,6 +27,24 @@ longest-prefix match keeps the connected route, and netifd replaces only
 a route with the same prefix.  The ``metric``, ``table``, ``type`` and
 ``interface`` options do not exempt a route.
 
+A WireGuard peer with ``route_allowed_ips`` on makes one route per
+``allowed_ips`` entry, so a plan that touches such a peer is judged by the
+same rules.  Two things differ: the tunnel's own network does not count
+against its peers (those addresses already go through the tunnel), and
+deleting a peer or turning its routes off is never refused, because
+taking access away must stay possible.  A peer the plan does not touch is
+not judged, even when the plan restarts its tunnel.
+
+One test is skipped for a peer: rule 3, the address Newton reaches the
+router from, when the peer was there before the plan with the same type, it
+is the only section of the network config the plan touches, and the plan
+names nothing on it but ``persistent_keepalive`` and ``description``.  Its
+ranges and switches are then what they were.  The keepalive it ends up with
+must also be absent or a number from 0 to 65535: WireGuard reads a whole
+tunnel's config in one go, so another value stops the tunnel at its next
+start.  The config is all that is read:
+it does not show that a route was live.
+
 This module is pure apart from ``local_address_toward``.  Every refusal
 text names only addresses and networks this module normalised and the
 section token the diff already validated, never text the router sent.
@@ -35,12 +53,12 @@ section token the diff already validated, never text the router sent.
 from __future__ import annotations
 
 import ipaddress
-import re
 import socket
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping, Sequence, Union
+from typing import Any, Mapping, Sequence, Union
 
 from . import policy
+from .network_replay import Touched, bare, words
 
 Network = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
 Address = Union[ipaddress.IPv4Address, ipaddress.IPv6Address]
@@ -64,6 +82,28 @@ ROUTE_CONTROLLER = (
     "{controller}, the address Newton reaches the router from; the change "
     "would cut Newton off and could never pass a verify round; nothing planned"
 )
+PEER_CONNECTED = (
+    "refused: the WireGuard peer network.{section} has route_allowed_ips on and "
+    "allows {target}, which is or lies inside {connected}, a network the router "
+    "is connected to; that route replaces the router's own route to that network "
+    "and a rollback does not bring it back, so the router can stay unreachable; "
+    "nothing planned"
+)
+PEER_LINK_LOCAL = (
+    "refused: the WireGuard peer network.{section} has route_allowed_ips on and "
+    "allows {target}, which lies inside fe80::/10, the link-local network every "
+    "interface of the router is connected to; nothing planned"
+)
+PEER_CONTROLLER = (
+    "refused: the WireGuard peer network.{section} has route_allowed_ips on and "
+    "allows {target}, which holds {controller}, the address Newton reaches the "
+    "router from; the change would cut Newton off and could never pass a verify "
+    "round; nothing planned"
+)
+PEER_UNREADABLE = (
+    "refused: Newton could not read the allowed_ips or route_allowed_ips of the "
+    "WireGuard peer network.{section}, to check the routes it makes; nothing planned"
+)
 ROUTE_TARGET_UNREADABLE = (
     "refused: the route network.{section} has no target Newton can read as an "
     "{family} network; nothing planned"
@@ -78,23 +118,25 @@ ROUTE_UNREADABLE_CHANGE = (
     "it (the new name in a rename, for example), so Newton cannot check the "
     "change for a route that would cut the router off; nothing planned"
 )
+ROUTE_CONFIG_UNREADABLE = (
+    "refused: Newton could not read the router's network config, to check the "
+    "change for a route that would cut the router off; nothing planned"
+)
+ROUTE_NOT_FOLLOWED = (
+    "refused: Newton cannot work out what the network config will hold after "
+    "this change, so it cannot check it for a route that would cut the router "
+    "off; split the change into smaller ones; nothing planned"
+)
 ROUTE_CONTROLLER_UNREADABLE = (
     "refused: Newton could not learn the address it reaches the router from, "
     "to check a route change; nothing planned"
 )
-
-# the name uci gives a section that was created without one
-_GENERATED_NAME = re.compile(r"cfg[0-9a-f]{6}")
 
 _LINK_LOCAL = ipaddress.IPv6Network("fe80::/10")
 
 
 class RouteGuardError(Exception):
     """A refusal; the message is the text to show as it is."""
-
-
-class CommittedUnreadable(Exception):
-    """The router's committed value of a route option could not be read."""
 
 
 @dataclass(frozen=True)
@@ -107,6 +149,17 @@ class RouteSection:
     netmask: str | None
 
 
+@dataclass(frozen=True)
+class PeerRoutes:
+    """The routes one WireGuard peer makes after the change."""
+
+    section: str
+    tunnel: str | None         # the interface the peer belongs to
+    allowed: tuple[str, ...]
+    # True skips the test on Newton's own address: see the module text
+    ranges_unchanged: bool = False
+
+
 def _family(kind: str) -> str:
     return "IPv6" if kind == "route6" else "IPv4"
 
@@ -117,39 +170,116 @@ def _unreadable(section: str, kind: str) -> RouteGuardError:
     )
 
 
-# ---- which sections are routes -----------------------------------------------
+_PEER_TYPE = "wireguard_"
+# what OpenWrt's config_get_bool reads as on; anything else is off here,
+# because both options default to off
+_UCI_ON = frozenset({"1", "on", "true", "yes", "enabled"})
 
 
-def route_groups(
-    diff: str,
-    section_facts: Mapping[tuple[str, str], tuple[str | None, str | None]] | None,
-) -> list[policy.SectionGroup]:
-    """The ``network`` section groups of a diff that are routes.
+# the options that change no route and nothing about the tunnel
+_NO_ROUTE_OPTIONS = frozenset({"persistent_keepalive", "description"})
 
-    A group whose type is not known but whose change sets a ``target`` is
-    kept too: a section Newton cannot type is not trusted to be harmless.
-    So is an untyped section with a uci-generated name (``cfg`` and six
-    hex digits) whatever it changes: the router program prints a fact for
-    every changed section, so this only matters if a fact were dropped,
-    and a generated name is how an existing anonymous route is addressed.
+
+def _keepalive_taken(value: Any) -> bool:
+    """True for no keepalive, or one text of ASCII digits from 0 to 65535."""
+    if value is None:
+        return True
+    if not (isinstance(value, str) and value.isascii() and value.isdigit()):
+        return False
+    # the length first: int() raises on a very long text
+    digits = value.lstrip("0") or "0"
+    return len(digits) <= 5 and int(digits) <= 65535
+
+
+def peer_routes(
+    section: str,
+    kind: str | None,
+    options: Mapping[str, Any],
+    before_type: str | None = None,
+    named: frozenset[str] | None = None,
+    alone: bool | None = None,
+) -> PeerRoutes | None:
+    """The routes of one section, or None when it is no peer or makes none.
+
+    The router compares the whole text of a switch, so ``0 1`` is not on.
+    Newton reads such a value the careful way round: any word that is on
+    turns the routes on, and only the exact text turns the peer off.
+
+    ``before_type`` is the type the same section had before the plan,
+    ``named`` what the plan names on it, and ``alone`` whether it is the
+    only network section the plan touches.  Any of them not known means no
+    test is skipped.
     """
-    changes = []
-    for line in diff.splitlines():
-        change = policy.parse_diff_line(line)
-        if change is not None and change.parsed:
-            changes.append(change)
-    groups = policy._groups(changes, section_facts)
-    found: list[policy.SectionGroup] = []
-    for group in groups.values():
-        if group.config != "network":
-            continue
-        kind = group.resolved_type()
-        if kind in ("route", "route6"):
-            found.append(group)
-        elif kind is None and group.option_state("target")[0] == "set":
-            found.append(group)
-        elif kind is None and _GENERATED_NAME.fullmatch(group.section):
-            found.append(group)
+    if kind is None or not kind.startswith(_PEER_TYPE):
+        return None
+    if not _UCI_ON.intersection(words(options, "route_allowed_ips")):
+        return None
+    disabled = options.get("disabled")
+    if isinstance(disabled, str) and disabled in _UCI_ON:
+        return None
+    allowed = tuple(words(options, "allowed_ips"))
+    if not allowed:
+        return None
+    unchanged = (
+        before_type == kind
+        and named is not None
+        and named <= _NO_ROUTE_OPTIONS
+        and alone is True
+        and _keepalive_taken(options.get("persistent_keepalive"))
+    )
+    return PeerRoutes(section, kind[len(_PEER_TYPE):], allowed, unchanged)
+
+
+# ---- the sections a plan touches ---------------------------------------------
+
+
+def _text(options: Mapping[str, Any], option: str) -> str | None:
+    value = options.get(option)
+    return value if isinstance(value, str) else None
+
+
+def touched_routes(touched: Sequence[Touched]) -> list[RouteSection]:
+    """The routes to judge: as they will be, or as they were when they go away."""
+    found = []
+    for section in touched:
+        for state in (section.after, section.before):
+            if state is not None and state.type in ("route", "route6"):
+                netmask = _text(state.options, "netmask") if state.type == "route" else None
+                found.append(
+                    RouteSection(section.label, state.type, _text(state.options, "target"), netmask)
+                )
+                break
+    return found
+
+
+def touched_peers(touched: Sequence[Touched]) -> list[PeerRoutes]:
+    """The peers that make routes after the change; a deleted one makes none."""
+    found = []
+    for section in touched:
+        if section.after is not None:
+            peer = peer_routes(
+                section.label,
+                section.after.type,
+                section.after.options,
+                None if section.before is None else section.before.type,
+                section.named,
+                section.alone,
+            )
+            if peer is not None:
+                found.append(peer)
+    return found
+
+
+def touched_networks(touched: Sequence[Touched]) -> list[Network]:
+    """The networks the plan's interfaces hold after the change."""
+    found: list[Network] = []
+    for section in touched:
+        if section.after is not None and section.after.type in ("interface", "alias"):
+            options = section.after.options
+            netmask = words(options, "netmask")
+            found += interface_networks(
+                words(options, "ipaddr"), netmask[0] if netmask else None, words(options, "ip6addr")
+            )
     return found
 
 
@@ -157,7 +287,7 @@ def unreadable_network_change(diff: str) -> bool:
     """True when a diff line in the ``network`` config cannot be parsed.
 
     A line policy cannot parse (a section name over the length cap, say)
-    is dropped by ``route_groups``, so a route hidden in one would go
+    never reaches the replay, so a route hidden in one would go
     unchecked.  The plan is refused instead.  So is a rename whose
     destination is not a name Newton can read, because the secret masker
     replaced it with a placeholder.
@@ -175,9 +305,7 @@ def unreadable_network_change(diff: str) -> bool:
             continue
         if change.config != "network" or change.op != "@":
             continue
-        destination = change.value or ""
-        if len(destination) >= 2 and destination[0] == "'" and destination[-1] == "'":
-            destination = destination[1:-1]
+        destination = bare(change.value)
         name_re = (
             policy.OPTION_NAME_RE
             if change.option is not None
@@ -218,76 +346,6 @@ def interface_networks(
         except ValueError:
             continue
     return found
-
-
-def interface_groups(
-    diff: str,
-    section_facts: Mapping[tuple[str, str], tuple[str | None, str | None]] | None,
-) -> list[policy.SectionGroup]:
-    """The ``network`` interface groups whose address options the diff sets."""
-    changes = []
-    for line in diff.splitlines():
-        change = policy.parse_diff_line(line)
-        if change is not None and change.parsed:
-            changes.append(change)
-    found = []
-    for group in policy._groups(changes, section_facts).values():
-        if group.config != "network" or group.deleted:
-            continue
-        if group.resolved_type() != "interface":
-            continue
-        if any(
-            group.option_state(o)[0] == "set" for o in ("ipaddr", "netmask", "ip6addr")
-        ):
-            found.append(group)
-    return found
-
-
-def group_kind(group: policy.SectionGroup, staged_target: str | None) -> str:
-    """``route`` or ``route6`` for a group; a type-less one goes by its target."""
-    kind = group.resolved_type()
-    if kind in ("route", "route6"):
-        return kind
-    return "route6" if staged_target is not None and ":" in staged_target else "route"
-
-
-def build_section(
-    group: policy.SectionGroup,
-    committed: Callable[[str], str | None],
-) -> RouteSection:
-    """The route section as it holds after the change.
-
-    ``committed(option)`` gives the value the router holds now, or None
-    when it holds none; it is called only for an option the diff does not
-    settle.  For a deleted section every value is the committed one.
-    """
-
-    def committed_value(option: str) -> str | None:
-        try:
-            return committed(option)
-        except CommittedUnreadable:
-            kind = group.resolved_type()
-            raise _unreadable(
-                group.section, kind if kind == "route6" else "route"
-            ) from None
-
-    def value_of(option: str) -> str | None:
-        if group.deleted:
-            return committed_value(option)
-        state, value = group.option_state(option)
-        if state == "set":
-            if value is None:
-                # an option renamed into place: its value is not in the diff
-                raise _unreadable(group.section, group_kind(group, None))
-            return value
-        if state in ("deleted", "absent"):
-            return None
-        return committed_value(option)
-
-    target = value_of("target")
-    kind = group_kind(group, target)
-    netmask = value_of("netmask") if kind == "route" else None
-    return RouteSection(group.section, kind, target, netmask)
 
 
 # ---- the values --------------------------------------------------------------
@@ -352,12 +410,13 @@ def _row_network(address: Any, mask: Any) -> Network | None:
         return None
 
 
-def connected_networks(dump: Any) -> list[Network]:
+def connected_networks(dump: Any, without: str | None = None) -> list[Network]:
     """The networks the router is connected to, from ``network.interface dump``.
 
     A dump whose ``interface`` list is empty is refused like any other
     answer Newton cannot read: a router always holds at least the loopback
     interface.  Interfaces that hold no address row still give ``[]``.
+    ``without`` names one interface whose networks are left out.
     """
     interfaces = dump.get("interface") if isinstance(dump, Mapping) else None
     if not isinstance(interfaces, list) or not interfaces:
@@ -367,6 +426,8 @@ def connected_networks(dump: Any) -> list[Network]:
     for entry in interfaces:
         if not isinstance(entry, Mapping):
             raise RouteGuardError(ROUTE_CONNECTED_UNREADABLE)
+        if without is not None and entry.get("interface") == without:
+            continue
         for key in ("ipv4-address", "ipv6-address", "ipv6-prefix-assignment"):
             rows = entry.get(key)
             if rows is None:
@@ -443,6 +504,23 @@ def local_address_toward(host: str) -> Address:
 # ---- the rule ------------------------------------------------------------------
 
 
+def _cuts_controller(
+    target: Network, connected: Sequence[Network], controller: Address
+) -> bool:
+    """True when a route to *target* takes the controller's address away."""
+    return (
+        target.prefixlen > 0
+        and controller.version == target.version
+        and controller in target
+        and not any(
+            net.version == target.version
+            and controller in net
+            and net.prefixlen > target.prefixlen
+            for net in connected
+        )
+    )
+
+
 def check(
     routes: Sequence[RouteSection],
     connected: Sequence[Network],
@@ -462,17 +540,7 @@ def check(
             raise RouteGuardError(
                 ROUTE_LINK_LOCAL.format(section=rs.section, target=str(target))
             )
-        if (
-            target.prefixlen > 0
-            and controller.version == target.version
-            and controller in target
-            and not any(
-                net.version == target.version
-                and controller in net
-                and net.prefixlen > target.prefixlen
-                for net in connected
-            )
-        ):
+        if _cuts_controller(target, connected, controller):
             raise RouteGuardError(
                 ROUTE_CONTROLLER.format(
                     section=rs.section,
@@ -480,3 +548,42 @@ def check(
                     controller=str(controller),
                 )
             )
+
+
+def check_peers(
+    peers: Sequence[PeerRoutes],
+    dump: Any,
+    staged: Sequence[Network],
+    controller: Address,
+) -> None:
+    """Refuse the first peer whose routes break a rule.
+
+    ``dump`` is the router's interface dump and ``staged`` the networks
+    the same plan gives an interface.
+    """
+    for peer in peers:
+        everything = [*connected_networks(dump), *staged]
+        others = [*connected_networks(dump, without=peer.tunnel), *staged]
+        own = [net for net in everything if net not in others]
+        for text in peer.allowed:
+            try:
+                target = ipaddress.ip_network(text, strict=False)
+            except ValueError:
+                raise RouteGuardError(
+                    PEER_UNREADABLE.format(section=peer.section)
+                ) from None
+            for net in others:
+                if net.version == target.version and target.subnet_of(net):
+                    raise RouteGuardError(PEER_CONNECTED.format(
+                        section=peer.section, target=str(target), connected=str(net)))
+            if target.version == 6 and target.subnet_of(_LINK_LOCAL):
+                raise RouteGuardError(PEER_LINK_LOCAL.format(
+                    section=peer.section, target=str(target)))
+            if any(net.version == target.version and target.subnet_of(net) for net in own):
+                # those addresses already go through this tunnel
+                continue
+            if peer.ranges_unchanged:
+                continue
+            if _cuts_controller(target, everything, controller):
+                raise RouteGuardError(PEER_CONTROLLER.format(
+                    section=peer.section, target=str(target), controller=str(controller)))

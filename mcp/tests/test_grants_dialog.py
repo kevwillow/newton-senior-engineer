@@ -99,7 +99,14 @@ class _ResponseContext:
 
 
 def _grantable_plan(**kwargs: Any) -> dict[str, Any]:
-    return _plan(uci_batch=DHCP_BATCH, **kwargs)
+    record = _plan(uci_batch=DHCP_BATCH, **kwargs)
+    # what the planner stores for this batch: the router's section line for
+    # the new reservation, a leash with nothing against it, and the yes
+    record["router_leash"] = ["profile-prod -"]
+    record["router_sections"] = ["dhcp host1 host -"]
+    record["grant_eligible"] = True
+    record["plan_hash"] = compute_plan_hash(record)
+    return record
 
 
 def _key() -> str:

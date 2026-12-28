@@ -715,6 +715,23 @@ apk info -e sqm-scripts >/dev/null 2>&1 || { echo "recipe_pkgs_install: sqm-scri
 '''
 description = "Install wireguard-tools, kmod-wireguard and sqm-scripts on lab-r1 with apk; checks every package with apk info -e."
 
+# netifd reads its protocol handlers only when it starts, so WireGuard is unknown to it until one
+# restart after the packages go in. The restart runs detached: it takes the management interface
+# down for a moment, and the step must outlive that.
+[steps.network_restart]
+device = "lab-r1"
+cmd = '''
+old=$(pidof netifd)
+setsid /etc/init.d/network restart </dev/null >/dev/null 2>&1 &
+i=0; while [ $i -lt 60 ]; do
+  new=$(pidof netifd)
+  if [ -n "$new" ] && [ "$new" != "$old" ] && [ "$(ifstatus wan | jsonfilter -e '@.up')" = true ]; then exit 0; fi
+  sleep 1; i=$((i+1))
+done
+echo "network_restart: netifd did not restart with wan up within 60 s" >&2; exit 1
+'''
+description = "lab-r1: restart the network once, as the wireguard recipe's risk text tells the owner to after installing the packages; waits for a new netifd and for wan to come up."
+
 # The wireguard recipe's own owner_command: the owner runs it on the router and the private key never
 # leaves the router. The step runs that text exactly, then checks that the key is there without
 # printing it.

@@ -42,7 +42,7 @@ if [ -n "$(ls -A /var/run/rpcd/snapshot-files 2>/dev/null </dev/null)" ]; then
       else
         if [ "$undo_mins" -eq 1 ]; then undo_text="1 minute"; else undo_text="$undo_mins minutes"; fi
       fi
-      die "the router has a leftover undo file from $undo_text ago (its web service restarted during a change, so that change was never confirmed or rolled back). The live settings may still hold that change: /var/run/rpcd/snapshot-files holds the settings from before it, and a reboot or deleting that folder loses them. To undo the change, as root run: cp /var/run/rpcd/snapshot-files/* /etc/config/ && reload_config && rm -rf /var/run/rpcd/snapshot-files. To keep it, if nobody is changing the router right now, reboot it, or as root run: rm -rf /var/run/rpcd/snapshot-files"
+      die "the router has a leftover undo file from $undo_text ago (its web service restarted during a change, so that change was never confirmed or rolled back). The live settings may still hold that change: /var/run/rpcd/snapshot-files holds the settings from before it, and a reboot or deleting that folder loses them. To undo the change, as root run: cp /var/run/rpcd/snapshot-files/* /etc/config/ && sync && reboot. To keep it, if nobody is changing the router right now, reboot it, or as root run: rm -rf /var/run/rpcd/snapshot-files"
     fi
   fi
   die "another change is waiting for confirmation (LuCI or Newton)"

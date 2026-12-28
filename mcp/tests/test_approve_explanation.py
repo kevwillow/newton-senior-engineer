@@ -218,6 +218,8 @@ def test_the_display_says_approval_is_required_for_every_change(tmp_path, monkey
     assert out.index("Approval: required") < out.index("Diff:")
     risk_block = out.split("Risk reasons:")[1].split("Diff:")[0]
     assert "none" not in risk_block or "required" in risk_block
+    # an empty list is no promise: there are more ways to open something than the list has
+    assert "Newton can miss one, so read the diff" in risk_block
 
 
 def test_a_wrapped_forgery_has_the_marker_on_every_row(tmp_path, monkeypatch, capsys):

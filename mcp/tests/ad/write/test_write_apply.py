@@ -647,6 +647,32 @@ def test_an_approval_outside_its_window_is_refused_on_this_host(
     assert store.approval_path(plan_id).exists()
 
 
+@pytest.mark.parametrize("field", ["exp", "nbf"])
+def test_an_approval_time_no_clock_has_is_not_approved(field: str) -> None:
+    """JSON holds ints no clock has.  Such a window is refused like any
+    other bad one: a WriteError, nothing sent to a DC, no receipt, and the
+    approval stays for the owner."""
+    lab = _lab()
+    plan_id = _approved_plan(lab)
+    approval = store.read_json(store.approval_path(plan_id))
+    store.write_json(store.approval_path(plan_id), {**approval, field: 10**400})
+    sent: list[object] = []
+
+    def send(target: object, request_body: dict[str, object]) -> dict[str, object]:
+        sent.append(request_body)
+        return lab.send(target, request_body)  # type: ignore[arg-type]
+
+    with pytest.raises(WriteError) as caught:
+        ad_apply.apply_change(
+            plan_id, send=send, devices=lab.devices, now=_at(NBF + 60)
+        )
+
+    assert str(caught.value) == "the plan is not approved"
+    assert sent == []
+    assert not store.receipt_path(plan_id).exists()
+    assert store.approval_path(plan_id).exists()
+
+
 def test_an_approval_with_the_reserve_left_is_sent() -> None:
     """The last moment the host lets through: exactly the reserve left."""
     lab = _lab()

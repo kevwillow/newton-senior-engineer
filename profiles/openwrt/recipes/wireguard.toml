@@ -4,7 +4,7 @@ summary = "One peer reaches your network through a WireGuard tunnel on the inter
 platform = "openwrt"
 version = 1
 requires_unset = ["network.{peer}"]
-risk = "HIGH: opens a UDP port on the internet side for WireGuard, and the peer reaches your LAN."
+risk = "HIGH: opens a UDP port to the internet; the peer reaches your LAN. After installing the packages, run /etc/init.d/network restart once before this change, or the tunnel stays down and is undone."
 packages = ["wireguard-tools", "kmod-wireguard"]
 requires_set = ["network.wg0.private_key"]
 owner_command = 'uci set network.wg0=interface && uci set network.wg0.proto=wireguard && uci set network.wg0.private_key="$(wg genkey)" && uci commit network'
@@ -67,3 +67,9 @@ probe = ["uci-equals", "firewall.wg_in.dest_port", "{port}"]
 
 [[checks]]
 probe = ["uci-equals", "network.{peer}.allowed_ips", "{peer_ip}/32"]
+
+# The three checks above read the config only, and it can be right while the
+# tunnel does not exist: netifd learns the WireGuard protocol when it starts,
+# so right after the packages go in wg0 stays down until a network restart.
+[[checks]]
+probe = ["iface-field", "wg0", "up", "true"]

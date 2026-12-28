@@ -552,6 +552,23 @@ def test_pve_rollback_per_device(lab):
     assert f"/qemu/{isp.vmid}/snapshot/{isp.snapshot}/rollback" in m.call_args[0][0][-1]
 
 
+def test_pve_rollback_with_no_task_names_the_snapshot(lab):
+    """Proxmox answers a rollback to a snapshot the VM does not have with
+    no task (data null). The runner used to carry on with the text "None"
+    as the task id and crash later with "'NoneType' object has no
+    attribute 'get'" (2026-12-21, lab-r1 had no baseline-newton-1-3-7).
+    It now stops at once and names the vmid and the snapshot."""
+    r1 = lab.devices["lab-r1"]
+    replies = [_cp(stdout=json.dumps({"data": {"name": r1.vm_name}})),
+               _cp(stdout=json.dumps({"data": None}))]
+    with mock.patch.object(nl, "_run", side_effect=replies):
+        with pytest.raises(RuntimeError) as exc:
+            nl.pve_rollback(lab, r1)
+    message = str(exc.value)
+    assert str(r1.vmid) in message
+    assert r1.snapshot in message
+
+
 def test_pve_wait_task_ok_true(lab):
     with mock.patch.object(nl, "pve_task_status",
                            return_value={"status": "stopped", "exitstatus": "OK"}):

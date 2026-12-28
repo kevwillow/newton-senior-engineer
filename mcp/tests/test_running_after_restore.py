@@ -27,8 +27,7 @@ from test_server import SID, configured_lab  # noqa: F401
 STATUS = f"rolled-back sid={SID} guard=restored:deadline rpcd=- config=- boot=-"
 NEXT_STEP = (
     "the router put the old settings back on its own, but Newton cannot show the running "
-    "network matches them; on the router run: reload_config; /etc/init.d/firewall restart; "
-    "wifi reload"
+    "network matches them; reboot the router: it then starts from the settings that are back"
 )
 
 
@@ -109,3 +108,23 @@ def test_the_routers_own_running_field_is_not_taken(
     result = _status(monkeypatch, f"{STATUS} running=differs")
     assert "running" not in result, result
     assert "next_step" not in result, result
+
+
+def test_an_abort_and_an_apply_carry_the_running_field_too():
+    """The warning stands next to the result, not only inside the log."""
+    from newton_mcp.service import lifecycle
+
+    for value, step in (("unproven", True), ("match", False)):
+        result: dict = {}
+        lifecycle._add_running(result, f"RUNNING session={SID} {value}\nlast\n", SID)
+        assert result["running"] == value
+        assert ("next_step" in result) is step
+
+
+def test_newton_abort_change_names_the_next_step(configured_lab, monkeypatch):
+    monkeypatch.setattr(
+        server.NewtonService, "run_script",
+        _fake(f"ABORTED session={SID} (rolled-back-by-guard)\nRUNNING session={SID} unproven\n"))
+    result = server.newton_abort_change("quasar", SID)
+    assert result["running"] == "unproven", result
+    assert result["next_step"] == NEXT_STEP, result

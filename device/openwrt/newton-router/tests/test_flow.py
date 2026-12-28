@@ -557,7 +557,7 @@ def test_6_7_uci_apply_fails_after_arm(router):
 
 def test_6_7_program_killed_between_arm_and_uci_apply(router):
     """Row "program killed between arm and uci apply":
-    NEWTON_ROUTER_CRASH_AT=1 kills after `applying` is written but
+    NEWTON_ROUTER_CRASH_AT=2 kills after `applying` is written but
     before `uci apply`. rc = -9. Guard still pending; cfg is ORIGINAL.
     Past the deadline + tick: guard restores (no-op copy); cfg stays
     ORIGINAL, guard = `restored ... deadline`."""
@@ -567,11 +567,12 @@ def test_6_7_program_killed_between_arm_and_uci_apply(router):
     res = router.forced(
         f"apply {plan.sid} {plan.t} none 0 0",
         caller="agent-one", role="change",
-        env={"NEWTON_ROUTER_CRASH_AT": "1"}, timeout=30,
+        env={"NEWTON_ROUTER_CRASH_AT": "2"}, timeout=30,
     )
     assert res.rc == -9, (res.rc, res.out, res.err)
     assert router.guard_status().startswith(f"pending {plan.sid}")
     assert_original(router)
+    assert (plan.txn / "applying").exists()
     router.set_uptime(400)
     router.rpcd_tick()
     router.guard("tick")

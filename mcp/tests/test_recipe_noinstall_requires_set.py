@@ -313,8 +313,8 @@ def test_the_no_install_read_is_a_uci_get_of_exactly_the_required_paths(
     shipped_recipes, monkeypatch
 ) -> None:
     """The no-install precondition is one ``uci get`` per ``requires_set``
-    path and nothing else: no package read, which that mode refuses by
-    name, and no other command."""
+    path, the firewall's default for a recipe that keeps networks apart, and
+    nothing else: no package read, which that mode refuses by name."""
     reads: list[str] = []
     planned: list[tuple] = []
     monkeypatch.setattr(
@@ -330,7 +330,9 @@ def test_the_no_install_read_is_a_uci_get_of_exactly_the_required_paths(
         **explained(resolved["uci_batch"]),
     )
 
-    assert reads == ["ubus call system board", ZONE_READ], reads
+    assert reads == [
+        "ubus call system board", ZONE_READ, "uci get firewall.@defaults[0].forward",
+    ], reads
 
 
 def test_a_no_install_wireguard_checks_the_key_path_and_leaves_the_packages_unchecked(
@@ -777,7 +779,11 @@ def test_a_live_grant_lets_the_no_install_flow_decide_the_waiver(
     types the router holds, which only the no-install flow reads.  So the
     request reaches that flow (here a fake that records the call) instead of
     being refused with the owner's-confirmation message before the read."""
-    router = FakeRouter(answers={("uci", "get"): {"value": "lan"}})
+    router = FakeRouter(answers={
+        ("uci", "get"): lambda _obj, _fn, args: {
+            "value": "REJECT" if args.get("section") == "@defaults[0]" else "wan"
+        },
+    })
     monkeypatch.setattr(
         noinstall_read, "default_client_factory", lambda _device: router
     )

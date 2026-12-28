@@ -453,7 +453,7 @@ def test_a_leftover_undo_file_names_the_way_out(plan):
         'die "' + rpcd_txn.leftover_undo_message(7200).replace(
             "2 hours", "$undo_text") + '"'
     ) in text
-    assert "cp /var/run/rpcd/snapshot-files/* /etc/config/ && reload_config" in text
+    assert "cp /var/run/rpcd/snapshot-files/* /etc/config/ && sync && reboot" in text
 
 
 @pytest.mark.parametrize("plan", ALL_PLANS)

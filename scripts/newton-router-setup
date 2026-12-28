@@ -1279,8 +1279,40 @@ restricted_key_check() {
 		return 0
 	fi
 	proof_hello "$DEV_KEY_FILE" "$label" change || rc=1
+	program_version_line
 	proof_unknown_and_empty "$DEV_KEY_FILE" "$label" change || rc=1
 	return "$rc"
+}
+
+# Contract: source_program_version -- prints the version of the router
+# program this install would put on a router (the version= field of the
+# hello line in its own copy), or nothing when that copy states none.
+source_program_version() {
+	sed -n 's/.* api=1 version=\([0-9]\{1,4\}\.[0-9]\{1,4\}\.[0-9]\{1,4\}\) .*/\1/p' \
+		"${SRC}/device/openwrt/newton-router/newton-router" 2>/dev/null | sed -n 1p
+}
+
+# Contract: program_version_line -- after proof_hello, one line with the
+# router program's version from HELLO_REPLY and how it compares with this
+# install's.  The version is the only place the owner can see it: the
+# install state is readable by the newton account only.  An older program
+# is a WARN with the upgrade command, not a failed check: the router still
+# works, and Newton refuses only what the old program lacks.
+program_version_line() {
+	local got want
+	got=$(hello_field "$HELLO_REPLY" version 2>/dev/null) || got=''
+	if [[ ! "$got" =~ ^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$ ]]; then
+		warn "router program version unreadable"
+		return 0
+	fi
+	want=$(source_program_version)
+	if [[ -z "$want" ]]; then
+		info "router program ${got}"
+	elif [[ "$got" == "$want" ]]; then
+		info "router program ${got}, the same as this install's"
+	else
+		warn "router program ${got}, this install has ${want}: update it with sudo -u newton /usr/local/bin/newton-router-setup ${DEVICE} upgrade"
+	fi
 }
 
 # Contract: action_check -- the check action, read-only:
@@ -3677,6 +3709,7 @@ action_lab_snapshot() {
 
 # state for the ssh layer and secrets, filled by the functions that came first
 STRICT=''
+HELLO_REPLY=''
 TTY_FD=''
 ROOT_PW=''
 ROOT_PW_DONE=0
@@ -5401,6 +5434,7 @@ proof_hello() {
 	local keyfile="$1" label="$2" role="$3" nonce reply got
 	nonce=$(new_nonce)
 	reply=$(hello_key "$keyfile" "$nonce") || reply=''
+	HELLO_REPLY="$reply"
 	if [[ -n "$reply" \
 		&& "$(hello_field "$reply" caller 2>/dev/null)" == "$label" \
 		&& "$(hello_field "$reply" role 2>/dev/null)" == "$role" \
@@ -6538,7 +6572,7 @@ rpcd_pending_window_message() {
 	age=$((now - mtime))
 	[[ "$age" -ge 900 ]] || { printf '%s\n' "$fresh"; return 0; }
 	text=$(rpcd_age_text "$age")
-	printf 'the router has a leftover undo file from %s ago (its web service restarted during a change, so that change was never confirmed or rolled back). The live settings may still hold that change: /var/run/rpcd/snapshot-files holds the settings from before it, and a reboot or deleting that folder loses them. To undo the change, as root run: cp /var/run/rpcd/snapshot-files/* /etc/config/ && reload_config && rm -rf /var/run/rpcd/snapshot-files. To keep it, if nobody is changing the router right now, reboot it, or as root run: rm -rf /var/run/rpcd/snapshot-files\n' "$text"
+	printf 'the router has a leftover undo file from %s ago (its web service restarted during a change, so that change was never confirmed or rolled back). The live settings may still hold that change: /var/run/rpcd/snapshot-files holds the settings from before it, and a reboot or deleting that folder loses them. To undo the change, as root run: cp /var/run/rpcd/snapshot-files/* /etc/config/ && sync && reboot. To keep it, if nobody is changing the router right now, reboot it, or as root run: rm -rf /var/run/rpcd/snapshot-files\n' "$text"
 }
 
 # Contract: rpcd_https_probe -- ONE rsh_admin call that prints the two
@@ -7284,7 +7318,7 @@ access_modes_notes() {
 	note "no-install: Limit: if the router reboots or its web service restarts while a change waits for confirmation, the change stays."
 	note "no-install: Limit: whoever steals Newton's router password could take an interface down, restart Wi-Fi, kick a device off, or store files in /etc/luci-uploads, without your approval."
 	note "no-install: Newton applies only DHCP static leases and DNS entries itself; every other change is a script you approve and run."
-	note "installed: Newton puts a program on the router: a small set of shell scripts (6 files, about 242 KB), no packages and no compiled code."
+	note "installed: Newton puts a program on the router: a small set of shell scripts (6 files, about 257 KB), no packages and no compiled code."
 	note "installed: Newton's key can run that program and nothing else, so the agent never gets a root shell."
 	note "installed: If a Newton change is still waiting for confirmation at boot, the guard puts the last good settings back, so a reboot cannot leave that change stuck."
 	note "installed: More checks can run, and fewer changes need a script."

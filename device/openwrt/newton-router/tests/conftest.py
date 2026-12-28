@@ -660,6 +660,7 @@ class Router:
         self.write("control/uci.json", _json.dumps(dict(
             changes=built["changes"], staged=built["staged"],
             committed=built["committed"], full_firewall=built["full_firewall"],
+            full_network=built.get("full_network", []),
         )))
         self.config_files_for(built["changes"])
         self.write("etc/newton/profile", scn.profile + "\n")

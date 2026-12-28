@@ -31,7 +31,10 @@ import subprocess
 import time
 from pathlib import Path
 
+import pytest
+
 from conftest import BUSYBOX, SID, _use_verify_stub
+from test_abort import DF_OUT
 
 
 LOCK_DIR = "tmp/owrt-safe-apply.lock"
@@ -333,3 +336,76 @@ def test_a_snapshot_that_goes_while_the_status_waits_for_the_lock_says_unproven(
     out, err, rc = done
     assert rc == 0, (rc, out, err)
     assert out.strip().endswith(" running=unproven"), out
+
+
+# ---- 10. a restore that put a file back is never `match` -----------------
+
+
+def test_a_restore_that_put_a_file_back_is_never_match(router):
+    """Running services and a loaded table do not show that rules, routes or
+    peers followed the files, so the passing health check is not a match."""
+    _use_verify_stub(router)
+    health_snapshot(router)
+    guard_restored(router)
+    router.write("etc/newton/restore_changed", f"{SID} firewall\n")
+    assert status_line(router).endswith(" running=unproven")
+
+
+def test_an_abort_whose_guard_put_a_file_back_says_unproven(router):
+    guard_restored(router, reason="abort")
+    router.write("etc/newton/restore_changed", f"{SID} firewall\n")
+    line = status_line(router)
+    assert "guard=restored:abort" in line and line.endswith(" running=unproven"), line
+
+
+def test_the_list_of_another_session_changes_nothing(router):
+    _use_verify_stub(router)
+    health_snapshot(router)
+    guard_restored(router)
+    router.write("etc/newton/restore_changed", f"{'0' * 32} firewall\n")
+    assert status_line(router).endswith(" running=match")
+
+
+def test_a_boot_restore_stays_boot(router):
+    guard_restored(router, reason="boot")
+    router.write("etc/newton/restore_changed", f"{SID} firewall\n")
+    assert status_line(router).endswith(" running=boot")
+
+
+# ---- 11. the files are back, but the reload failed ------------------------
+
+
+def guard_unreloaded(router, sid=SID, reason="deadline"):
+    """The guard's status line says `unreloaded <sid> <reason>`."""
+    guard_restored(router, sid, reason)
+    router.write("etc/newton/unreloaded", f"{sid}\n")
+
+
+@pytest.mark.parametrize("reason", ["deadline", "abort", "reboot"])
+def test_a_failed_reload_is_named_and_never_match(router, reason):
+    """The old files are back, but the router may still run the change."""
+    _use_verify_stub(router)
+    health_snapshot(router)
+    guard_unreloaded(router, reason=reason)
+    line = status_line(router)
+    assert line.startswith(f"inconsistent sid={SID} guard=unreloaded:{reason} "), line
+    assert line.endswith(" running=unproven"), line
+
+
+def test_a_failed_reload_of_another_session_is_not_this_one(router):
+    guard_unreloaded(router, sid="0" * 32)
+    line = status_line(router)
+    assert "guard=other" in line and "running=" not in line, line
+
+
+@pytest.mark.parametrize("cut", [SID[:10], SID, SID + " ", SID + " ne"])
+def test_a_cut_line_in_the_list_never_gives_match(router, cut):
+    """A write that was cut leaves no newline; the next name must not join it."""
+    _use_verify_stub(router)
+    router.set_fake("df", out=DF_OUT)
+    assert router.guard("arm", SID, 60).out.startswith("armed")
+    (router.root / "etc/config/network").write_text("config changed\n")
+    health_snapshot(router)
+    router.set_uptime(9999)
+    (router.root / "etc/newton/restore_changed").write_text(cut)
+    assert "running=match" not in status_line(router)

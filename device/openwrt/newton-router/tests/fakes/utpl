@@ -21,6 +21,12 @@ n = len([f for f in os.listdir(ctl) if f.startswith("utpl.wrapper.")]) + 1
 open("%s/utpl.wrapper.%d" % (ctl, n), "w").write(text)
 if os.path.exists(ctl + "/utpl.err"):
     sys.stderr.write(open(ctl + "/utpl.err").read())
+if "canary" in text and os.path.exists(ctl + "/utpl.canary-err"):   # what only the config of before the change makes it say
+    sys.stderr.write(open(ctl + "/utpl.canary-err").read())
+if "canary" not in text and os.path.exists(ctl + "/utpl.staged-err"):   # what only the staged config makes fw4 say
+    sys.stderr.write(open(ctl + "/utpl.staged-err").read())
+if "canary" not in text and os.path.exists(ctl + "/utpl.staged-rc"):
+    sys.exit(int(open(ctl + "/utpl.staged-rc").read()))
 if os.path.exists(ctl + "/utpl.rc"):
     rc = int(open(ctl + "/utpl.rc").read().split()[0])
     if rc:

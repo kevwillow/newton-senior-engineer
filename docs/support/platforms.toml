@@ -185,9 +185,9 @@ scenarios = ["07-uplink-down"]
 
 [platforms.linux]
 label = "Linux hosts"
-release = "2.3"
+release = "2.2"
 undo = "timer"
-untested = ["Every shape: planned for 2.3, tested per network stack"]
+untested = ["Every shape: planned for 2.2, tested per network stack"]
 
 [[platforms.linux.shape]]
 id = "a"

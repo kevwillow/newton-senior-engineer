@@ -79,6 +79,11 @@ def _values(
     ]
 
 
+def _accepts(values: list[str]) -> bool:
+    """fw4 reads any beginning of the word, in any case: "acc" is ACCEPT."""
+    return any(value and "accept".startswith(value.lower()) for value in values)
+
+
 def _has_option(
     facts: Facts,
     config: str,
@@ -123,7 +128,7 @@ def _fw_wan_accept_sections(types: Types, facts: Facts) -> set[tuple[str, str]]:
     for config, section in _sections(types, "firewall", "rule"):
         if "wan" not in _values(facts, config, section, "src"):
             continue
-        if "ACCEPT" not in _values(facts, config, section, "target"):
+        if not _accepts(_values(facts, config, section, "target")):
             continue
         matches.add((config, section))
     return matches
@@ -136,8 +141,8 @@ def _wan_zone_sections(types: Types, facts: Facts) -> set[tuple[str, str]]:
         for config, section in _sections(types, "firewall", "zone")
         if "wan" in _values(facts, config, section, "name")
         and (
-            "ACCEPT" in _values(facts, config, section, "input")
-            or "ACCEPT" in _values(facts, config, section, "forward")
+            _accepts(_values(facts, config, section, "input"))
+            or _accepts(_values(facts, config, section, "forward"))
         )
     }
 

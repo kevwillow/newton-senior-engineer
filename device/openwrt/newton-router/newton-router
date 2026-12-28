@@ -1914,14 +1914,14 @@ leash_classify() {
 		}
 	' "$chg" > "$pairs" || fail internal 1 leash-pairs
 	# the staged and committed view of every touched pair (S and M lines);
-	# an empty show result is a missing section. F lines: the committed
-	# firewall config, only when some touched pair has config firewall
-	# (used next round)
+	# an empty show result is a missing section. F and N lines: the
+	# committed firewall and network configs, only when some touched pair
+	# is in one of them
 	fw=0
 	while IFS="$PB_TAB" read -r cfg sec rest; do
 		[ -n "$cfg" ] || continue
 		printf 'T\t%s\t%s\n' "$cfg" "$sec" >> "$st"
-		if [ "$cfg" = firewall ]; then
+		if [ "$cfg" = firewall ] || [ "$cfg" = network ]; then
 			fw=1
 		fi
 		leash_show "$showf" "$showe" "$cfg.$sec" "$sdir"
@@ -1937,6 +1937,10 @@ leash_classify() {
 		leash_show "$showf" "$showe" firewall
 		while IFS= read -r line || [ -n "$line" ]; do
 			printf 'F\t%s\n' "$line" >> "$st"
+		done < "$showf"
+		leash_show "$showf" "$showe" network
+		while IFS= read -r line || [ -n "$line" ]; do
+			printf 'N\t%s\n' "$line" >> "$st"
 		done < "$showf"
 	fi
 	# the main pass: one fixed awk program over the tagged stream; it
@@ -1995,6 +1999,10 @@ leash_classify() {
 		function knownpkg(c) {
 			return (c == "dhcp" || c == "dropbear" || c == "firewall" || c == "luci" || c == "network" || c == "rpcd" || c == "system" || c == "uhttpd" || c == "upnpd" || c == "wireless" || c == "https-dns-proxy" || c == "newton_wanhealth")
 		}
+		# fw4 takes any beginning of a word ("acc" is ACCEPT) and leaves a section out
+		# when it does not know the word: only DROP and REJECT, written out, surely block
+		function letsin(v) { v = toupper(v); return (v != "DROP" && v != "REJECT") }
+		function isoff(v) { return (v == "0" || v == "off" || v == "false" || v == "no" || v == "disabled") }
 		function iswz(w, i) {
 			for (i = 1; i <= nzw; i++)
 				if (wz[i] == w) return 1
@@ -2232,8 +2240,20 @@ leash_classify() {
 			if (k0 in oldof) $3 = oldof[k0]
 			showline(aftern($0, 3), grp($2, $3), 0); next
 		}
+		# N: the committed network; the device of each interface, and
+		# nothing else
+		$1 == "N" {
+			raw = aftern($0, 1)
+			eq = index(raw, "=")
+			ln = split(substr(raw, 1, eq - 1), lf, ".")
+			if (ln == 3 && (lf[3] == "device" || lf[3] == "ifname")) {
+				gsub(/\047/, "", raw)
+				ndev[lf[2]] = ndev[lf[2]] " " substr(raw, index(raw, "=") + 1)
+			}
+			next
+		}
 		# F: the committed firewall; the network of the wan-list zones
-		# (zone-exposure) and nothing else
+		# and what the defaults do with undecided traffic (zone-exposure)
 		$1 == "F" {
 			raw = aftern($0, 1)
 			eq = index(raw, "=")
@@ -2243,6 +2263,8 @@ leash_classify() {
 			ln = split(lleft, lf, ".")
 			if (ln == 2) {
 				ftype[lf[2]] = lval
+			} else if (ln == 3 && ftype[lf[2]] == "defaults" && (lf[3] == "input" || lf[3] == "forward")) {
+				if (letsin(unquote(lval))) dfopen = 1
 			} else if (ln == 3 && lf[3] == "name") {
 				fname[lf[2]] = unquote(lval)
 			} else if (ln == 3 && lf[3] == "network") {
@@ -2257,9 +2279,76 @@ leash_classify() {
 			}
 			next
 		}
+		# fw4 reads a switch as on when it is not set or one of these words
+		function ison(v) {
+			return v == "" || v == "1" || v == "on" || v == "true" || v == "yes"
+		}
+		# a change to what a rule matches or does, or to its place; its
+		# name and its logging do not count
+		function rulechanged(key, ixs, n, i, o) {
+			n = split(gchng[key], ixs, " ")
+			for (i = 1; i <= n; i++) {
+				o = c_opt[ixs[i] + 0]
+				if (o != "name" && o != "log" && o != "log_limit") return 1
+			}
+			return 0
+		}
+		# all an own network needs of the router: ping, DNS and DHCP. fw4
+		# looks at the ports only when the protocol is tcp or udp
+		function basics(proto, ports, toks, n, i, ping) {
+			n = split(proto, toks, " ")
+			for (i = 1; i <= n; i++)
+				if (toks[i] == "icmp" || toks[i] == "icmpv6" || toks[i] == "ipv6-icmp") ping++
+				else if (toks[i] != "tcp" && toks[i] != "udp" && toks[i] != "tcpudp") return 0
+			if (ping) return ping == n
+			n = split(ports, toks, " ")
+			for (i = 1; i <= n; i++)
+				if (toks[i] !~ /^(53|67|68|546|547|67-68|546-547)$/) return 0
+			return n > 0
+		}
+		function isuplink(name) { return name == "wan" || name == "wan6" || name in wnet }
+		# the devices of one interface, staged and committed
+		function devsof(name, k) {
+			k = "network" SUBSEP name
+			return ndev[name] " " sv[k, "device"] " " sv[k, "ifname"]
+		}
+		# a device of the internet or of the management network
+		function takendev(d) {
+			if (substr(d, 1, 1) == "@") return isuplink(substr(d, 2)) || substr(d, 2) == mgif
+			return intoks(devs_wan " " devsof(mgif), d)
+		}
+		# does an interface that is no internet connection have this device
+		function innerdev(d, w) {
+			if (substr(d, 1, 1) == "@") return !isuplink(substr(d, 2))
+			for (w in ndev)
+				if (!isuplink(w) && intoks(devsof(w), d)) return 1
+			return 0
+		}
+		# another interface gets the device of the internet or of the
+		# management network, by its device, by its name or by the zone it
+		# names itself: another zone then decides about that port
+		function leash_device_rules(key, cfg, typ, nam, o, t, toks, n, i, moved, was) {
+			if (cfg != "network" || typ != "interface") return
+			n = split(gchng[key], toks, " ")
+			for (i = 1; i <= n; i++) {
+				o = c_opt[toks[i] + 0]
+				if (o ~ /^zone/) fire("zone-exposure", rf(cfg "." gdisp[key] "." o))
+			}
+			was = (key in cm_name) ? cm_name[key] : nam
+			moved = (was != nam)
+			if (nam == mgif || was == mgif) return
+			if (moved && isuplink(was)) fire("zone-exposure", rf(cfg "." gdisp[key]))
+			for (t = 1; t <= 2; t++) {
+				o = (t == 1) ? "device" : "ifname"
+				if (!((key, o) in sv) || (sv[key, o] == cv[key, o] && !moved)) continue
+				n = split(sv[key, o], toks, " ")
+				for (i = 1; i <= n; i++)
+					if (isuplink(nam) ? innerdev(toks[i]) : takendev(toks[i])) fire("zone-exposure", rf(cfg "." gdisp[key] "." o))
+			}
+		}
 		function leash_firewall_rules(key, cfg, sec, typ, nam, deleted,
 				wh, ixs, n, k, i, o, opx, val, toks, nt, g, s1, s0, tgt,
-				hit, named, ismg, isw, firex, firewh) {
+				hit, named, ismg, isw, firex, firewh, was, now, aslist, devs, j) {
 			if (cfg != "firewall") return
 			wh = rf(cfg "." gdisp[key])
 			ismg = 0
@@ -2304,7 +2393,8 @@ leash_classify() {
 			}
 			# any other zone, new or existing
 			if (typ == "zone" && ismg == 0 && isw == 0) {
-				firex = 0
+				# the first zone that lists an interface decides about it
+				firex = (key in greordered)
 				firewh = wh
 				n = split(gchng[key], ixs, " ")
 				for (i = 1; i <= n && firex == 0; i++) {
@@ -2315,24 +2405,46 @@ leash_classify() {
 					if ((key, o) in sv) val = sv[key, o]
 					if (o == "input" || o == "forward") {
 						if (opx == "-") { firex = 1; firewh = rf(cfg "." gdisp[key] "." o) }
-						else if (toupper(val) == "ACCEPT") { firex = 1; firewh = rf(cfg "." gdisp[key] "." o) }
-					} else if (opx != "-" && (o == "device" || o == "subnet" || o == "family" || o == "extra" || o == "extra_src" || o == "extra_dest")) {
+						else if (letsin(val)) { firex = 1; firewh = rf(cfg "." gdisp[key] "." o) }
+					} else if (o == "device" || o == "subnet" || o == "family" || o == "extra" || o == "extra_src" || o == "extra_dest") {
 						firex = 1
 						firewh = rf(cfg "." gdisp[key] "." o)
 					}
+				}
+				# a zone that starts to work lets in what it says; one that
+				# stops leaves its networks to the defaults
+				aslist = 0
+				for (i = 1; i <= n; i++)
+					if (c_opt[ixs[i] + 0] == "enabled" && c_op[ixs[i] + 0] == "+") aslist = 1
+				was = (key in cmhdr) && ison(cv[key, "enabled"])
+				now = !deleted && !aslist && ison(sv[key, "enabled"])
+				if (firex == 0 && (key in cmhdr)) {
+					if (!was && now && (letsin(sv[key, "input"]) || letsin(sv[key, "forward"]))) firex = 1
+					if (was && !now && dfopen) firex = 1
+					if (firex) firewh = deleted ? wh : rf(cfg "." gdisp[key] ".enabled")
+				}
+				if (firex == 0 && was && now && dfopen) {
+					nt = split(cv[key, "network"], toks, " ")
+					for (i = 1; i <= nt; i++)
+						if (!intoks(sv[key, "network"], toks[i])) { firex = 1; firewh = rf(cfg "." gdisp[key] ".network") }
 				}
 				# a new zone whose staged view lacks input or forward
 				if (firex == 0 && (key in sthdr) && !(key in cmhdr)) {
 					if (!((key, "input") in sv) || sv[key, "input"] == "" || !((key, "forward") in sv) || sv[key, "forward"] == "") firex = 1
 				}
 				# the staged network gains wan, wan6 or an interface of a
-				# wan-list zone (over the committed network)
+				# wan-list zone (over the committed network), one on their
+				# device, or "every interface but this one", which fw4
+				# writes with a "!"
 				nt = split(sv[key, "network"], toks, /[ \t]+/)
 				for (i = 1; i <= nt && firex == 0; i++) {
 					g = toks[i]
 					if (g == "") continue
 					if (intoks(cv[key, "network"], g)) continue
-					if (g == "wan" || g == "wan6" || g in wnet) {
+					hit = isuplink(g) || substr(g, 1, 1) == "!"
+					n = split(devsof(g), devs, " ")
+					for (j = 1; j <= n; j++) if (takendev(devs[j])) hit = 1
+					if (hit) {
 						firex = 1
 						firewh = rf(cfg "." gdisp[key] ".network")
 					}
@@ -2340,7 +2452,7 @@ leash_classify() {
 				if (firex) fire("zone-exposure", firewh)
 			}
 			if (typ == "forwarding") {
-				if (sv[key, "src"] == mgzn || cv[key, "src"] == mgzn || sv[key, "dest"] == mgzn || cv[key, "dest"] == mgzn) fire("forwarding-mgmt", wh)
+				if (sv[key, "src"] == mgzn || cv[key, "src"] == mgzn || sv[key, "dest"] == mgzn || cv[key, "dest"] == mgzn || sv[key, "dest"] == "*" || cv[key, "dest"] == "*") fire("forwarding-mgmt", wh)
 				if (iswz(sv[key, "src"]) || sv[key, "src"] == "*" || iswz(cv[key, "src"]) || cv[key, "src"] == "*") fire("wan-forwarding", wh)
 			}
 			if (typ == "redirect") {
@@ -2348,6 +2460,13 @@ leash_classify() {
 				s0 = ((key, "src") in cv) ? cv[key, "src"] : ""
 				if (iswz(s1) || s1 == "*" || iswz(s0) || s0 == "*") fire("wan-redirect", wh)
 				else if (s1 == "" && s0 == "") fire("wan-redirect", wh)
+				# from another zone: to an address, whatever zone it names, or
+				# to the router itself
+				else if (s1 != "" && s1 != mgzn && !deleted && ison(sv[key, "enabled"]) && toupper(sv[key, "target"]) !~ /^S/ && rulechanged(key)) {
+					g = sv[key, "dest_port"]
+					if (g == "") g = sv[key, "src_dport"]
+					if (sv[key, "dest_ip"] != "" || !basics(sv[key, "proto"], g)) fire("zone-exposure", wh)
+				}
 			}
 			if (typ == "rule") {
 				s1 = ((key, "src") in sv) ? sv[key, "src"] : ""
@@ -2357,7 +2476,7 @@ leash_classify() {
 					if (deleted) hit = 1
 					else {
 						tgt = ((key, "target") in sv) ? sv[key, "target"] : ""
-						if (tgt == "" || toupper(tgt) == "ACCEPT") hit = 1
+						if (letsin(tgt)) hit = 1
 					}
 					if (key in greordered) hit = 1
 					n = split(gchng[key], ixs, " ")
@@ -2366,10 +2485,18 @@ leash_classify() {
 						if (c_opt[k] == "enabled") {
 							val = c_val[k]
 							if ((key, "enabled") in sv) val = sv[key, "enabled"]
-							if (val == "0") hit = 1
+							if (val != "1" && val != "on" && val != "true" && val != "yes") hit = 1
+							if (c_op[k] == "+") hit = 1   # fw4 leaves a rule out when its switch is a list
+						} else if (c_opt[k] != "target" && c_opt[k] != "name" && c_opt[k] != "log" && c_opt[k] != "log_limit") {
+							# a rule that blocked the internet may not match it any more
+							if ((s0 == "*" || iswz(s0)) && ((key, "target") in cv) && !letsin(cv[key, "target"]) && ison(cv[key, "enabled"])) hit = 1
 						}
 					}
 					if (hit) fire("wan-rule", wh)
+				} else if (s1 != "" && s1 != mgzn && !deleted && ison(sv[key, "enabled"]) && letsin(sv[key, "target"]) && rulechanged(key)) {
+					# another zone gets into the management zone or to the router itself
+					g = sv[key, "dest"]
+					if (g == mgzn || g == "*" || (g == "" && !basics(sv[key, "proto"], sv[key, "dest_port"]))) fire("zone-exposure", wh)
 				}
 			}
 			if (typ == "defaults") {
@@ -2380,7 +2507,7 @@ leash_classify() {
 					if (o != "input" && o != "forward") continue
 					val = c_val[k]
 					if ((key, o) in sv) val = sv[key, o]
-					if (c_op[k] != "-" && toupper(val) == "ACCEPT") fire("defaults-accept", wh)
+					if (c_op[k] != "-" && letsin(val)) fire("defaults-accept", wh)
 				}
 			}
 			if (typ == "include" && gchng[key] != "") fire("exec-include", wh)
@@ -2405,7 +2532,7 @@ leash_classify() {
 				if (typ == "-") fire("section-unidentified", wh)
 				else if (nam == "-" && substr(sec, 1, 1) == "@") fire("section-unidentified", wh)
 			}
-			if (cfg == "system" && typ == "timeserver" && ((key, "enable_server") in sv) && sv[key, "enable_server"] == "1" && (!((key, "interface") in sv) || sv[key, "interface"] == "")) fire("ntp-server-open", wh)
+			if (cfg == "system" && typ == "timeserver" && ((key, "enable_server") in sv) && !isoff(sv[key, "enable_server"]) && (!((key, "interface") in sv) || sv[key, "interface"] == "")) fire("ntp-server-open", wh)
 		}
 		# the type a change line of the batch declares for its section (a
 		# cfg.sec=TYPE line) is judged as well when neither view of the group
@@ -2440,6 +2567,7 @@ leash_classify() {
 			# a section whose staged type differs from its committed type is
 			# judged by both: the committed type under the committed name
 			leash_type_rules(key, cfg, sec, typ, nam, wh)
+			leash_device_rules(key, cfg, typ, nam)
 			if ((key in st_type) && (key in cm_type) && st_type[key] != cm_type[key]) leash_type_rules(key, cfg, sec, cm_type[key], cm_name[key], wh)
 			if (cfg == "ucitrack") fire("exec-config", wh)
 			if (!knownpkg(cfg)) fire("unknown-package", wh)
@@ -2454,10 +2582,10 @@ leash_classify() {
 				# an option renamed to this name)
 				if ((key, o) in sv) val = sv[key, o]
 				owh = rf(cfg "." gdisp[key] "." o)
-				if (cfg == "dhcp" && (o == "dhcpscript" || o == "leasetrigger")) fire("exec-option", owh)
+				if (cfg == "dhcp" && (o == "dhcpscript" || o == "leasetrigger" || o == "extraconftext")) fire("exec-option", owh)
 				if (cfg == "system" && o == "log_file") fire("exec-option", owh)
 				if (cfg == "network" && o == "pppd_options") fire("exec-option", owh)
-				if (cfg == "upnpd" && (o == "enabled" || o == "enable_upnp" || o == "enable_natpmp") && opx != "-" && val == "1") fire("upnp-on", owh)
+				if (cfg == "upnpd" && (o == "enabled" || o == "enable_upnp" || o == "enable_natpmp") && opx != "-" && !isoff(val)) fire("upnp-on", owh)
 			}
 			# path-option: only the values the change itself sets (the
 			# staged value of every option or list item the change lines
@@ -2573,6 +2701,14 @@ leash_classify() {
 			fd_k = c_g[fd_i]
 			fd_ck = gcfg[fd_k] SUBSEP c_selt[fd_i]
 			if (fd_nstr[fd_ck] > 0 && fd_tot[fd_ck] >= 2) fire("section-unidentified", rf(gcfg[fd_k] "." gdisp[fd_k]))
+		}
+		devs_wan = devsof("wan") " " devsof("wan6")
+		for (j in wnet) devs_wan = devs_wan " " devsof(j)
+		for (i = 1; i <= ng; i++) {
+			key = gord[i]
+			if (gcfg[key] != "firewall" || gtyp[key] != "defaults") continue
+			if (sv[key, "input"] != "" && letsin(sv[key, "input"])) dfopen = 1
+			if (sv[key, "forward"] != "" && letsin(sv[key, "forward"])) dfopen = 1
 		}
 		for (i = 1; i <= ng; i++) leash_rules(gord[i])
 			for (i = 1; i <= nun; i++) fire("unparsed-change", rf(untxt[i]))
@@ -2951,7 +3087,13 @@ cmd_apply() {
 	deadline=$3
 	uptime_now
 	boot_id
-	printf '%s\n' "$UP_NOW $BOOT_ID_OUT" > "$txn/applying"
+	crash_point
+	# no marker, no uci apply: abort would call a sent change "discarded"
+	if ! { printf '%s\n' "$UP_NOW $BOOT_ID_OUT" > "$txn/applying"; } 2>/dev/null; then
+		gout=$("$GUARD" restore apply-failed </dev/null 2>/dev/null)
+		first=${gout%%"$NL"*}
+		fail internal 1 applying "$first"
+	fi
 	crash_point
 	if ! "$UBUS" call uci apply "{\"rollback\":true,\"timeout\":$t,\"ubus_rpc_session\":\"$sid\"}" >/dev/null 2>&1; then
 		gout=$("$GUARD" restore apply-failed </dev/null 2>/dev/null)
@@ -3445,6 +3587,15 @@ cmd_status() {
 				fi
 			fi
 			;;
+		unreloaded)
+			# the guard put the files back, but the reload failed: the
+			# router may still run the change, so the word is never
+			# rolled-back
+			if [ "$w2" = "$sid" ]; then
+				router_field "$w3"
+				g="unreloaded:$ROUTER_FIELD_OUT"
+			fi
+			;;
 		failed)
 			why=-
 			if [ "$GL" != failed ]; then
@@ -3481,7 +3632,7 @@ cmd_status() {
 	if [ "$w1" = restored ] && [ "$w2" = "$sid" ]; then
 		rest_me=1
 	fi
-	if [ "$w1" = failed ]; then
+	if [ "$w1" = failed ] || [ "${g%%:*}" = unreloaded ]; then
 		word=inconsistent
 		r=-
 	elif [ -d "$txn" ]; then
@@ -3593,7 +3744,14 @@ cmd_status() {
 		restored:deadline|restored:reboot)
 			status_running "$sid"
 			running=$RUNNING_OUT
+			# services that run and a table that exists do not show that
+			# rules, routes or peers followed the files
+			[ "$running" != match ] || ! guard_changed "$sid" || running=unproven
 			;;
+		restored:*)
+			! guard_changed "$sid" || running=unproven
+			;;
+		unreloaded:*) running=unproven ;;
 	esac
 	if [ "$QUARANTINE_N" -gt 0 ]; then
 		printf '%s sid=%s guard=%s rpcd=%s config=%s boot=%s quarantined=%s' "$word" "$sid" "$g" "$r" "$c" "$b" "$QUARANTINE_N"
@@ -3636,6 +3794,13 @@ status_running() {
 		*) RUNNING_OUT=differs ;;
 	esac
 	return 0
+}
+
+# guard_changed SID: 0 when the guard's restore of SID put a config file back
+# (its list in /etc/newton/restore_changed names the session). Then the live
+# state had to follow, and the health check does not read that state.
+guard_changed() {
+	grep -q "^$1 " "$R/etc/newton/restore_changed" 2>/dev/null
 }
 
 # quarantine_count SID: QUARANTINE_N = the number of entries the guard's
@@ -3704,7 +3869,8 @@ abort_clean() {
 }
 
 # abort_restore SID: run guard restore abort and require its first line
-# to be exactly "restored <SID> abort"; otherwise fail rollback-failed 1,
+# to be exactly "restored <SID> abort" (or "nothing-pending" with a status
+# of "restored <SID> ..."); otherwise fail rollback-failed 1,
 # with the guard's first line and exit status as the detail, so the owner
 # can tell a retry from a permanent failure (a damaged last-known-good).
 abort_restore() {
@@ -3715,6 +3881,12 @@ abort_restore() {
 '
 	gfirst=${gout%%"$NL"*}
 	[ "$grc" -eq 0 ] && [ "$gfirst" = "restored $sid abort" ] && return 0
+	# the undo timer got there first; "unreloaded" is not success
+	if [ "$grc" -eq 0 ] && [ "$gfirst" = nothing-pending ]; then
+		guard_status
+		case "$G_LINE" in "restored $sid "*) return 0 ;; esac
+		gfirst="nothing-pending, then $G_LINE"
+	fi
 	fail rollback-failed 1 "guard: ${gfirst:-no answer} (exit $grc)"
 }
 
@@ -3781,6 +3953,16 @@ cmd_abort() {
 	if [ -d "$txn" ]; then
 		# row 2: not applied
 		if [ ! -e "$txn/applied" ] && [ ! -e "$txn/applying" ]; then
+			# an apply that died right after arm left the guard pending
+			if [ "$G_W1" = pending ] && [ "$G_W2" = "$sid" ]; then
+				abort_restore "$sid"
+				abort_clean "$sid" rolled-back-by-guard
+				printf 'aborted %s rolled-back-by-guard\n' "$sid"
+				return 0
+			fi
+			if [ "$G_W1" = unreloaded ] && [ "$G_W2" = "$sid" ]; then
+				fail inconsistent 1 "guard $G_LINE"
+			fi
 			abort_clean "$sid" discarded
 			printf 'aborted %s discarded\n' "$sid"
 			return 0
@@ -4124,10 +4306,12 @@ probe_service_running() {
 		PB_REASON=error
 		return 1
 	fi
-	found=0
-	if grep -q '^true$' "$OUT"; then
-		found=1
-	fi
+	grep -q '^true$' "$OUT"
+	case $? in
+		0) found=1 ;;
+		1) found=0 ;;
+		*) PB_REASON=error; return 1 ;;
+	esac
 	if [ "$st" = present ]; then
 		[ "$found" -eq 1 ] && return 0
 		PB_REASON=absent
@@ -4153,7 +4337,8 @@ probe_uci_equals() {
 	fi
 	[ "$rc" -eq 0 ] || { PB_REASON=error; return 1; }
 	v=
-	IFS= read -r v < "$OUT" || v=
+	# read fails on a last line with no newline, but has set v
+	IFS= read -r v < "$OUT" || :
 	[ "$v" = "$PB_2" ] && return 0
 	PB_REASON=mismatch
 	return 1
@@ -4207,7 +4392,8 @@ probe_iface_field() {
 	return 1
 }
 
-# probe_iface_absent IFACE: design 4.3; ifstatus exit not 0 passes.
+# probe_iface_absent IFACE: design 4.3; a failed ifstatus passes only when
+# netifd still answers on ubus. That it lists network.interface is ASSUMED.
 probe_iface_absent() {
 	local rc
 	run_bounded 5 "$IFSTATUS" "$PB_1"
@@ -4216,8 +4402,15 @@ probe_iface_absent() {
 		PB_REASON=timeout
 		return 1
 	fi
-	[ "$rc" -ne 0 ] && return 0
-	PB_REASON=present
+	# 126 and 127 mean ifstatus never ran, so nothing was measured
+	case "$rc" in
+		126|127) PB_REASON=error; return 1 ;;
+		0) PB_REASON=present; return 1 ;;
+	esac
+	run_bounded 5 "$UBUS" list network.interface
+	rc=$?
+	[ "$rc" -eq 0 ] && return 0
+	if probe_killed "$rc"; then PB_REASON=timeout; else PB_REASON=error; fi
 	return 1
 }
 
@@ -4324,11 +4517,13 @@ probe_ra_absent() {
 		if probe_killed "$rc"; then PB_REASON=timeout; else PB_REASON=error; fi
 		return 1
 	fi
-	if grep -Fq "\"$dev\"" "$OUT"; then
-		PB_REASON=present
-		return 1
-	fi
-	return 0
+	grep -Fq "\"$dev\"" "$OUT"
+	case $? in
+		0) PB_REASON=present ;;
+		1) return 0 ;;
+		*) PB_REASON=error ;;
+	esac
+	return 1
 }
 
 # probe_root_password_class CLASS: design 4.3 and R31. Only the class word
@@ -4749,12 +4944,15 @@ argv_elems_hold() {
 # spec_hold SPEC FILE: 0 when one proc-args SPEC holds for the argv in FILE,
 # 1 when not, 2 on error (design 4.3).
 spec_hold() {
-	local spec="$1" file="$2" text rest e n e1 e2 e3 e4
+	local spec="$1" file="$2" text rest e n e1 e2 e3 e4 rc
 	case "$spec" in
 		'~'*)
 			text=${spec#\~}
 			grep -Fq -e "$text" "$file"
-			return
+			rc=$?
+			[ "$rc" -le 1 ] && return "$rc"
+			PB_REASON=error
+			return 2
 			;;
 	esac
 	e1=

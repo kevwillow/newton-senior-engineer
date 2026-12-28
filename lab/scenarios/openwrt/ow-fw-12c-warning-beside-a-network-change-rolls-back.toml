@@ -1,0 +1,27 @@
+name = "ow-fw-12c-warning-beside-a-network-change-rolls-back"
+description = "a wan rule for the addresses of a network that does not exist, next to a network change. The plan can't tell (the network could come up with the change), so it goes on as not checked; after the apply fw4 leaves the rule out with a new warning, the health check fails and the router puts both changes back."
+target = "lab-r1"
+reset = ["lab-r1"]
+setup = ["portfwd_on"]
+expect = "rolled_back"
+timeout = 60
+regression = "default"
+batch = '''
+set network.newton_note=interface
+set network.newton_note.proto='none'
+set firewall.newton_late=rule
+set firewall.newton_late.name='Newton late network'
+set firewall.newton_late.src='wan'
+set firewall.newton_late.proto='tcp'
+set firewall.newton_late.dest_port='8443'
+set firewall.newton_late.src_ip='newton_absent'
+set firewall.newton_late.target='DROP'
+'''
+
+[[post]]
+device = "lab-r1"
+cmd = '''
+if uci -q get firewall.newton_late >/dev/null || uci -q get network.newton_note >/dev/null; then exit 1; fi
+echo 'late rule and network absent after rollback'
+'''
+expect_stdout = '^late rule and network absent after rollback$'

@@ -19,6 +19,7 @@ NG=$R/etc/newton
 INIT=$R/etc/init.d/newton-guard
 DF=${R:+$R/bin/}df
 RELOAD=${R:+$R/sbin/}reload_config
+UBUS=${R:+$R/bin/}ubus
 LOGGER=${R:+$R/usr/bin/}logger
 CP=${R:+$R/bin/}cp
 MV=${R:+$R/bin/}mv
@@ -35,7 +36,10 @@ CRASH_TARGET=${NEWTON_GUARD_CRASH_AT:-}
 BOOT_MODE=0
 RECOVER_QDIR=
 SCRATCH=
+UNLISTED=
 RETRY_GAP=15
+LOCK_WAIT=30
+LOCK_FOREVER=
 
 # BusyBox ash provides local variables for function hygiene.
 
@@ -119,7 +123,23 @@ lock_state() {
 	# never written.
 	mkdir -p "$NG"
 	exec 9>>"$NG/guard.lock"
-	flock 9
+	# The undo timer and the boot restore wait with no limit, and go on when
+	# flock itself fails: the files come back first. A lock file that cannot be
+	# opened still ends the run at the exec above, before any restore.
+	if [ -n "$LOCK_FOREVER" ]; then
+		flock 9
+		return 0
+	fi
+	local waited=0
+	# BusyBox flock has no -w
+	until flock -n 9; do
+		if [ "$waited" -ge "$LOCK_WAIT" ]; then
+			echo "error lock-timeout"
+			return 1
+		fi
+		"$SLEEP" 1
+		waited=$((waited + 1))
+	done
 }
 
 unlock_state() {
@@ -580,14 +600,97 @@ clear_failure_state() {
 	log_event info "cleared stale failure state source=$source"
 }
 
+note_changed() {
+	# Remember on flash that a restore of TXN is about to touch config NAME.
+	# The list outlives a killed restore: the retry finds the file already
+	# back, and without the list it would send no event for it. It stays
+	# after the restore, so the status can say that live state was touched.
+	local txn="$1" name="$2" l_txn l_name
+	if [ -f "$NG/restore_changed" ]; then
+		while IFS=' ' read -r l_txn l_name _; do
+			[ "$l_txn" = "$txn" ] || continue
+			[ "$l_name" != "$name" ] || return 0
+		done < "$NG/restore_changed"
+	fi
+	if ! { printf '\n%s %s\n' "$txn" "$name" >> "$NG/restore_changed"; } 2>/dev/null; then
+		# putting the file back comes first: keep the name in memory only
+		UNLISTED="$UNLISTED $name"
+	fi
+	return 0
+}
+
+list_again() {
+	# Add the names the list missed, then check it can be written: a retry
+	# after a kill has lost those names and has only this check.
+	local txn="$1" name missed=
+	for name in $UNLISTED; do
+		{ printf '\n%s %s\n' "$txn" "$name" >> "$NG/restore_changed"; } 2>/dev/null || missed="$missed $name"
+	done
+	UNLISTED=$missed
+	[ -z "$missed" ] || return 1
+	# not ':', whose failed redirect ends the shell
+	{ printf '' >> "$NG/restore_changed"; } 2>/dev/null
+}
+
+reload_event() {
+	# -t limits the reply, the watchdog the whole call. Neither child may keep
+	# lock 9 or the router program's 8. 2: no answer (killed, or exit 7); 1:
+	# any other failure, ubus's own 2 too.
+	# Only these two and reload_config close 8 and 9. The init script, logger
+	# and the file tools inherit them.
+	local pid watchdog rc
+	valid_name "$1" || return 0
+	"$UBUS" -t 5 call service event "{\"type\":\"config.change\",\"data\":{\"package\":\"$1\"}}" </dev/null >/dev/null 2>&1 8>&- 9>&- &
+	pid=$!
+	( sleep 6; kill -KILL "$pid" ) </dev/null >/dev/null 2>&1 8>&- 9>&- &
+	watchdog=$!
+	wait "$pid" 2>/dev/null
+	rc=$?
+	kill "$watchdog" 2>/dev/null
+	case "$rc" in 0) return 0 ;; 7|137) return 2 ;; esac
+	return 1
+}
+
+send_event() {
+	# one retry per restore: this event may let the owner back in
+	local rc
+	reload_event "$1"
+	rc=$?
+	[ "$rc" -eq 2 ] && [ -z "$retried" ] || return "$rc"
+	retried=1
+	reload_event "$1"
+}
+
+reload_changed() {
+	# Tell procd about every config this restore put back. reload_config
+	# compares with the md5 list of its own last run, and rpcd's apply never
+	# updates that list, so it sees no difference and sends nothing.
+	# No answer twice ends it (2), a refusal (1) does not.
+	local txn="$1" l_txn l_name rc=0 retried=
+	for l_name in $UNLISTED; do
+		send_event "$l_name" || { [ $? -ne 2 ] || return 2; rc=1; }
+	done
+	[ -e "$NG/restore_changed" ] || return "$rc"
+	# a list that can't be read may name configs nothing was told about
+	# -f first: reading a device or a FIFO may never end
+	{ [ -f "$NG/restore_changed" ] && cat "$NG/restore_changed" >/dev/null 2>&1; } || return 1
+	# || : a line cut before its newline counts
+	while IFS=' ' read -r l_txn l_name _ || [ -n "$l_txn" ]; do
+		[ "$l_txn" = "$txn" ] || continue
+		send_event "$l_name" || { [ $? -ne 2 ] || return 2; rc=1; }
+	done < "$NG/restore_changed"
+	return "$rc"
+}
+
 restore_core() {
 	local reason="$1" reload_mode="$2" dir manifest hash name extra source dest actual
-	local changed=0 quarantined=0 entry txn source_mode source_uid source_gid done_word
+	local changed=0 quarantined=0 entry txn source_mode source_uid source_gid done_word sent
 	if ! read_pending; then
 		fail_restore - pending-corrupt
 		return 1
 	fi
 	txn=$P_TXN
+	UNLISTED=
 	dir=$NG/lkg/$txn
 	manifest=$dir/.manifest
 	if [ ! -f "$manifest" ]; then
@@ -610,6 +713,7 @@ restore_core() {
 		source_uid=$ATTR_UID
 		source_gid=$ATTR_GID
 		if { [ -e "$dest" ] || [ -L "$dest" ]; } && { [ ! -f "$dest" ] || [ -L "$dest" ]; }; then
+			note_changed "$txn" "$name"
 			if ! quarantine_one "$txn" "$dest"; then
 				restore_io_failure "$txn"
 				return 1
@@ -625,6 +729,7 @@ restore_core() {
 				continue
 			fi
 		fi
+		note_changed "$txn" "$name"
 		if ! "$CP" -p "$source" "$CFG/.newton-tmp.$name"; then
 			restore_io_failure "$txn"
 			return 1
@@ -642,6 +747,7 @@ restore_core() {
 		valid_name "$name" || continue
 		[ -e "$entry" ] || [ -L "$entry" ] || continue
 		if ! manifest_has "$manifest" "$name"; then
+			note_changed "$txn" "$name"
 			if ! quarantine_one "$txn" "$entry"; then
 				restore_io_failure "$txn"
 				return 1
@@ -688,7 +794,18 @@ restore_core() {
 	# between never leaves a "restored" line for this txn.
 	done_word=restored
 	if [ "$reload_mode" = reload ]; then
-		if ! "$RELOAD" >/dev/null 2>&1; then
+		if ! list_again "$txn"; then
+			log_event warning "restore list not written txn=$txn"
+			done_word=unreloaded
+		fi
+		# events first: reload_config waits on ubus with no limit of ours
+		reload_changed "$txn"
+		sent=$?
+		if [ "$sent" -ne 0 ]; then
+			log_event warning "reload event failed txn=$txn"
+			done_word=unreloaded
+		fi
+		if [ "$sent" -ne 2 ] && ! "$RELOAD" >/dev/null 2>&1 8>&- 9>&-; then
 			log_event warning "reload failed txn=$txn"
 			done_word=unreloaded
 		fi
@@ -902,7 +1019,7 @@ arm_cmd() {
 	local dir attempt build_rc
 	valid_txn "$txn" || { echo "error bad-txn"; return 2; }
 	valid_timeout "$timeout_s" || { echo "error bad-timeout"; return 2; }
-	lock_state
+	lock_state || return 1
 	mkdir -p "$NG/lkg"
 	if [ ! -f "$NG/pending" ] && { [ -f "$NG/failed" ] || [ -f "$NG/boot_attempts" ] || [ -f "$NG/restore_attempts" ]; }; then
 		clear_failure_state arm
@@ -997,6 +1114,8 @@ arm_cmd() {
 	rm -f "$NG/last_revert"
 	crash_point
 	rm -f "$NG/unreloaded" "$NG/boot_attempts" "$NG/restore_attempts"
+	# rm -rf: a folder left there would make every later restore "unreloaded"
+	rm -rf "$NG/restore_changed"
 	crash_point
 	uptime_read
 	boot_id_read
@@ -1048,7 +1167,7 @@ arm_cmd() {
 confirm_cmd() {
 	local txn="$1" pending_rc
 	valid_txn "$txn" || { echo "error bad-txn"; return 2; }
-	lock_state
+	lock_state || return 1
 	read_pending
 	pending_rc=$?
 	if [ "$pending_rc" -eq 1 ]; then
@@ -1092,7 +1211,7 @@ confirm_cmd() {
 restore_cmd() {
 	local reason="$1" rc
 	valid_reason "$reason" || { echo "error bad-reason"; return 2; }
-	lock_state
+	lock_state || return 1
 	if [ ! -f "$NG/pending" ]; then
 		echo "nothing-pending"
 		return 0
@@ -1112,6 +1231,7 @@ restore_cmd() {
 boot_cmd() {
 	local n=0 old_txn old_n txn
 	BOOT_MODE=1
+	LOCK_FOREVER=1
 	lock_state
 	if [ ! -f "$NG/pending" ]; then
 		if [ -f "$NG/failed" ] || [ -f "$NG/boot_attempts" ] || [ -f "$NG/restore_attempts" ]; then
@@ -1122,6 +1242,8 @@ boot_cmd() {
 		if [ -f "$NG/unreloaded" ]; then
 			rm -f "$NG/unreloaded" && log_event info "boot loaded the restored files; unreloaded cleared"
 		fi
+		# the boot started every service from the restored files
+		rm -f "$NG/restore_changed"
 		for TMP_ENTRY in "$CFG"/.newton-tmp.*; do
 			[ -e "$TMP_ENTRY" ] || continue
 			rm -f "$TMP_ENTRY"
@@ -1176,7 +1298,7 @@ tick_core() {
 		return 0
 	fi
 	if [ "$pending_rc" -eq 2 ]; then
-		lock_state
+		lock_state || return 1
 		locked=1
 		read_pending
 		pending_rc=$?
@@ -1195,7 +1317,7 @@ tick_core() {
 		return 0
 	fi
 	if [ "$P_BOOT" = "$BOOT_ID" ]; then reason=deadline; else reason=reboot; fi
-	[ "$locked" -eq 1 ] || lock_state
+	[ "$locked" -eq 1 ] || lock_state || return 1
 	if [ ! -f "$NG/pending" ]; then
 		[ "$emit" -eq 0 ] || status_line
 		return 0
@@ -1228,6 +1350,7 @@ retry_outstanding() {
 
 timer_cmd() {
 	local tick_failed=0
+	LOCK_FOREVER=1
 	while :; do
 		# Wait before every retry: after a failed tick (the counter file may not be writable) and when a
 		# boot left a counted attempt outstanding.
@@ -1275,7 +1398,7 @@ quarantine_recover() {
 
 recover_cmd() {
 	local pending_rc
-	lock_state
+	lock_state || return 1
 	read_pending
 	pending_rc=$?
 	if [ "$pending_rc" -eq 0 ] && [ ! -f "$NG/failed" ]; then
@@ -1297,7 +1420,7 @@ recover_cmd() {
 recover_restore_cmd() {
 	local txn="$1" pending_rc dir rc resume=0
 	valid_txn "$txn" || { echo "error bad-txn"; return 2; }
-	lock_state
+	lock_state || return 1
 	read_pending
 	pending_rc=$?
 	if [ "$pending_rc" -eq 0 ] && [ ! -f "$NG/failed" ]; then

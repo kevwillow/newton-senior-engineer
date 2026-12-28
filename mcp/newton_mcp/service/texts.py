@@ -35,8 +35,7 @@ STATUS_TIMEOUT_NEXT_STEP = (
 # text, without its `NOTE session=...: ` prefix.
 RUNNING_MISMATCH_NEXT_STEP = (
     "the router put the old settings back on its own, but Newton cannot show the running "
-    "network matches them; on the router run: reload_config; /etc/init.d/firewall restart; "
-    "wifi reload"
+    "network matches them; reboot the router: it then starts from the settings that are back"
 )
 ABORT_TIMEOUT_NEXT_STEP = (
     "The abort did not finish in time, so whether it rolled the change back is not known "

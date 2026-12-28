@@ -231,7 +231,28 @@ def _retype_output(*, with_was: bool) -> str:
     )
 
 
+def _answer_the_network_config(monkeypatch):
+    """The plan reads the network config, to check it for a route: br_lan is a device there."""
+    read = server.NewtonService.read
+
+    def answer(self, device_name, command, *args, **kwargs):
+        if command != "uci show network":
+            return read(self, device_name, command, *args, **kwargs)
+        shown = {"stdout": "network.br_lan=device\nnetwork.br_lan.name='br-lan'\n", "stderr": ""}
+        return {
+            "exit_code": 0,
+            "truncated": False,
+            **{
+                stream: {"kind": "untrusted-device-data", "source": f"{device_name}:read", "text": text}
+                for stream, text in shown.items()
+            },
+        }
+
+    monkeypatch.setattr(server.NewtonService, "read", answer)
+
+
 def _plan(monkeypatch, output: str, batch: str):
+    _answer_the_network_config(monkeypatch)
     monkeypatch.setattr(
         server.NewtonService,
         "run_script",
@@ -294,6 +315,8 @@ def test_an_undo_plan_is_judged_by_the_committed_type_too(configured, monkeypatc
         plan_diff="network.br_lan='interface'",
         plan_section="SECTION network br_lan interface -\nSECTION-WAS network br_lan device",
     )
+
+    _answer_the_network_config(monkeypatch)
 
     undo = server.NewtonService().plan_undo(LAB_DEVICE, SID, AGENT, True)
     undo_record = json.loads(

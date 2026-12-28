@@ -331,6 +331,40 @@ def _route_sections(
     return found
 
 
+def _peer_routes(
+    ops: Sequence[owner_ops.OwnerOp], backup: Any
+) -> list[route_guard.PeerRoutes]:
+    """The WireGuard peers a batch touches that make routes after it.
+
+    ``parse_batch`` has resolved every ``@type[n]`` to the section's name and
+    refused a change of a section after its delete, so the backup entry of a
+    name is the same section as before.
+    """
+    before = getattr(backup, "configs", {}).get("network", {})
+    after = owner_ops.after_configs(backup, ops).get("network", {})
+    found: list[route_guard.PeerRoutes] = []
+    names = sorted({op.section for op in ops if op.config == "network"})
+    for name in names:
+        entry = after.get(name)
+        if not isinstance(entry, Mapping):
+            continue
+        was = before.get(name)
+        peer = route_guard.peer_routes(
+            name,
+            _text_of(entry, ".type"),
+            entry,
+            _text_of(was, ".type"),
+            frozenset(
+                op.option for op in ops
+                if (op.config, op.section) == ("network", name) and op.option is not None
+            ),
+            len(names) == 1,
+        )
+        if peer is not None:
+            found.append(peer)
+    return found
+
+
 def _staged_interface_networks(
     ops: Sequence[owner_ops.OwnerOp], backup: Any
 ) -> list[Any]:
@@ -366,7 +400,7 @@ def _refuse_route_over_connected(
 ) -> str | None:
     """Refuse a batch whose static route would cut the router off.
 
-    A batch with no route section makes no read.  Nothing is written to
+    A batch with no route section and no peer that makes routes makes no read.  Nothing is written to
     the router or to the state: the refusal comes before any record.
 
     Returns ``ROUTE_NOTE`` when the batch has a route and this machine's
@@ -381,7 +415,8 @@ def _refuse_route_over_connected(
     a controller on the router's own LAN.
     """
     routes = _route_sections(ops, backup)
-    if not routes:
+    peers = _peer_routes(ops, backup)
+    if not routes and not peers:
         return
     try:
         try:
@@ -396,11 +431,13 @@ def _refuse_route_over_connected(
                 route_guard.ROUTE_CONNECTED_UNREADABLE
             ) from None
         router_networks = route_guard.connected_networks(dump)
-        connected = router_networks + _staged_interface_networks(ops, backup)
+        staged_networks = _staged_interface_networks(ops, backup)
+        connected = router_networks + staged_networks
         controller = route_guard.local_address_toward(
             getattr(device, "https_host", None) or device.host
         )
         route_guard.check(routes, connected, controller)
+        route_guard.check_peers(peers, dump, staged_networks, controller)
     except route_guard.RouteGuardError as exc:
         raise NewtonError(str(exc)) from None
     # judged on the networks the router has now, not the ones this plan

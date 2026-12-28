@@ -13,13 +13,14 @@ router facts ``reasons``, ``router_profile``, ``router_leash``,
 staged-config check result ``staged_check``.  It also covers
 ``consent_basis`` when the record carries it: the basis says
 WHO consented to the plan -- the owner in the chat, or a live grant --
-so it is part of what an approval binds.  It covers ``checks`` too
-when the record carries it: the list of checks says what Newton checks
-after the change, so it is part of the sealed plan.  It covers ``recipe``
-too when the record carries it: the recipe says which file the plan came
-from, and the owner approved that recipe.  It covers ``blast_radius``
-and, with it, ``backup_path`` when the record carries the block: the
-owner is shown both.  Creation time and
+so it is part of what an approval binds.  It covers ``grant_eligible``
+when the record carries it: an edited yes must not verify.  It covers
+``checks`` too when the record carries it: the list of checks says what
+Newton checks after the change, so it is part of the sealed plan.  It
+covers ``recipe`` too when the record carries it: the recipe says which
+file the plan came from, and the owner approved that recipe.  It covers
+``blast_radius`` and, with it, ``backup_path`` when the record carries
+the block: the owner is shown both.  Creation time and
 any non-listed bookkeeping are metadata.  Canonical JSON uses
 lexicographically sorted keys, no insignificant whitespace, UTF-8 text,
 and JSON's normal escaping rules with non-ASCII characters left
@@ -90,6 +91,11 @@ def canonical_plan_json(record: Mapping[str, Any]) -> str:
     # would stop verifying.
     if "consent_basis" in record:
         payload["consent_basis"] = record["consent_basis"]
+    # Whether an easy grant may approve the plan, as the planner read it
+    # from the router's seal.  Bound when present, like the consent basis:
+    # a record written before the key keeps its hash.
+    if "grant_eligible" in record:
+        payload["grant_eligible"] = record["grant_eligible"]
     # The list of checks says what Newton checks after the change, and
     # it is part of the sealed plan: a record whose checks were edited
     # on disk says something else than the owner approved.  Only the

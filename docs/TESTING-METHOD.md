@@ -7,6 +7,10 @@ before the change and passes after it is treated as false** (`docs/design/09-LAB
 Three layers of tests run in three different environments and check three different
 kinds of failure. Together they are the gate.
 
+The suites need a user that is not root, ssh and ssh-keygen, BusyBox, shellcheck 0.11.0, PowerShell, uv and
+unprivileged user namespaces. Without them some tests fail and others are skipped while the run still passes, so read the skip
+count; [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) shows the setup CI uses.
+
 ## 1. Layers
 
 | Layer | Where it lives | How to run it |

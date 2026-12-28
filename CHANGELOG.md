@@ -11,28 +11,151 @@ Two version numbers exist and are separate:
 - the **router program** `newton-router` (its `hello` line, `version=`), bumped whenever that one file changes,
   because the lab snapshot pins its hash.
 
-## [Unreleased]
+## [2.0.1] - 2026-12-28
 
-## [2.0.1] - 2026-12-25
+Fixes only. The most important one is about the undo: in one case Newton said a change was rolled back while it was still
+running. Please update:
 
-One fix, for routers in the installed mode. The fix is in the files on the router, so after the update run
-`sudo -u newton /usr/local/bin/newton-router-setup <device> upgrade` for each of them. Until you do, Newton refuses to
-plan a change on that router and names the command to run.
+1. Confirm or abort every open change first. The updated Newton can't go on with it, and the router upgrade refuses to
+   run while a change is open.
+2. Update Newton. Then restart Claude Code, or run `/mcp` and reconnect `newton`, before you use Newton again.
+3. For every router in the installed mode, run `sudo -u newton /usr/local/bin/newton-router-setup <device> upgrade`. Most
+   fixes are in the files on the router. Until you do, Newton refuses to plan a change on that router and names the
+   command to run. A no-install router needs no upgrade of its own.
+4. Restart an installed-mode router once if a change on it was rolled back, or ran out of time before you confirmed it,
+   and the router has not been restarted since. Only an undo by the guard needs this. If you don't know which undo it
+   was, restart. That clears anything the undo may have left running.
 
 ### Fixed
-- A rename or a move of a section or an option is now shown and judged as one. In every released version from 1.1.2
-  to 2.0.0 the router's change list printed it like an ordinary setting, because `uci changes` leaves out the mark
-  that tells them apart. So the approval screen didn't show it, and approval or route-safety decisions could be
-  wrong. The list now carries rpcd's own marks, `@` for a rename and `^` for a move, and the receipt says what they
-  mean.
-- The router compares that list with `uci changes` byte for byte. When they don't match, the plan is refused and the
-  staged change is discarded; a change that is already applied is left alone, with the records its undo needs.
+- **An undo by the router's own guard left the change running.** Newton arms two undos on the router: OpenWrt's own,
+  which `rpcd` keeps in memory, and a guard for when that one is lost. When only the guard was left, it put the files
+  back and ran OpenWrt's general reload. That reload tells a service only when it sees a difference from its own last
+  run, and often it saw none. Then a port that the change had opened stayed open until the next firewall reload or
+  reboot, while Newton said that the change was rolled back. It could only happen when two things came together: a
+  change that failed or wasn't confirmed, and an `rpcd` that restarted while it waited. Installing a LuCI app can do
+  that, and so does a change to `rpcd`'s own settings. `SKILL.md` named this limit, but the message you got didn't.
+  Every released version from 1.1.2 to 2.0.0 has it. The guard now tells the services about the configs it put back. If
+  it can't, Newton says so and asks you to reboot the router; the one known exception is in the entry about
+  `running=unproven`. Measured on a real router on 2026-12-28, with the LuCI app `luci-app-commands` installed while the
+  change waited: the port stayed open before the fix and is closed with it. An undo by a restart of the router was never
+  affected: there the old settings are back before the services start.
+- A change whose rollback could not be reloaded, or could not be shown to be, no longer ends as `ROLLBACK WINDOW
+  PASSED`. The apply ends in an ALERT that says the change may still be live and to reboot the router, and the MCP
+  result is `unknown`, not `rolled_back`. The first abort that hits it ends with the same reboot text. A later status,
+  abort or plan is refused with a text that says to reboot the router.
+- After such a restore the status says `running=unproven` instead of `match`, and an apply or abort that ended in one
+  says so too. The check behind `match` reads which services run, not the live rules, routes or peers. One known
+  exception, described in the guard's README: when no name gets into the guard's list of restored configs, as on a
+  full flash, and that restore then fails or is killed, the next restore can say `restored` and the status `match`.
+- The repair Newton prints after such a restore is now to reboot the router. The old one started with `reload_config`,
+  which did not reload what the message promised. The steps for a leftover undo file end in a reboot for the same reason.
+- An apply or abort that finds the guard already restored now also prints the reboot note. Before, the note was lost
+  when the guard's deadline fell between two of Newton's calls.
+- A guard restore no longer holds its lock for each config when ubus does not answer. It tries the first such call once
+  more, then stops, skips `reload_config` and reports `unreloaded`. When the list of restored configs cannot be written,
+  the restore reports `unreloaded` instead of `restored`. A line of that list that a full disk cut short no longer hides
+  the next config from the restore.
+- An abort right after a killed or failed apply no longer says `discarded` while the undo is still armed or the change is
+  live. An abort that loses the race with the undo timer reports the rollback. An abort of a change that was never
+  applied, after a restore whose reload failed, reports the failure instead of `discarded`.
+- A stuck process can no longer block the guard's commands for good. They try for its lock for 30 seconds, then answer
+  `error lock-timeout` and change nothing. Only the undo timer and the restore at boot wait without a limit.
+- A rename or a move of a section or an option is now shown and judged as one. In every released version from 1.1.2 to
+  2.0.0 the router's change list printed it like an ordinary setting, because `uci changes` leaves out the mark that
+  tells them apart. You were still asked for your approval, but the line you saw was misleading, and the check that
+  keeps a new route from cutting Newton off could judge the wrong address. The list now carries rpcd's own marks, `@`
+  for a rename and `^` for a move, and the receipt says what they mean.
+- The router takes the marks off that list and compares the rest with `uci changes` byte for byte. When they don't
+  match, the plan is refused and the staged change is discarded; a change that is already applied is left alone, with
+  the records its undo needs.
 - When the router can't seal a plan, or says it discarded a staged change, Newton's message now says so.
+- Newton now reads firewall words as loosely as the router does. OpenWrt's firewall takes any beginning of a word, so
+  a rule from the internet with target `acc` lets traffic in just like `ACCEPT`. Newton only looked for the whole
+  word, so the approval screen didn't warn that such a rule, zone or default opens something, and called the change
+  low risk. You were still asked, and you saw the line itself. Now only `DROP` and `REJECT`, written out, count as
+  blocking. The same goes for switches: UPnP or the time server turned on with `yes`, `on` or `true`, and a blocking
+  rule turned off with `no`, `off` or `false`, are seen as what they are.
+- The approval screen now warns about more changes that open the router or the LAN without saying `ACCEPT`:
+  - a zone that is switched on, or switched off while the defaults let everything in; a zone that moves above another,
+    because the first one that lists an interface decides about it; a zone for every network but one (`!lan`); a zone
+    that no longer says which device or addresses it covers
+  - a forwarding to every zone (`*`); a rule or a port forward that lets another zone into the LAN or to the router
+    itself. Ping, DNS and DHCP don't count, but only with the right protocol: the firewall ignores the port when the
+    protocol is `all`, so "port 53, all protocols" opens everything
+  - a block rule for the internet that gets another port, source or end date
+  - another network on the internet port or on the LAN's own device, by its device, by a new name, by a zone that takes
+    it in, or by the network's own `zone` option
+  - text that goes straight into the DNS server's config (`extraconftext`)
 
-The no-install mode was not affected: there Newton doesn't apply a rename or a move itself.
+  These are the common ways, not all of them. No warning doesn't mean that a change is safe, and the approval screen
+  now says so.
+- A plan is refused when OpenWrt's firewall would leave out one of its sections. The firewall only warns about a bad
+  value and skips the section, so a rule that blocked something was gone until the health check put it back. The same
+  goes for a bad value in the firewall's `defaults`, which stops it altogether. One case still goes live first: when
+  the plan also changes the network or the Wi-Fi, a bad address may only mean that the new network isn't up yet. Then
+  the health check still puts the change back.
+- An old firewall warning about a rule without a section name no longer blocks changes to the rules before it. The
+  firewall counts such rules, so the same warning came back with another number and looked new.
+- A port forward made while the internet connection is down is no longer undone. The firewall loads it and only says
+  that it can't be reached from inside through the public address, and Newton took that for a fault.
+- The recipes `guest-network`, `lan-to-zone`, `zone-allow` and `zone-no-internet` are refused on a router whose
+  firewall forwards by default (`option forward 'ACCEPT'` under `defaults`). There the new network could reach your
+  LAN, the internet could reach the new network, and `zone-no-internet` didn't take it offline, whatever the recipe
+  said. OpenWrt's own default is `REJECT`, so a router that was never changed there isn't affected.
+- An easy grant no longer approves a change that turns an existing section into another kind, or one the router itself
+  flags. The passphrase is asked instead, and when a grant cannot stand in for the yes in the chat, the answer says why.
+  A new Wi-Fi key that holds a `/` now asks for the passphrase, because the router flags it as a path.
+- Plans made before the update get no easy grant. If the owner said yes to the plan in the chat, the passphrase is asked.
+  If a grant stood in for that yes, the change must be planned again.
+- A plan is refused when the router's answer about its safety rules or its sections isn't written exactly as the router
+  program writes it.
+- The static-route and WireGuard check now judges the network config as the plan leaves it. Newton reads the router's
+  network config once, replays the plan on it, and checks the routes, peers and addresses that come out. Before, it read
+  the plan line by line, and a plan could get a bad route through by naming a section twice, deleting and making it
+  again, renaming it, or shifting the number in `@type[n]`. Every plan that touches the network config now costs one
+  bigger read, and one small read for each section named by its `cfg...` id.
+- A network plan is refused when that config cannot be read, when a value in it spans lines, or when the plan does
+  something the replay cannot follow, such as a `@type[n]` name after a reorder. The refusal says either that Newton
+  could not read the config (also for a value that spans lines) or that it cannot work out what the config will
+  hold after the change. It does not name the line.
+- The router's `iface-absent` check answers `error` when `ifstatus` is missing or cannot run. Before, it said the
+  interface was absent.
+- Three more router checks no longer read a failure as "not there": `service-running`, `ra-absent` and `proc-args` answer
+  `error` when `grep` itself fails. `iface-absent` answers `error` or `timeout` when ubus does not answer for
+  `network.interface`.
+- An AD recipe whose approval has an impossible time window is refused before the run starts. Before, it could stop
+  half way, delete the approval and leave the recipe marked as running.
+- A single AD change whose approval has an expiry time too large for any clock is refused cleanly. Before, it failed with
+  a program error (`OverflowError`).
+- The lock file of an AD plan is never opened through a symlink, and it must be a regular file. Anything else at that
+  name stops the apply or the abort before a request is sent.
+- The `wireguard` recipe has a fourth check, that `wg0` is up, so a tunnel that never came up is not confirmed. Its risk
+  text now tells the owner to restart the network once after installing the packages.
+- A WireGuard public key in `network.*.public_key` is no longer read as a file path by Newton's own policy, so every
+  peer gets the same approval answer. Before, a key that held a `/` asked for the passphrase and the next one did not.
+  The router's own check still reads such a key as a path on a lab profile, so it may still ask there.
+- The `block-device-schedule` recipe says what a window over midnight does: it works, and the hours after midnight count
+  for their own day, so `fri` from 22:00:00 to 06:00:00 blocks early Friday and not early Saturday.
+
+The no-install mode has no guard, so the fault in the undo doesn't touch it. It refuses a rename or a move, so the
+misleading line doesn't either.
 
 ### Changed
-- `newton-router` goes from 1.3.7 to 1.3.8.
+- `newton-router` goes from 1.3.7 to 1.3.8, with a new newton-guard.
+- A plan that touches `rpcd` together with another config is refused. An `rpcd` change makes the router forget its
+  rollback, so such a plan could never be confirmed.
+- A WireGuard peer with `route_allowed_ips` on goes through the static-route check: a plan is refused when the peer
+  would route a network the router is connected to, or the address Newton comes from, into the tunnel. Addresses of
+  the tunnel's own network, a full tunnel (`0.0.0.0/0`) and the removal of a peer are not refused.
+- Editing only the `persistent_keepalive` or `description` of one WireGuard peer is no longer refused because that peer's
+  `allowed_ips` hold the address Newton comes from, as long as its keepalive afterwards is absent or a number from 0 to
+  65535. A plan that changes anything else on the peer or in the network config is judged as before.
+- Docs: `.agents/build-and-test.md` now lists what the test suites need, and what fails or skips without it.
+- `newton-router-setup <device> check` prints the router program's version and compares it with the one this
+  install ships. An older program is a WARN line with the `upgrade` command, not a failed check. Before this the
+  version could only be read from files that only the `newton` account may open.
+- Fuzzing: a ninth target runs the network replay behind the static-route check on generated configs and plan diffs. It
+  finds crashes and changes to sections a plan does not touch, but a clean run does not prove the replay correct.
 
 ## [2.0.0] - 2026-12-19
 

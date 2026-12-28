@@ -13,11 +13,11 @@ prints the same text on your terminal before it asks you to agree:
 What Newton puts on your router
 
 Newton's executable code is a small set of POSIX shell scripts; it also writes the configuration and service entries listed below.
-No package is installed and nothing is compiled: about 242 KB of shell in 6 files.
+No package is installed and nothing is compiled: about 257 KB of shell in 6 files.
 
-  /usr/libexec/newton/newton-router     166 KB  the program Newton talks to
-  /usr/libexec/newton/newton-safe-apply   29 KB  the change helper
-  /usr/libexec/newton-guard              33 KB  the rollback guard
+  /usr/libexec/newton/newton-router     175 KB  the program Newton talks to
+  /usr/libexec/newton/newton-safe-apply   31 KB  the change helper
+  /usr/libexec/newton-guard              38 KB  the rollback guard
   /etc/init.d/newton-guard               525 B  starts the guard at boot
   /usr/libexec/newton/newton-wan-health   12 KB  the dual-WAN health check
   /etc/init.d/newton-wan-health          846 B  starts the health check
@@ -110,7 +110,7 @@ with no recorded run on a real router.
 - ✓ In both modes the router pings 1.1.1.1 and resolves openwrt.org before a change is confirmed (in the installed mode every round), so a router without internet access cannot confirm any change.
 - ✓ In the installed mode every verify round also checks that services still run and haven't restarted since the previous round (the first round sets the baseline), and that fw4 accepts the firewall config. The no-install mode checks the internet, that the changed service runs, the AI's claims it can probe, and the read-back.
 - ✓ In the installed mode, after a rollback, every `/etc/config` package is compared with its state before the change. Any difference is raised as an ALERT.
-- ✓ In the installed mode the staged firewall config is checked with fw4 before you approve, and Newton refuses to start if the current firewall config is already broken. A staged change fw4 cannot judge is reported as "not checked", never as a pass.
+- ✓ In the installed mode the staged firewall config is checked with fw4 before you approve (a new fw4 warning refuses the plan too, because fw4 leaves such a section out; a bad address beside a network or Wi-Fi change is found after the apply, and undone), and Newton refuses to start if the current firewall config is already broken. A staged change fw4 cannot judge is reported as "not checked", never as a pass.
 - ✓ A plan is refused, and has to be made again, if the staged change or the router's config changed after the plan.
 - ✓ Checks of the AI's claims: the AI writes down what should be true afterwards, as probes of 19 fixed types, and Newton checks them each round. In the installed mode a false claim triggers the undo. In the no-install mode a claim whose probe cannot run there, and every client claim, is listed as "not verified", and the change can still be confirmed. Covered by tests.
 - ✓ Live checks for each hardening setting a change touches, so a setting the router silently ignores is never kept (installed mode).
@@ -137,7 +137,7 @@ with no recorded run on a real router.
 - ✓ Three wrong approval answers lock approvals on that device for 5 minutes, doubling up to 24 hours; the dialog and the terminal `newton-approve` (changes and scans) count toward the same lock. An answer given in the dialog in under 1.5 s is rejected; the terminal fallback has no minimum time.
 - ✓ A reminder to clear your screen after typing a passphrase.
 - ✓ Approval tokens expire and are single-use; the Newton host enforces the single use. Each one is bound to the exact change and the router's current config, and an approval lasts at most 30 minutes. On an installed OpenWrt router set to the prod profile (the default), or for a change Newton always asks about, the router program checks it again (its expiry and the length of its window); on a router set to lab, in the no-install mode and on VyOS, RouterOS and Junos only the Newton host checks it.
-- ✓ The leash: changes to Newton's own access, the management network, internet exposure, or options that run commands always need approval. On an installed router it runs in the router program (22 rules); in the no-install mode it is the Newton host's policy only.
+- ✓ The leash: changes to Newton's own access, the management network, internet exposure, or options that run commands always need approval. On an installed router it runs in the router program (22 rules); in the no-install mode it is the Newton host's policy only. It knows the common ways to open something, not every way, so no warning doesn't mean a change is safe.
 - ✓ A lab mode for test routers: a router applies changes without approval only when its inventory entry says `lab = true` and its profile is lab, and the server runs from a source checkout with `NEWTON_LAB_APPROVAL_CARVEOUT=1`; leash changes still ask. An installed Newton never uses this lab exception.
 
 **Security**
@@ -186,11 +186,11 @@ with no recorded run on a real router.
 - ✓ **Experimental:** changes with undo on VyOS (`commit-confirm`, reload mode), Juniper Junos (`commit confirmed`) and MikroTik RouterOS. RouterOS has no native undo Newton uses: Newton schedules a restore of a binary backup, so the undo is a reboot that interrupts traffic. Writes are limited to 17 allow-listed menus on RouterOS (on `/ip/dns` only the servers and the cache size), to allow-listed hierarchies on Junos, and by a list of refused paths on VyOS (system login, config management, and the telnet, HTTP, HTTPS, SSH, SNMP, TFTP and FTP services). These platforms get backup, plan, apply, status and abort only: no hardening levels, audit, scans, client checks, grants or undo after confirm. Tested only on virtual images in the lab, never on real hardware.
 - ✓ **Highly experimental:** read-only reads of RouterOS (9 reads), VyOS (7), Junos (3: version, interfaces, routes), Arista EOS (3) and Cisco IOS XE (3). None has run on a real device: RouterOS, VyOS and Junos ran on lab virtual machines, and the EOS and IOS XE reads have never run anywhere. They never change anything. The running config read is disabled everywhere. FortiOS has a profile but no read enabled yet.
 - ✓ **Experimental:** a serial console script for recovery when SSH is gone (probe, login, run, push; refuses the bootloader). It is a script, not an MCP tool: it has no undo timer and no owner approval, and its rules for commands like `uci commit`, `reboot` and `passwd` pass on an `--approved` flag the agent sets itself. Covered by unit tests and an OpenWrt console scenario on a virtual machine's serial socket; not tested on a physical console cable or a router UART. `SKILL.md` notes a first-boot serial bootstrap of RouterOS and VyOS in the virtual lab (2026-10-03); no log of that run is kept in this repository.
-- ✓ **Experimental:** a Linux host timed-undo recipe in the skill, verified on ifupdown2, netplan and NetworkManager. Full Linux support is planned for 2.3.
+- ✓ **Experimental:** a Linux host timed-undo recipe in the skill, verified on ifupdown2, netplan and NetworkManager. Full Linux support is planned for 2.2.
 
 **Lab and test evidence**
 - ✓ A virtual lab: a virtual OpenWrt router, a virtual ISP with two upstreams and test clients, reset to a snapshot for every scenario.
-- ✓ 121 scenario files in [`lab/scenarios`](../lab/scenarios) for the virtual router (no full run of them is recorded in this repository), and a separate real-router suite in [`lab/scenarios-pulsar`](../lab/scenarios-pulsar) (Wi-Fi included, through a USB adapter on the test client); its README lists which scenarios are ported. Its full run passed 97 of 97 scenarios on the Asus RT-AX57M (2026-10-23).
+- ✓ 122 scenario files in [`lab/scenarios`](../lab/scenarios) for the virtual router (no full run of them is recorded in this repository), and a separate real-router suite in [`lab/scenarios-pulsar`](../lab/scenarios-pulsar) (Wi-Fi included, through a USB adapter on the test client); its README lists which scenarios are ported. Its full run passed 97 of 97 scenarios on the Asus RT-AX57M (2026-10-23).
 - ✓ A lab isolation check (`scripts/newton-lab-isolation`): it watches a home-network interface for DHCP server replies and IPv6 router adverts and fails on any from a source not on its allow list. Its allow list is by MAC address, so a lab device that spoofs an allowed address passes.
 - ✓ A support table generated from test results, with each device's undo method and what is untested.
 - ✓ Tested with Claude Code. Setup notes for Codex, OpenCode and other MCP clients that run on the Newton host are in [docs/SETUP-CLIENTS.md](SETUP-CLIENTS.md) (not run; Claude Desktop is not supported: it has no Linux build).

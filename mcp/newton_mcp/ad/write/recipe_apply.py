@@ -666,8 +666,8 @@ def _check_the_record(
 
     The record and the approval are files the agent may write, so every
     field of them that binds the run is checked here: the id of the
-    recipe, the device, the number of steps, the plan id of every step
-    and the token and the digest of every step.
+    recipe, the device, the window, the number of steps, the plan id of
+    every step and the token and the digest of every step.
     """
     if not isinstance(device, str) or record.get("device") != device:
         raise WriteError(OTHER_DOMAIN)
@@ -681,6 +681,13 @@ def _check_the_record(
         # value.
         if type(approval.get(field)) is not int:
             raise WriteError(APPROVAL_MISMATCH)
+    # JSON holds ints no clock has.  The contract of the signed request
+    # refuses such a window too, but only once the run has started, so the
+    # same check is made here, before the marker and before any send.
+    try:
+        request._check_approval_window(approval)
+    except request.RequestRefused:
+        raise WriteError(NOT_APPROVED) from None
     signed = approval.get("steps")
     steps = record["steps"]
     if not isinstance(signed, list) or len(signed) != len(steps):

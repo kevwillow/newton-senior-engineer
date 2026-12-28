@@ -17,11 +17,12 @@ import subprocess
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Mapping
 
 from .. import ad_forward as _ad_forward
 from .. import approval_gate as _gate
 from .. import blast as _blast
+from .. import change_classes as _change_classes
 from ..openwrt import client_checks as _client_checks
 from .. import consequences as _consequences
 from .. import envelope as _envelope
@@ -31,6 +32,7 @@ from .. import probes as _probes
 from .. import receipts as _receipts
 from .. import recipes as _recipes
 from .. import redact as _redact
+from .. import network_replay as _network_replay
 from .. import route_guard as _route_guard
 from .. import scans as _scans
 from ..openwrt import tiers as _tiers
@@ -59,6 +61,14 @@ OWNER_CONFIRMATION_HELP = (
     "words in the conversation (intent, one step per change line, what you expect to be true "
     "afterwards, and what could go wrong), ask them to confirm, and only after their yes call "
     "this tool again with owner_confirmed_in_chat=true and an explanation."
+)
+# Why a waived plan came back to the owner after all.  Fixed words: a value
+# from the router never goes into them.
+GRANT_REFUSED_CRITICAL = (
+    "The easy grant doesn't cover this change, because Newton's policy calls it critical."
+)
+GRANT_REFUSED_FLAGGED = (
+    "The easy grant doesn't cover this change, because the router's own check flagged it."
 )
 EXPLANATION_HELP = (
     "explanation is required: an object with intent (one line), steps (one short reason per "
@@ -524,9 +534,7 @@ class PlanMixin:
         # off.  The plan is refused and the stage is dropped; a stage the
         # abort cannot reach expires on its own.
         try:
-            self._refuse_route_over_connected(
-                device_name, parsed["diff"], section_facts
-            )
+            self._refuse_route_over_connected(device_name, parsed["diff"])
         except Exception:
             try:
                 self.abort(device_name, parsed["session_id"])
@@ -536,12 +544,17 @@ class PlanMixin:
                 pass
             raise
         # A grant covers the KIND of change, but the policy's own
-        # verdict on this plan still stands.  A plan the policy calls
-        # critical is never waived by a grant: it goes back to the owner
-        # in the chat, with the usual words.
-        if waived and decision["risk"] == "critical":
+        # verdict on this plan still stands, and so does the router's
+        # seal.  A plan the policy calls critical, or one the seal has
+        # anything against, is never waived by a grant: it goes back to
+        # the owner in the chat, with why and then the usual words.
+        grant_eligible = _change_classes.classify_sealed(
+            uci_batch, parsed["leash"], parsed["sections"], parsed["sections_was"]
+        ).grantable
+        if waived and (decision["risk"] == "critical" or not grant_eligible):
             self._abort_orphan_stage(device_name, parsed["session_id"])
-            raise NewtonError(OWNER_CONFIRMATION_HELP)
+            why = GRANT_REFUSED_CRITICAL if decision["risk"] == "critical" else GRANT_REFUSED_FLAGGED
+            raise NewtonError(f"{why} {OWNER_CONFIRMATION_HELP}")
         # What depends on the touched sections, read from the router now
         # (1.6.6).  It never refuses and never raises (design section 4).
         blast_radius = self._blast_radius(device_name, parsed["diff"], section_facts)
@@ -568,6 +581,7 @@ class PlanMixin:
             # owner's chat yes is false and the consent basis says so.  A
             # plan the owner confirmed in chat carries no basis key at all.
             "owner_confirmed_in_chat": not waived,
+            "grant_eligible": grant_eligible,
             "reasons": reasons,
             "risk": decision["risk"],
             "created_at": datetime.now(timezone.utc).isoformat(),
@@ -935,13 +949,14 @@ class PlanMixin:
         approval gate, the leash, the hold and the undo all apply
         unchanged.
 
-        Three preconditions are checked on an installed router: the
+        These preconditions are checked on an installed router: the
         packages the recipe needs (Newton installs none: a missing one
         refuses the plan with the ``apk add`` line for the owner), the
         UCI paths the recipe needs to hold a value (a path that is not
-        set refuses the plan with the owner's own command) and the UCI
+        set refuses the plan with the owner's own command), the UCI
         paths that must not be there (a path that exists refuses the
-        plan).  On a router Newton cannot install on both kinds of UCI
+        plan) and, for a recipe that keeps networks apart, a firewall that
+        blocks between them by default.  On a router Newton cannot install on the UCI
         path are checked over the router's own web API, with the same
         words; a path that must not be there counts as absent only on
         that lane's own "not found" answer (it reports a refused read
@@ -990,6 +1005,8 @@ class PlanMixin:
             unset_unchecked = self._check_recipe_unset(
                 device_name, recipe_id, resolved, no_install=True
             )
+            if loaded["requires_blocked_forward"]:
+                self._check_blocked_forward(device_name, recipe_id, no_install=True)
         else:
             # the release before the package check: an older release
             # would otherwise be told to run apk, which it may not have
@@ -1060,10 +1077,11 @@ class PlanMixin:
         loaded: dict[str, Any],
         resolved: dict[str, Any],
     ) -> None:
-        """The three preconditions of a recipe on an installed router.
+        """The preconditions of a recipe on an installed router.
 
-        The packages it needs, the UCI paths that must hold a value, and
-        the UCI paths that must NOT be there.  The reads' output never
+        The packages it needs, the UCI paths that must hold a value, the UCI
+        paths that must NOT be there, and for some recipes a firewall that
+        blocks between networks by default.  The reads' output never
         reaches a result or a message: a refusal names the package or the
         path and the command the owner runs.
         """
@@ -1083,6 +1101,44 @@ class PlanMixin:
             )
         self._check_recipe_paths(device_name, recipe_id, resolved)
         self._check_recipe_unset(device_name, recipe_id, resolved)
+        if loaded["requires_blocked_forward"]:
+            self._check_blocked_forward(device_name, recipe_id)
+
+    def _check_blocked_forward(
+        self, device_name: str, recipe_id: str, *, no_install: bool = False
+    ) -> None:
+        """The firewall blocks traffic between networks that nothing else decides.
+
+        fw4 ends its forward chain with this policy, and a zone's own
+        ``forward`` covers only traffic back into the same zone.  Not set
+        means drop.  fw4 also takes a beginning of ``accept`` ("acc"), so
+        only the two blocking words pass.  What was read is never shown.
+        """
+        path = "firewall.@defaults[0].forward"
+        read = self.read(device_name, f"uci get {path}")
+        if not isinstance(read, dict):
+            read = {}
+        exit_code = read.get("exit_code")
+        text = _read_text(read.get("stdout")).strip()
+        unset = exit_code == 1 and not text
+        if no_install:
+            # that lane reports a denied read with the same exit code
+            unset = unset and (
+                _read_text(read.get("stderr")).strip() == "uci: Entry not found"
+            )
+        if unset:
+            return
+        if exit_code != 0:
+            raise NewtonError(
+                f"recipe {recipe_id}: Newton could not check {path}; nothing planned"
+            )
+        if text.lower() not in ("reject", "drop"):
+            raise NewtonError(
+                f"recipe {recipe_id}: this router lets its networks reach each other "
+                f"unless a rule forbids it ({path} is not REJECT or DROP), so the recipe "
+                "cannot keep them apart; set it to REJECT in a change of its own first; "
+                "nothing planned"
+            )
 
     def _check_recipe_unset(
         self,
@@ -1316,54 +1372,64 @@ class PlanMixin:
         except Exception:  # noqa: BLE001 - design section 4: the blast radius never blocks a plan
             return [_blast.TRACE_FAILED]
 
-    def _refuse_route_over_connected(
-        self,
-        device_name: str,
-        diff: str,
-        section_facts: Mapping[tuple[str, str], tuple[str | None, str | None]],
-    ) -> None:
+    def _refuse_route_over_connected(self, device_name: str, diff: str) -> None:
         """Refuse a plan whose static route would cut the router off.
 
-        A change with no route section makes no device call here.  For
-        one that touches a route, the router is read for the route's
-        committed values (only those the diff does not settle), for its
-        connected networks, and for the address Newton reaches it from.
-        Every read that fails refuses: the check never lets a route
-        through on a guess.
+        The router's network config is read once and the diff is replayed on
+        it, so the sections are judged as they will be.  A diff that does
+        not touch the network config reads nothing here, and one with no
+        route and no WireGuard peer that makes routes reads only that
+        config.  Every read that fails refuses: the check never lets a
+        route through on a guess.
 
-        Known limits: the dump goes through the read lane's size cap, so
-        a router whose dump exceeds it refuses every route plan (it
+        Known limits: the reads go through the read lane's size cap, so a
+        router whose dump or network config exceeds it is refused (it
         fails closed); and a route whose target lies inside a connected
         network is refused even when it is a legitimate on-link host
         route, as is the deletion of one.
         """
         if _route_guard.unreadable_network_change(diff):
             raise NewtonError(_route_guard.ROUTE_UNREADABLE_CHANGE)
-        groups = _route_guard.route_groups(diff, section_facts)
-        if not groups:
+        changes = _network_replay.network_changes(diff)
+        if not changes:
             return
+        try:
+            committed = _network_replay.parse_show(
+                _scans.router_text(self.read(device_name, "uci show network"), "network config")
+            )
+        except Exception:
+            raise NewtonError(_route_guard.ROUTE_CONFIG_UNREADABLE) from None
 
-        def committed_reader(section: str) -> Callable[[str], str | None]:
-            def committed(option: str) -> str | None:
-                try:
-                    result = self.read(
-                        device_name, f"uci get network.{section}.{option}"
-                    )
-                    code = result.get("exit_code")
-                    if code == 1:
-                        # uci's own answer for an option the router does not hold
-                        return None
-                    return _scans.router_text(result, "route option").strip()
-                except Exception:
-                    raise _route_guard.CommittedUnreadable from None
-
-            return committed
+        def by_id(name: str) -> _network_replay.State | None:
+            """One section by the id uci gave it, or None when the router does not hold it."""
+            try:
+                result = self.read(device_name, f"uci show network.{name}")
+                if (
+                    result.get("exit_code") == 1
+                    and not _read_text(result.get("stdout"))
+                    and _read_text(result.get("stderr")).strip() == "uci: Entry not found"
+                ):
+                    return None
+                [(_, state)] = _network_replay.parse_show(
+                    _scans.router_text(result, "network section")
+                )
+                return state
+            except Exception:
+                raise _route_guard.RouteGuardError(
+                    _route_guard.ROUTE_CONFIG_UNREADABLE
+                ) from None
 
         try:
-            routes = [
-                _route_guard.build_section(group, committed_reader(group.section))
-                for group in groups
-            ]
+            touched = _network_replay.replay(changes, committed, by_id)
+        except _network_replay.ReplayError:
+            raise NewtonError(_route_guard.ROUTE_NOT_FOLLOWED) from None
+        except _route_guard.RouteGuardError as exc:
+            raise NewtonError(str(exc)) from None
+        routes = _route_guard.touched_routes(touched)
+        peers = _route_guard.touched_peers(touched)
+        if not routes and not peers:
+            return
+        try:
             try:
                 dump = _scans.read_json(
                     self.read(device_name, "ubus call network.interface dump"),
@@ -1373,10 +1439,8 @@ class PlanMixin:
                 raise _route_guard.RouteGuardError(
                     _route_guard.ROUTE_CONNECTED_UNREADABLE
                 ) from None
-            connected = _route_guard.connected_networks(dump)
-            connected += self._staged_interface_networks(
-                device_name, diff, section_facts, committed_reader
-            )
+            staged_networks = _route_guard.touched_networks(touched)
+            connected = _route_guard.connected_networks(dump) + staged_networks
             try:
                 controller = _route_guard.controller_from_hello(
                     _scans.router_text(self.read_hello(device_name), "hello line")
@@ -1388,54 +1452,9 @@ class PlanMixin:
                     _route_guard.ROUTE_CONTROLLER_UNREADABLE
                 ) from None
             _route_guard.check(routes, connected, controller)
+            _route_guard.check_peers(peers, dump, staged_networks, controller)
         except _route_guard.RouteGuardError as exc:
             raise NewtonError(str(exc)) from None
-
-    def _staged_interface_networks(
-        self,
-        device_name: str,
-        diff: str,
-        section_facts: Mapping[tuple[str, str], tuple[str | None, str | None]],
-        committed_reader: Callable[[str], Callable[[str], str | None]],
-    ) -> list[Any]:
-        """The networks this same plan gives an interface of the router.
-
-        A route over a subnet the plan moves an interface into is as
-        harmful as one over a subnet the router holds now.  An address
-        option the diff does not set is read from the router.
-        """
-        found: list[Any] = []
-        for group in _route_guard.interface_groups(diff, section_facts):
-            read = committed_reader(group.section)
-
-            def staged(option: str, group: Any = group, read: Any = read) -> list[str]:
-                values = [
-                    c.value
-                    for c in group.changes
-                    if c.option == option and c.op != "-" and c.value is not None
-                ]
-                if any(
-                    c.option == option and c.op != "-" and c.value is None
-                    for c in group.changes
-                ):
-                    raise _route_guard.RouteGuardError(
-                        _route_guard.ROUTE_CONNECTED_UNREADABLE
-                    )
-                if group.option_state(option)[0] != "unknown":
-                    return [v for value in values for v in value.split()]
-                try:
-                    text = read(option)
-                except _route_guard.CommittedUnreadable:
-                    raise _route_guard.RouteGuardError(
-                        _route_guard.ROUTE_CONNECTED_UNREADABLE
-                    ) from None
-                return text.split() if text else []
-
-            netmask = staged("netmask")
-            found += _route_guard.interface_networks(
-                staged("ipaddr"), netmask[0] if netmask else None, staged("ip6addr")
-            )
-        return found
 
     def _refuse_failing_fw4(self, device_name: str) -> None:
         """Refuse plan() up front when `fw4 check` on the router already fails.

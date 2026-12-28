@@ -88,17 +88,17 @@ def test_neighbour_forwarding_lan_to_guest_is_free_and_not_firewall_type():
     no_firewall_type(anon, device=device, section_facts=facts)
 
 
-def test_neighbour_redirect_from_a_non_wan_zone_is_free_and_not_firewall_type():
-    # design 5.2 `wan-redirect` fires only from a wan zone or '*'; a redirect
-    # whose src the diff shows to be a non-wan zone is free.  This is the
+def test_neighbour_redirect_from_the_management_zone_is_free_and_not_firewall_type():
+    # design 5.2 `wan-redirect` fires only from a wan zone or '*'; a new redirect
+    # from the management zone is free (one from another zone is zone-exposure,
+    # test_policy_opens_quietly.py).  This is the
     # neighbour that goes red when "redirect" is dropped from
     # the firewall-type elif dispatch in policy.py (the section would become `firewall-type`).
-    diff = "firewall.r2=redirect\nfirewall.r2.src='guest'\nfirewall.r2.dest='lan'"
+    diff = "firewall.r2=redirect\nfirewall.r2.src='lan'\nfirewall.r2.dest='guest'"
     assert free(diff)
     no_firewall_type(diff)
     facts = {("firewall", "@redirect[0]"): ("redirect", None)}
     anon = "firewall.@redirect[0].src='guest'\nfirewall.@redirect[0].dest_ip='192.0.2.5'"
-    assert free(anon, section_facts=facts)
     no_firewall_type(anon, section_facts=facts)
 
 
@@ -108,9 +108,10 @@ def test_neighbour_lan_rule_with_reject_target_is_free_and_not_firewall_type():
     diff = "firewall.lr=rule\nfirewall.lr.src='lan'\nfirewall.lr.target='REJECT'"
     assert free(diff)
     no_firewall_type(diff)
+    # an EXISTING rule that gets another source may have blocked the internet
     facts = {("firewall", "@rule[0]"): ("rule", None)}
     anon = "firewall.@rule[0].src='lan'\nfirewall.@rule[0].target='REJECT'"
-    assert free(anon, section_facts=facts)
+    fires(anon, "wan-rule", section_facts=facts)
     no_firewall_type(anon, section_facts=facts)
 
 

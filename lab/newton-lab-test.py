@@ -2236,7 +2236,15 @@ def pve_rollback(lab: Lab, dev: Device) -> str:
             f"(devices.{dev.name}.vm_name); fix the vmid or vm_name")
     url = (f"https://{lab.pve_host}:8006/api2/json/nodes/{lab.pve_node}"
            f"/qemu/{dev.vmid}/snapshot/{dev.snapshot}/rollback")
-    return str(_curl_pve(lab, url, method="POST", form=["start=1"]))
+    upid = _curl_pve(lab, url, method="POST", form=["start=1"])
+    # A snapshot the VM does not have gets no task (data null); without this
+    # the text "None" went on as the task id and the wait crashed later.
+    if not isinstance(upid, str) or not upid.startswith("UPID"):
+        raise RuntimeError(
+            f"Proxmox started no rollback for vmid {dev.vmid} on node {lab.pve_node}: "
+            f"snapshot {dev.snapshot!r} may not exist (devices.{dev.name}.snapshot; "
+            f"see qm listsnapshot {dev.vmid})")
+    return upid
 
 
 def pve_guest_reboot(lab: Lab, dev: Device) -> str:
@@ -2381,7 +2389,7 @@ PHYSICAL_FINGERPRINT_BODY = (
 PHYSICAL_FINGERPRINT_CMD = "cd / && " + PHYSICAL_FINGERPRINT_BODY
 PHYSICAL_APPROVE_KEY_CMD = "[ -s /etc/newton/approve.key ]"
 # A scenario leaves guard state under /etc/newton (guard.log, last_revert,
-# lkg/<session>/); a VM snapshot wipes it, a restore does not. The reset waits
+# restore_changed, lkg/<session>/); a VM snapshot wipes it, a restore does not. The reset waits
 # while the guard is pending (an armed guard restores from lkg/ at boot), then
 # removes every top-level /etc/newton entry the archive lacks, except the
 # approval key and the guard's lock file: deleting guard.lock would take away

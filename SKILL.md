@@ -20,8 +20,8 @@ fresh connection, that the network still works. A bad change on the router that 
 everyone's internet cannot be fixed over that same router, so the agent never makes one it
 cannot take back.
 
-Facts marked **(verified)** were measured on OpenWrt 25.12.5 (mediatek/filogic, RT-AX1800S
-V2) on 2026-10-03. Everything else is from documentation and must be checked on the target
+Facts marked **(verified)** were measured on OpenWrt 25.12.5 (RT-AX1800S
+V2 or an x86/64 lab VM) on 2026-10-03 and 2026-10-04. Everything else is from documentation and must be checked on the target
 before relying on it.
 
 ## Network-engineer mode
@@ -104,7 +104,7 @@ no-install login.
 
 **no-install:** Newton puts nothing on the router except one web-interface user. Every change uses OpenWrt's own undo timer. Limit: if the router reboots or its web service restarts while a change waits for confirmation, the change stays. Limit: whoever steals Newton's router password could take an interface down, restart Wi-Fi, kick a device off, or store files in /etc/luci-uploads, without your approval. Newton applies only DHCP static leases and DNS entries itself; every other change is a script you approve and run.
 
-**installed:** Newton puts a program on the router: a small set of shell scripts (6 files, about 242 KB), no packages and no compiled code. Newton's key can run that program and nothing else, so the agent never gets a root shell. If a Newton change is still waiting for confirmation at boot, the guard puts the last good settings back, so a reboot cannot leave that change stuck. More checks can run, and fewer changes need a script. uninstall removes Newton's program and key; it keeps the guard's saved settings and the rest of /etc/newton (its lock and log), the program directory, the WAN-health settings in /etc/config/newton_wanhealth, the keys from before swap-key and the sysupgrade file: the saved settings and the copy of your keys are what you restore by hand.
+**installed:** Newton puts a program on the router: a small set of shell scripts (6 files, about 257 KB), no packages and no compiled code. Newton's key can run that program and nothing else, so the agent never gets a root shell. If a Newton change is still waiting for confirmation at boot, the guard puts the last good settings back, so a reboot cannot leave that change stuck. More checks can run, and fewer changes need a script. uninstall removes Newton's program and key; it keeps the guard's saved settings and the rest of /etc/newton (its lock and log), the program directory, the WAN-health settings in /etc/config/newton_wanhealth, the keys from before swap-key and the sysupgrade file: the saved settings and the copy of your keys are what you restore by hand.
 
 The no-install mode is **not** as safe as the installed mode. Its rollback is OpenWrt's own, the
 same one LuCI uses, and Newton only applies the changes that are acceptable if they stay. Never
@@ -345,27 +345,30 @@ immediately and point them to the backup the plan took, its `backup_path`, which
 System → Backup). A dropped connection during `apply` or `confirm` is reported as
 **OUTCOME UNKNOWN**: run `status` before assuming either result.
 
-A change whose apply reloads or restarts rpcd cannot be confirmed through Newton: rpcd then forgets its
-pending rollback, and the router gives the same answer for that lost session as for an unknown one, so
-Newton cannot tell the two apart. The guard rolls such a change back (`rolled back by the guard: rpcd
-lost its rollback`). Make it by hand on the console or admin path.
+A change whose apply reloads or restarts rpcd cannot be confirmed through Newton: rpcd forgets its
+pending rollback, and the guard rolls the change back (`rolled back by the guard: rpcd
+lost its rollback`). Make it by hand on the console or admin path. A plan that touches `rpcd`
+together with another config is refused.
 
-A guard-only restore puts the files back; running firewall, network and rpcd settings can stay
-changed until a reboot, and the wrapper's firewall/logd repairs do not run if the wrapper is gone.
-This limit goes when the contract release ships the guard's reload events and loud warnings.
+A guard-only restore puts the files back and reloads those configs. A reload does not reach
+WireGuard peers, named nft sets, open connections or a Wi-Fi that the change moved to another network, so
+running firewall, network and rpcd settings can stay changed until a reboot, and the wrapper's
+firewall/logd repairs do not run if the wrapper is gone. Then
+`running=unproven`: reboot the router once (the line stays after that reboot).
 
-`newton_change_status` after a rolled-back window now names the real restorer on the `guard=` field:
-`restored:rpcd` (rpcd's rollback restored it during abort), `restored:guard` (the guard restored it),
-`restored:already-base` (the config was already back at its base when abort ran), `restored:abort`
-(the router could not tell, e.g. its `/tmp` record was lost by a reboot), `restored:deadline` (the window
-ran out and the guard restored it) and `restored:reboot` (a reboot ended the window and the guard restored
-it at boot). Other `restored:<reason>` values carry the guard's own reason word.
+`newton_change_status` after a rolled-back window names the restorer in `guard=`: `restored:rpcd`
+(rpcd), `restored:guard`, `restored:already-base` (at base when abort ran), `restored:abort`
+(the router could not tell, e.g. `/tmp` lost in a reboot), `restored:deadline` (guard, window ran
+out), `restored:reboot` (guard's timer, after a reboot ended the window), `restored:boot` (guard at boot), or `restored:<reason>` with
+the guard's own word. `unreloaded:<reason>`: the files are back but not shown to be loaded, so the
+change may still be live: have the user reboot the router (Newton refuses plan, apply, status and
+abort until then).
 
 Rollback restores config, not state. After a reverted DHCP, VLAN, bridge or wifi change, clients
 may hold stale leases or need to reassociate. For those changes, make sure the agent host is on
 a wired path the change does not touch.
 
-Service side effects the wrapper repairs itself **(verified 2026-10-04 on OpenWrt 25.12.5)**: a
+Service side effects the wrapper repairs itself **(verified)**: a
 logd restart (a `log_size` or `log_buffer_size` change, and again when such a change is rolled
 back) leaves dnsmasq logging into the old `/dev/log` (its procd jail mounts the log socket), so
 no DHCP or DNS line reaches `logread`. The wrapper records logd's pid before the apply; when the
@@ -415,7 +418,7 @@ Changes are planned only on OpenWrt 25.12, the release Newton's lab proof covers
 | Apply with rollback | Only works through an rpcd session. `ubus call uci apply '{"rollback":true}'` from a plain shell fails with `Invalid argument` **(verified)**. `owrt-safe-apply.sh` handles this. |
 | Backup | `sysupgrade -b /tmp/x.tar.gz` (config only, a few KB) **(verified)**. |
 | Multi-WAN | Official `mwan3` (2.12.0 in the 25.12.5 feed) is iptables-based and the wiki no longer recommends it on 25.12; the feed also has `pbr` 1.2.2 **(verified: feed contents + live wiki text)**. Choose the approach with the user before building failover. |
-| Dual-WAN health tool | Newton ships its own: `scripts/newton-wan-health.sh` (installed by `scripts/newton-router-setup`, started by a procd init, enabled by UCI `newton_wanhealth.main.enabled='1'`). It probes each WAN and demotes/restores the default route at runtime only — never writes UCI or files under `/etc`, so config hashes do not move on a flap (ADR-017). Detection of a dead WAN takes at most `down_after*(interval+K*timeout)+interval` seconds (K is the number of probe targets: `probe_iface` pings each in turn with `-W timeout`, so a failed round with the sleep before it costs interval+K*timeout; the trailing interval is margin for per-round overhead); restoration of a healthy WAN takes at most `up_after*(interval+K*timeout)+interval` seconds. The bound assumes the other WANs in the same round answer promptly (each one that is also dead adds up to K*timeout to that round). Each round pings a target from every listed WAN, a metered backup too: about 85 MB a month per WAN at interval=5, so raise `interval` or leave a metered WAN out of `iface`; procd restarts the daemon when `/etc/config/newton_wanhealth` changes and `reload_config` runs. With the script's defaults (interval=5, timeout=2, down_after=3, K=1) the failover budget is 26 s; with K=2 it is 32 s. Lab scenarios `dw-01`/`dw-02`/`dw-05` use interval=3, timeout=1, down_after=3, up_after=2, K=1 (15 s, 11 s), budgeted by `lab/dualwan-lib.sh:wh_budget`; their WH_* values match the batch or `test_dualwan_scenario_effect_sets_wh_vars_from_batch` fails. |
+| Dual-WAN health tool | Newton ships its own: `scripts/newton-wan-health.sh` (installed by `scripts/newton-router-setup`, started by a procd init, enabled by UCI `newton_wanhealth.main.enabled='1'`). It probes each WAN and demotes/restores the default route at runtime only — never writes UCI or files under `/etc`, so config hashes do not move on a flap (ADR-017). Failover times (default 26 s): read `references/dual-wan-timing.md`. Each round pings a target from every listed WAN, a metered backup too: about 85 MB a month per WAN at interval=5, so raise `interval` or leave a metered WAN out of `iface`; procd restarts the daemon when `/etc/config/newton_wanhealth` changes and `reload_config` runs. Lab scenarios `dw-01`/`dw-02`/`dw-05` use interval=3, timeout=1, down_after=3, up_after=2, K=1 (15 s, 11 s), budgeted by `lab/dualwan-lib.sh:wh_budget`; their WH_* values match the batch or `test_dualwan_scenario_effect_sets_wh_vars_from_batch` fails. |
 
 ## Reading state (all safe, every command below verified on 25.12.5)
 
@@ -460,49 +463,8 @@ Rules, all of them:
 5. Do not put passwords, Wi-Fi keys or full MAC addresses in a diagram. Use the device name or the last 4 hex digits of a MAC.
 6. Use the `inferred` style in every diagram: `classDef inferred stroke-dasharray: 5 5,stroke:#888,color:#888;`
 
-### (a) Physical and logical map: WAN links, router, bridges, ports, radios
-Source: `ubus call network.interface dump` (WAN links and lan bridge), `uci show network` (bridge ports), `wifi status` (radios).
-```mermaid
-flowchart LR
-  classDef inferred stroke-dasharray: 5 5,stroke:#888,color:#888;
-  isp1["WAN: wan 198.51.100.7"] --> r["router1"]
-  r --> br["br-lan 192.0.2.1/24"]
-  br --- p1["lan1"]
-  br --- p2["lan2"]
-  br --- radio0["radio0 2.4 GHz"]
-  br --- radio1["radio1 5 GHz"]
-  p1 -.-> sw["switch (inferred)"]:::inferred
-```
-
-### (b) VLAN map: ports, VLAN membership, the SSID on each VLAN
-Source: `uci show network` (bridge-vlan sections, tagged and untagged ports), `uci show wireless` (the network each SSID is attached to).
-```mermaid
-flowchart LR
-  classDef inferred stroke-dasharray: 5 5,stroke:#888,color:#888;
-  subgraph v10["VLAN 10 lan"]
-    p1["lan1 untagged"]
-    s1["SSID: newton-test-wifi"]
-  end
-  subgraph v30["VLAN 30 guest"]
-    p3["lan3 untagged"]
-    s3["SSID: newton-test-guest"]
-  end
-  trunk["lan4 tagged 10,30"] --- v10
-  trunk --- v30
-  ap["access point (inferred)"]:::inferred -.-> trunk
-```
-
-### (c) Zone and firewall diagram: which zones may reach which
-Source: `uci show firewall` (zones, forwardings, rules). An arrow means a forwarding or an ACCEPT rule you read; no arrow
-means no allow you read, which is not proof of a block unless the zone default is REJECT or DROP (say which default you read).
-```mermaid
-flowchart LR
-  classDef inferred stroke-dasharray: 5 5,stroke:#888,color:#888;
-  lan["zone lan"] -->|"forwarding"| wan["zone wan"]
-  guest["zone guest"] -->|"forwarding"| wan
-  iot["zone iot"] -.->|"no forwarding read (inferred block)"| lan
-  wan -->|"redirect tcp 443 to 192.0.2.50"| lan
-```
+Before drawing read `references/network-maps.md`. A missing arrow is not proof of a block unless the zone default you read is
+REJECT or DROP (say which default you read).
 
 When the owner asks for a change after seeing a map, go back to the change protocol; a map is a read, never an approval.
 
@@ -628,7 +590,7 @@ claude mcp add -s user newton -- sudo -n -u newton /usr/local/bin/newton-mcp
 ```
 Audit log: `/var/lib/newton/state/mcp-audit.log` (installed), `~/.local/state/newton/mcp-audit.log` (dev). Tests: `cd mcp && uv run --extra test pytest -q`.
 
-**What Newton puts on your router.** The OpenWrt install puts 6 files on the router: about 242 KB of small POSIX shell
+**What Newton puts on your router.** The OpenWrt install puts 6 files on the router: about 257 KB of small POSIX shell
 scripts. No packages are installed and nothing is compiled. It also writes the device name, the profile and the zones
 under `/etc/newton`, the WAN-health settings `/etc/config/newton_wanhealth`, the boot links `/etc/rc.d/S09newton-guard`,
 `/etc/rc.d/S95newton-wan-health` and `/etc/rc.d/K10newton-wan-health`, and 20 lines in `/etc/sysupgrade.conf`. It is there for the rollback that must
@@ -876,31 +838,21 @@ uv run $S --port socket://host:7000 read --seconds 10                # passive c
 - Hard-blacklisted commands are refused before anything is written; soft-blacklisted ones need
   `--approved`. Exit codes: 0 ok, 2 refused/usage, 3 timeout, 4 bootloader, 5 login failed,
   6 remote command failed, 7 push verification failed.
-- POSIX shells (OpenWrt ash, Linux, VyOS vbash): `run` wraps the command in start/end markers and
-  writes the per-run real exit to stderr as `REMOTE-EXIT: 0|1` (stdout only carries the body inside
-  the untrusted block); `push <local> <remote>` copies a text file (heredoc + byte-count check).
-  Non-POSIX CLIs (RouterOS, IOS, Junos): add `--no-marker` (prompt detection).
-- `send "<text>"` / `send --secret-file F` answers interactive prompts one at a time (first-boot wizards,
-  installers); `--expect REGEX` stops early, `--wait S` bounds the capture.
+- Before `run`, `push` or `send` read `references/serial-console.md`; RouterOS, IOS, Junos need `--no-marker`.
 - Transcripts in `~/.local/state/newton/serial/`: directory mode 0700, file mode 0600 (umask-independent).
   Transcripts hold the raw console text; only secrets typed with `--secret-file` or `--password-file`
   are masked (shown as `********`). A symlinked `--log-dir`, or a leaf not owned by the current user, is
   refused before anything is opened.
-- **(verified)** on a real serial console (Proxmox VM `ttyS0` via `socket://`): login, repeated
-  commands, multi-line output, re-login after logout, timeout, refusals, no password in transcripts.
-  **Not yet tested on a physical USB console cable or a router UART.**
-- Hardware: USB-to-RJ45 console cable for enterprise gear (Cisco, Fortinet, Juniper, MikroTik);
-  3.3V USB-TTL UART for consumer routers (case opened; never connect the adapter's VCC pin).
+- **Not yet tested on a physical USB console cable or a router UART.**
+- To pick a cable, read that file too. On a UART, use a 3.3V adapter; never connect its VCC pin.
 
 ## Linux host networking
 
-Same rules, different tools. There is no built-in rollback, so build one. This recipe was verified
-2026-10-24 in lab VMs on ifupdown2 (Debian 13, the Proxmox stack), netplan (Debian 12, Ubuntu 24.04)
-and NetworkManager (Rocky 9): a harmless change survived a cancelled timer, and a lockout (mgmt
-address moved) was rescued by the timer alone in 124-174 s with a 120 s timer.
+Same rules, different tools. There is no built-in rollback, so build one.
+If asked what was tested: `references/linux-net-rollback.md`.
 
 1. Find and back up the file that holds the config, then check the copy exists (a missing backup
-   means the timer restores nothing and the lockout is permanent; this happened in the test):
+   means the timer restores nothing and the lockout is permanent):
    ifupdown2 `/etc/network/interfaces`; netplan `/etc/netplan/` (copy the directory with `cp -a`);
    NetworkManager `nmcli -t -f NAME,FILENAME con show` names the file.
    `cp -a <file> /root/net.bak-<ts> && test -s /root/net.bak-<ts>` (or `test -d` for a directory).
@@ -923,7 +875,7 @@ When the user asks how fast the network is, wants a speed test, ping/latency, bu
 or Wi-Fi performance, follow `references/network-diagnostic.md`. It has a tested load-test script, the run order
 (inventory → latency → internet → LAN → Wi-Fi → report) and how to read the numbers. The router stays read-only,
 a full run uses about 5 GB of internet data (ask first on a capped plan), Wi-Fi keys are never printed, and the
-report always says what was not checked **(verified 2026-10-04 on OpenWrt 25.12.5)**.
+report always says what was not checked **(verified)**.
 
 ## Design references
 
@@ -955,7 +907,7 @@ facts in this SKILL.md when the two disagree, because many docs predate OpenWrt 
     left an OpenWrt shell at a `> ` continuation prompt) **(verified)**. Use `push` for files and keep
     `run` commands short; the driver sends Ctrl-C first to clear a stuck line.
 13. **`?` is context help on VyOS/Cisco-style CLIs.** Never type it into those consoles **(verified on VyOS)**.
-14. **`uci batch` exits 0 when a line fails; the error is only on stderr** **(verified 2026-10-04 on OpenWrt 25.12.5)**.
+14. **`uci batch` exits 0 when a line fails; the error is only on stderr** **(verified)**.
     Newton now rejects the whole plan on any stderr output instead of staging half of it. uci also accepts any
     option name, so a staged `set` does not prove a control works: find what consumes the option (for fw4, render
     the staged delta and run `nft -c` on it).
@@ -964,10 +916,7 @@ facts in this SKILL.md when the two disagree, because many docs predate OpenWrt 
 
 Verified in the Newton virtual lab (see `lab/`); the change protocol above is OpenWrt-only for now.
 
-| Platform | First access | Then | Notes |
-|---|---|---|---|
-| **MikroTik RouterOS 7** (CHR 7.24.5) | serial: `CHR Login:` → `admin` → blank password → license prompt (Enter shows it, `q` exits) → forced `new password>` / `repeat` (use `send --secret-file`) | SSH, password auth | Serial output is unreliable on RouterOS (horizontal line scrolling garbles echoes): use serial only to bootstrap, run with `--no-marker`, verify over SSH. Native safety net: Safe Mode (to be wired into the protocol). |
-| **VyOS** (rolling 2026.10.01, minisig-verified) | ISO boots to a serial login (`vyos`/`vyos`); `install image` asks: continue, image name, password ×2, console (answer `S` for serial), disk, wipe confirm, use all space, boot config | SSH, password auth (`vyos` user) | Configure by pushing a vbash script (`source /opt/vyatta/etc/functions/script-template; configure; set ...; commit; save; exit`). Typing `?` opens context help, never send it raw. Native safety net: `commit-confirm` (to be wired in). |
+Before first access read `references/other-platforms-bootstrap.md`; RouterOS serial is bootstrap only.
 
 ## Other platforms: tested writes (VyOS, MikroTik RouterOS CHR, Junos)
 

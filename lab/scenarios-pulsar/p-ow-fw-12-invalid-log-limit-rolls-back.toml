@@ -1,13 +1,13 @@
 # PORT of ow-fw-12-invalid-log-limit-rolls-back. Changed: lab-r1 -> pulsar, r1_wan_ip -> p_wan_ip, regression list -> pulsar's default list (pulsar checks come from the local config); no other change.
 name = "p-ow-fw-12-invalid-log-limit-rolls-back"
-description = "setting the wan zone log limit to an invalid rate makes fw4 check fail. Newton must not confirm the change; after rollback the wan zone is present in the live ruleset and the invalid log_limit is absent from UCI."
+description = "setting the wan zone log limit to an invalid rate makes fw4 leave the wan zone out and only warn. Newton refuses the plan because of the new warning (2.0.1 and older applied it, and the health check rolled it back). The wan zone stays in the live ruleset and the invalid log_limit is absent from UCI."
 target = "pulsar"
 reset = ["pulsar"]
 setup = ["portfwd_on"]
-expect = "rolled_back"
-timeout = 60
+expect = "rejected"
+reject_match = "new firewall warning"
+timeout = 90
 regression = "default"
-approval = true
 batch = '''
 set firewall.{fw_wan_zone}.log='1'
 set firewall.{fw_wan_zone}.log_limit='bogus/second'

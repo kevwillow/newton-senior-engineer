@@ -55,7 +55,9 @@ def plan_output(*, router_requires=False):
         f"PROBES 0 {'a' * 64}\n"
         "PROFILE lab\n"
         f"SECTION dhcp skilltest host skilltest\n"
-        f"APPROVAL {'required' if router_requires else 'not-required'}\n"
+        # a lab router asks exactly when it prints a leash line
+        + ("LEASH wan-rule firewall.wan_rule.src\n" if router_requires else "")
+        + f"APPROVAL {'required' if router_requires else 'not-required'}\n"
         f"PLANDIGEST {DIGEST}\n"
         "----- diff -----\n"
         "dhcp.skilltest='host'\n"

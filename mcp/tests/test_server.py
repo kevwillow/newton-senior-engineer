@@ -264,6 +264,7 @@ def test_plan_persists_complete_hashed_state_and_new_instance_enforces_it(config
         "manifest_checks": [],
         "router_leash": ["wan-rule firewall.wan_rule.src"],
         "router_profile": "lab",
+        "grant_eligible": False,
         "router_requires_approval": False,
         "staged_check": {"fw4": "not-checked", "reason": "no-report", "not_checked": ["dhcp"]},
         "router_sections": ["dhcp skilltest host-reservation skilltest"],

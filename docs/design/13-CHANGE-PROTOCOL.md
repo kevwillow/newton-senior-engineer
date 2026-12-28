@@ -98,8 +98,9 @@ appeared, waited past the guard deadline, and asked a new host process for the s
 
 In p-cl-03 the kill reached the confirm before the router confirmed, so the guard restored; a confirmed end state is
 proved on the fake router by `tests/protocol/test_controller_loss.py::test_e_controller_lost_after_the_confirm_answered_stays_confirmed`.
-No run showed `running=differs`, so the fix command the host prints for that case
-(`reload_config; /etc/init.d/firewall restart; wifi reload`) was not exercised on the router.
+No run showed `running=differs`, so the fix command the host printed for that case then
+(`reload_config; /etc/init.d/firewall restart; wifi reload`) was not exercised on the router. Since router program
+1.3.8 the printed fix is to reboot the router: `reload_config` reloads nothing after a lost rpcd rollback.
 
 The owner's network rules on the lab VM, 2026-11-27: lab-r1 (OpenWrt, router program 1.3.4), driven by the lab runner
 (`lab/newton-lab-test.py`, fields `rules`, `hold`, `before_confirm` and `expect_confirm_refused`), with the scenarios

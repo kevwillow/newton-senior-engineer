@@ -1,13 +1,13 @@
 # PORT of ow-fw-12b-unknown-ipset-rolls-back. Changed: lab-r1 -> pulsar, r1_wan_ip -> p_wan_ip, regression list -> pulsar's default list (pulsar checks come from the local config); no other change.
 name = "p-ow-fw-12b-unknown-ipset-rolls-back"
-description = "a wan rule referencing an undefined ipset makes fw4 check fail. Newton must leave the rule unconfirmed and automatic rollback must remove it."
+description = "a wan rule that names an undefined ipset makes fw4 leave the rule out and only warn. Newton refuses the plan because of the new warning (2.0.1 and older applied it, and the health check rolled it back)."
 target = "pulsar"
 reset = ["pulsar"]
 setup = ["portfwd_on"]
-expect = "rolled_back"
-timeout = 60
+expect = "rejected"
+reject_match = "new firewall warning"
+timeout = 90
 regression = "default"
-approval = true
 batch = '''
 set firewall.newton_unknown_ipset=rule
 set firewall.newton_unknown_ipset.name='Newton unknown ipset'
@@ -22,6 +22,6 @@ set firewall.newton_unknown_ipset.target='ACCEPT'
 device = "pulsar"
 cmd = '''
 if uci -q get firewall.newton_unknown_ipset >/dev/null; then exit 1; fi
-echo 'unknown-ipset rule absent after rollback'
+echo 'unknown-ipset rule absent'
 '''
-expect_stdout = '^unknown-ipset rule absent after rollback$'
+expect_stdout = '^unknown-ipset rule absent$'

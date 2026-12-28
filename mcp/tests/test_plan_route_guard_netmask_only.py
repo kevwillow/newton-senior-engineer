@@ -1,11 +1,11 @@
 """A plan whose diff sets only an interface's netmask is judged by the address the router holds.
 
-``_staged_interface_networks`` reads ``ipaddr``, ``netmask`` and ``ip6addr``
-from the diff and, for an option the diff does not set, from the router
-(``uci get``).  A diff that sets only ``netmask`` therefore combines the
+The route check reads ``ipaddr``, ``netmask`` and ``ip6addr``
+from the config the diff leaves, which is the router's own (``uci show
+network``) for an option the diff does not set.  A diff that sets only ``netmask`` therefore combines the
 staged mask with the committed address: a real committed address gives the
 interface a network the route check refuses a route over, an absent one
-(``uci get`` exit 1, empty) gives it no network at all, and a committed read
+gives it no network at all, and a read of the config
 that fails refuses the plan.
 
 Installed mode goes through ``newton_plan_change`` with the stage, the reads
@@ -74,9 +74,8 @@ def test_a_netmask_only_change_over_an_absent_committed_address_plans(lab):
     assert result["session_id"] == SID
     assert lab.reads == [
         "ubus call system board",
+        "uci show network",
         "ubus call network.interface dump",
-        "uci get network.lan.ipaddr",
-        "uci get network.lan.ip6addr",
     ]
     assert lab.hellos == 1
     assert lab.aborts == []
@@ -84,16 +83,15 @@ def test_a_netmask_only_change_over_an_absent_committed_address_plans(lab):
 
 
 def test_a_netmask_only_change_whose_committed_address_cannot_be_read_refuses(lab):
-    """The diff sets only the netmask and the read of the committed ipaddr fails (not uci's
-    own exit 1 for an option the router does not hold): the plan is refused, because Newton
+    """The diff sets only the netmask and the read of the network config fails: the plan is refused, because Newton
     cannot tell which network the interface will hold."""
     lab.dump = DUMP
     lab.from_addr = CONTROLLER
     lab.uci_exit = 2
     batch, diff = _netmask_only("198.51.100.0/24")
     result = _plan(lab, batch, diff, SECTIONS)
-    assert _refusal(result) == route_guard.ROUTE_CONNECTED_UNREADABLE
-    assert [c for c in lab.reads if c.startswith("uci get ")] == ["uci get network.lan.ipaddr"]
+    assert _refusal(result) == route_guard.ROUTE_CONFIG_UNREADABLE
+    assert lab.reads[-1] == "uci show network"
     assert lab.aborts == [("quasar", SID)]
     assert _records(lab) == []
 
@@ -108,7 +106,7 @@ def test_a_netmask_only_change_over_the_committed_address_network_is_refused(lab
     batch, diff = _netmask_only("192.168.50.0/24")
     result = _plan(lab, batch, diff, SECTIONS)
     assert _refusal(result) == _connected_text("m0", "192.168.50.0/24", "192.168.50.0/24")
-    assert "uci get network.lan.ipaddr" in lab.reads
+    assert "uci show network" in lab.reads
     assert lab.aborts == [("quasar", SID)]
     assert _records(lab) == []
 
@@ -123,6 +121,6 @@ def test_a_netmask_only_change_over_an_absent_committed_address_plans_the_route_
     result = _plan(lab, batch, diff, SECTIONS)
     assert "error" not in result, result
     assert result["session_id"] == SID
-    assert "uci get network.lan.ipaddr" in lab.reads
+    assert "uci show network" in lab.reads
     assert lab.aborts == []
     assert len(_records(lab)) == 1

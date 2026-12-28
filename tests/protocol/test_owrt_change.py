@@ -449,6 +449,9 @@ def protocol(tmp_path):
                 sys.exit(0)
             if cmd == PROG + " abort " + SID:
                 state = read_state()
+                if "status_after_abort" in state:
+                    state["status"] = state.pop("status_after_abort")
+                    write_state(state)
                 if state.get("abort_fail"):
                     sys.stderr.write(state["abort_fail"])
                     sys.exit(1)
@@ -1137,9 +1140,12 @@ def test_health_check_fails_on_new_fw4_warning(tmp_path):
     assert check.stderr == "health: new firewall warning: [!] new warning\n"
 
 
-def test_health_check_allows_new_disabled_section_notice(tmp_path):
-    """disabling a section may add this benign fw4 notice."""
-    notice = "[!] Section @rule[1] (Allow-Ping) is disabled, ignoring section\n"
+@pytest.mark.parametrize("notice", [
+    "[!] Section @rule[1] (Allow-Ping) is disabled, ignoring section\n",
+    "[!] Section web (HTTPS) external address range cannot be determined, disabling reflection\n",
+])
+def test_health_check_allows_a_notice_that_loses_nothing(tmp_path, notice):
+    """A section switched off on purpose, or a port forward made while WAN is down (it is loaded, without its loopback)."""
     _, check = run_health_helper(
         tmp_path, service_state(True), service_state(True),
         fw_after=(0, notice),
@@ -1163,6 +1169,19 @@ def test_health_check_still_fails_on_other_new_fw4_warning(tmp_path, warning):
     )
     assert check.returncode == 1
     assert check.stderr == f"health: new firewall warning: {warning}\n"
+
+
+@pytest.mark.parametrize("name", [" (old)", ""])
+@pytest.mark.parametrize("after,ok", [((3,), True), ((3, 4), False)])
+def test_health_check_knows_an_old_warning_whose_section_moved_up(tmp_path, name, after, ok):
+    """fw4 counts the unnamed sections again when one before them is deleted; a second one with the same fault is new."""
+    warning = f"[!] Section @rule[%d]{name} option 'proto' specifies invalid value 'x'\n"
+    _, check = run_health_helper(
+        tmp_path, service_state(True), service_state(True),
+        fw_before=(0, warning % 4), fw_after=(0, "".join(warning % n for n in after)),
+    )
+    assert (check.returncode == 0) is ok, check.stderr
+    assert check.stderr == ("" if ok else "health: new firewall warning: " + warning % 4)
 
 
 def test_health_check_allows_baseline_fw4_warning(tmp_path):
@@ -1856,7 +1875,8 @@ def test_plan_prints_seal_facts(protocol, tmp_path):
         ({"mode": "test"}, "this controller only talks to mode=prod routers"),
         ({"prog": "0" * 64}, "differs from this controller's"),
         ({"guard-state": "failed"}, "newton-guard is in state failed"),
-        ({"guard-state": "unreloaded"}, "reboot the router (the boot loads the restored files), then run the change again"),
+        ({"guard-state": "unreloaded"}, "could not load them, or could not show that it did, so the running config is "
+         "unknown; reboot the router (the boot loads the restored files), then run the change again"),
     ],
     ids=["wrong-mode", "wrong-prog-hash", "guard-failed", "guard-unreloaded"],
 )
@@ -3081,7 +3101,8 @@ def test_failure_branch_retries_unreachable_status_before_proceeding(protocol):
     assert result.returncode == 1
     assert f"ROLLBACK WINDOW PASSED session={SID}" in result.stdout
     calls = [call for call in remote_calls(protocol) if call == f"{PROG} status {SID}"]
-    assert len(calls) == 2
+    # lost, answered, and asked once more after the abort
+    assert len(calls) == 3
     events = [json.loads(line) for line in protocol["timed_events"].read_text().splitlines()]
     status_times = [
         event["time"] for event in events if event["cmd"] == f"{PROG} status {SID}"
@@ -3089,8 +3110,8 @@ def test_failure_branch_retries_unreachable_status_before_proceeding(protocol):
     assert status_times[1] >= status_times[0] + 5
     ordered = [event["cmd"] for event in events]
     # abort comes after the retried status and before the after-rollback health check
-    last_status = len(ordered) - 1 - ordered[::-1].index(f"{PROG} status {SID}")
-    assert last_status < ordered.index(f"{PROG} abort {SID}")
+    asked = [n for n, cmd in enumerate(ordered) if cmd == f"{PROG} status {SID}"]
+    assert asked[1] < ordered.index(f"{PROG} abort {SID}") < asked[2]
     assert ordered.index(f"{PROG} abort {SID}") < ordered.index(
         f"{PROG} health-check {SID} after-rollback"
     )
@@ -5437,8 +5458,8 @@ def test_quarantine_note_only_for_a_whole_valid_field(protocol, field):
 
 RNOTE = (
     "the router put the old settings back on its own, but Newton cannot show "
-    "the running network matches them; on the router run: reload_config; "
-    "/etc/init.d/firewall restart; wifi reload"
+    "the running network matches them; reboot the router: it "
+    "then starts from the settings that are back"
 )
 
 
@@ -5706,3 +5727,163 @@ def test_stage_error_shows_an_allowlisted_switch_only_when_its_value_is_boolean(
         assert "S3cr3tValue" not in result.stdout
         assert "S3cr3tValue" not in protocol["audit"].read_text()
         assert "rootpasswordauth='<masked>'" in result.stdout
+
+
+# ---- a guard restore with the controller alive warns too -----------------
+
+
+UNPROVEN = f"rolled-back sid={SID} guard=restored:guard rpcd=- config=base boot=same running=unproven"
+
+
+def test_an_apply_the_guard_undid_names_the_reboot_before_its_outcome(protocol):
+    set_router_state(protocol, abort_how="rolled-back-by-guard", status=UNPROVEN)
+    fail_verify_rounds(protocol)
+    result = protocol["run"]()
+    assert result.returncode == 1
+    lines = [line for line in result.stdout.splitlines() if line.strip()]
+    assert f"NOTE session={SID}: {RNOTE}" in lines
+    assert f"RUNNING session={SID} unproven" in lines
+    assert lines[-1].startswith(f"ROLLBACK WINDOW PASSED session={SID}"), lines[-1]
+
+
+def test_an_abort_the_guard_did_names_the_reboot(protocol):
+    set_router_state(protocol, abort_how="rolled-back-by-guard", status=UNPROVEN)
+    result = run_script(protocol, ["abort", "root@192.0.2.1", SID])
+    assert result.returncode == 0, result.stdout
+    assert f"NOTE session={SID}: {RNOTE}" in result.stdout.splitlines()
+    assert f"RUNNING session={SID} unproven" in result.stdout.splitlines()
+
+
+PENDING = f"applied-pending-confirm sid={SID} guard=pending rpcd=lost config=post boot=same"
+UNRELOADED = f"inconsistent sid={SID} guard=unreloaded:%s rpcd=- config=base boot=same running=unproven"
+RELOAD_FAILED = ("the router could not load the old settings it put back, or could not show that it did, "
+                 "so the change may still be live: reboot the router")
+
+
+def outcome_lines(result):
+    return [line for line in result.stdout.splitlines() if line.strip()]
+
+
+def test_a_failed_reload_in_the_abort_never_ends_as_a_clean_rollback(protocol):
+    """The guard put the files back in the abort but could not show a reload:
+    the config compares equal while the router still runs the change."""
+    set_router_state(
+        protocol, status=PENDING, status_after_abort=UNRELOADED % "abort",
+        abort_fail=f"error rollback-failed guard: unreloaded {SID} abort (exit 0)\n",
+    )
+    fail_verify_rounds(protocol)
+    result = protocol["run"]()
+    assert result.returncode == 1
+    lines = outcome_lines(result)
+    assert "ROLLBACK WINDOW PASSED" not in result.stdout
+    assert lines[-1].startswith(f"ALERT session={SID} rolled back, but"), lines[-1]
+    assert RELOAD_FAILED in lines[-1]
+    assert f"NOTE session={SID}: {RNOTE}" in lines
+    assert f"RUNNING session={SID} unproven" in lines
+
+
+def test_a_failed_reload_at_the_deadline_never_ends_as_a_clean_rollback(protocol):
+    set_router_state(
+        protocol, status=UNRELOADED % "deadline",
+        abort_fail=f"error rollback-failed guard: unreloaded {SID} deadline (exit 0)\n",
+    )
+    fail_verify_rounds(protocol)
+    lines = outcome_lines(protocol["run"]())
+    assert lines[-1].startswith(f"ALERT session={SID} status=inconsistent "), lines[-1]
+    assert RELOAD_FAILED in lines[-1]
+    assert f"NOTE session={SID}: {RNOTE}" in lines
+    assert f"RUNNING session={SID} unproven" in lines
+
+
+@pytest.mark.parametrize("how", ["already-rolled-back", "rolled-back", "gone"])
+def test_an_apply_undone_between_the_status_and_the_abort_names_the_reboot(protocol, how):
+    """The guard's deadline can fall between the two calls."""
+    set_router_state(
+        protocol, status=PENDING, status_after_abort=UNPROVEN, abort_how=how)
+    fail_verify_rounds(protocol)
+    lines = outcome_lines(protocol["run"]())
+    assert f"NOTE session={SID}: {RNOTE}" in lines
+    assert f"RUNNING session={SID} unproven" in lines
+
+
+@pytest.mark.parametrize("abort", [
+    {"abort_how": "rolled-back"},
+    {"abort_fail": f"error rollback-failed guard: unreloaded {SID} abort (exit 0)\n"},
+], ids=["abort-ok", "abort-failed"])
+def test_no_status_after_the_abort_is_not_a_clean_rollback(protocol, abort):
+    """The last call got no answer: the router is not shown to be reachable."""
+    set_router_state(protocol, status=PENDING, status_after_abort="", **abort)
+    fail_verify_rounds(protocol)
+    last = outcome_lines(protocol["run"]())[-1]
+    assert last.startswith(f"ALERT session={SID} rolled back, but"), last
+    assert "the router did not answer the status call after the abort" in last
+
+
+def test_a_status_call_lost_once_after_the_abort_is_asked_again(protocol):
+    set_router_state(protocol, abort_how="rolled-back", status=UNPROVEN, status_ssh=["ok", "fail"])
+    fail_verify_rounds(protocol)
+    lines = outcome_lines(protocol["run"]())
+    assert lines[-1].startswith(f"ROLLBACK WINDOW PASSED session={SID}"), lines[-1]
+    assert f"RUNNING session={SID} unproven" in lines
+
+
+@pytest.mark.parametrize("how", ["already-rolled-back", "rolled-back"])
+def test_an_abort_after_the_guard_restored_names_the_reboot(protocol, how):
+    set_router_state(protocol, abort_how=how, status=UNPROVEN)
+    result = run_script(protocol, ["abort", "root@192.0.2.1", SID])
+    assert result.returncode == 0, result.stdout
+    assert f"NOTE session={SID}: {RNOTE}" in result.stdout.splitlines()
+    assert f"RUNNING session={SID} unproven" in result.stdout.splitlines()
+
+
+def test_an_abort_that_finds_the_session_gone_names_the_reboot(protocol):
+    protocol["audit"].touch()
+    set_router_state(protocol, abort_how="gone", status=UNPROVEN)
+    result = run_script(protocol, ["abort", "root@192.0.2.1", SID])
+    assert result.returncode == 0, result.stdout
+    assert f"NOTE session={SID}: {RNOTE}" in result.stdout.splitlines()
+    assert f"RUNNING session={SID} unproven" in result.stdout.splitlines()
+
+
+def test_an_abort_whose_reload_failed_says_reboot(protocol):
+    set_router_state(
+        protocol, status=PENDING, status_after_abort=UNRELOADED % "abort",
+        abort_fail=f"error rollback-failed guard: unreloaded {SID} abort (exit 0)\n",
+    )
+    result = run_script(protocol, ["abort", "root@192.0.2.1", SID])
+    assert result.returncode == 1
+    last = outcome_lines(result)[-1]
+    assert last.startswith("ERROR: ") and RELOAD_FAILED in last, last
+    assert f"RUNNING session={SID} unproven" in result.stdout.splitlines()
+    assert "ABORTED session" not in result.stdout
+
+
+# ---- rpcd never travels with another config ------------------------------
+
+
+def plan_with_diff(protocol):
+    changes = protocol["root"] / "mixed.uci"
+    changes.write_text("set dhcp.lab.limit='99'\n")
+    return run_script(protocol, ["plan", "root@192.0.2.1", str(changes)])
+
+
+@pytest.mark.parametrize("diff", [
+    "rpcd.@login[0].timeout='30'\nfirewall.web=rule\n",
+    "-firewall.web\n+rpcd.cfg0a1b2c.read='x'\n",
+])
+def test_a_plan_with_rpcd_and_another_config_is_refused(protocol, diff):
+    set_router_state(protocol, diff=diff)
+    result = plan_with_diff(protocol)
+    assert result.returncode == 1, result.stdout
+    assert "touches rpcd together with another config" in result.stdout
+    assert "the staged change was discarded" in result.stdout
+
+
+@pytest.mark.parametrize("diff", [
+    "rpcd.@login[0].timeout='30'\n",
+    "firewall.web=rule\nfirewall.web.name='rpcd.x'\ndhcp.lan.limit='9'\n",
+])
+def test_a_plan_with_only_rpcd_or_without_it_is_not_refused_for_that(protocol, diff):
+    set_router_state(protocol, diff=diff)
+    result = plan_with_diff(protocol)
+    assert "touches rpcd together" not in result.stdout
