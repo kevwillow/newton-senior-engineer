@@ -23,7 +23,7 @@ Install Newton from https://github.com/kevwillow/newton-senior-engineer and foll
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![OpenWrt 25.12](https://img.shields.io/badge/OpenWrt-25.12-00B5E2)](#supported-devices)
-[![Status: 2.0.1](https://img.shields.io/badge/Status-2.0.1-2f9a54)](#status)
+[![Status: 2.0.2](https://img.shields.io/badge/Status-2.0.2-2f9a54)](#status)
 
 ## Who it is for, and the safety model
 
@@ -236,7 +236,7 @@ The full table, with versions and what is not tested, is generated from the test
 
 ## Status
 
-**Released: 2.0.1.** [`CHANGELOG.md`](CHANGELOG.md) lists what each version added, and
+**Released: 2.0.2.** [`CHANGELOG.md`](CHANGELOG.md) lists what each version added, and
 [`docs/FEATURES.md`](docs/FEATURES.md#release-history) has the release history. The Active Directory recipes are
 `ad-offboard-user`, `ad-onboard-user` (two approvals, or both in one sitting) and `ad-department-ou` (an owner script:
 Newton returns the commands and runs nothing); the last two were proven live on Samba 4.22 only.

@@ -271,6 +271,29 @@ def test_verify_sealed_probe_fail_second_one(router):
     )
 
 
+@pytest.mark.parametrize("first,then,call", [
+    ("resolve\topenwrt.org\t10.9.0.53", "resolve\texample.org", "nslookup example.org 127.0.0.1"),
+    ("resolve\topenwrt.org\t10.9.0.53", "ping\t192.0.2.9", "ping -c 1 -W 3 192.0.2.9"),
+    ("conf-has\tdnsmasq\tline\tabsent\tno-such-line", "ping\t192.0.2.9", "ping -c 1 -W 3 192.0.2.9"),
+], ids=["resolve-resolve", "resolve-ping", "conf-has-ping"])
+def test_verify_a_check_never_takes_an_argument_of_the_one_before(router, first, then, call):
+    """A check without its optional argument uses the default. It took the value of the check before it: a healthy
+    change was undone, because the router ran `ping -c 127.0.0.1:5053` (lab-r1, 2026-12-31)."""
+    router.write("var/etc/dnsmasq.conf.cfg01411c", "no-resolv\n")
+    plan = applied(router, probes=f"{first}\n{then}\n".encode())
+    res = verify(router, plan.sid, 0)
+    assert (res.rc, res.out, res.err) == (0, "", "")
+    assert call in router.calls()
+
+
+def test_verify_a_dead_service_fails_after_a_check_that_wants_one_absent(router):
+    """The left-over `absent` made a service that doesn't run pass."""
+    plan = applied(router, probes=b"service-running\tdropbear\tany\tabsent\nservice-running\tdnsmasq\tany\n")
+    router.set_fake("ubus", out='{"dnsmasq":{"instances":{"cfg1":{"running":false}}}}\n')
+    res = verify(router, plan.sid, 0)
+    assert (res.rc, res.out, res.err) == (1, "", "verify: probe 2 failed: service-running absent\n")
+
+
 def test_verify_sealed_probe_two_failing_only_first(router):
     """Two `fail` probes: only the FIRST failing probe is reported
     (the second is never reached because verify exits 1 on the first)."""

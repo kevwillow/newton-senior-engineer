@@ -95,7 +95,7 @@ restart demotes that WAN again in its first round.
 
 Everything Newton does, in one list.
 
-- ✓ = in the current release, 2.0.1.
+- ✓ = in the current release, 2.0.2.
 
 A ✓ line says so when the feature works in one mode only, was run only in the virtual lab, or is covered by tests
 with no recorded run on a real router.
@@ -311,7 +311,7 @@ references/               on-demand OpenWrt, nftables and networking-concepts do
 
 ## Release history
 
-**Released: 2.0.1.** OpenWrt in the installed and no-install modes (plus experimental VyOS, MikroTik and Junos), the
+**Released: 2.0.2.** OpenWrt in the installed and no-install modes (plus experimental VyOS, MikroTik and Junos), the
 one-line setup, in-client approvals, undo after confirm, client-side checks and receipts. 1.1 added the no-install
 mode: Newton puts nothing on the router but one limited web-interface user, applies DHCP reservations and DNS entries
 under OpenWrt's own undo timer, and hands every other change to you as a script you approve and run. 1.4.0 adds the

@@ -795,6 +795,8 @@ probe_check() {
 	fi
 	PB_NAME=$1
 	PB_NARGS=$(( $# - 1 ))
+	# an argument left out must not be the one of the check before
+	PB_1='' PB_2='' PB_3='' PB_4='' PB_5='' PB_6='' PB_7='' PB_8='' PB_9=''
 	shift
 	i=0
 	for f in "$@"; do
@@ -1522,7 +1524,7 @@ cmd_hello() {
 		'') agentv=0 ;;
 		*) agentv=1 ;;
 	esac
-	printf 'hello %s api=1 version=1.3.8 mode=%s prog=%s helper=%s guard=%s init=%s device=%s profile=%s approval-key=%s guard-state=%s busy=%s caller=%s role=%s door=%s tty=%s agent=%s from=%s\n' \
+	printf 'hello %s api=1 version=1.3.9 mode=%s prog=%s helper=%s guard=%s init=%s device=%s profile=%s approval-key=%s guard-state=%s busy=%s caller=%s role=%s door=%s tty=%s agent=%s from=%s\n' \
 		"$nonce" "$MODE_STR" "$prog" "$helper" "$guard" "$init" "$device" "$profile" "$key" "$gstate" "$busy" "$CALLER" "$ROLE" "$DOOR" "$ttyv" "$agentv" "$FROM_ADDR"
 	if [ "$DOOR" = ssh ]; then
 		hello_record "$nonce"

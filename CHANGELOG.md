@@ -11,6 +11,30 @@ Two version numbers exist and are separate:
 - the **router program** `newton-router` (its `hello` line, `version=`), bumped whenever that one file changes,
   because the lab snapshot pins its hash.
 
+## [2.0.2] - 2027-01-01
+
+One fix, for the checks after a change. After most recipes, Newton could undo a change that worked. In some cases it could
+also keep a change that stopped a service. Please update:
+
+1. Confirm or abort every open change first. The updated Newton can't go on with it, and the router upgrade refuses to
+   run while a change is open.
+2. Update Newton. Then restart Claude Code, or run `/mcp` and reconnect `newton`, before you use Newton again.
+3. For every router in the installed mode, run `sudo -u newton /usr/local/bin/newton-router-setup <device> upgrade`. The
+   fix is in the program on the router. Until you do, Newton refuses to plan a change on that router and names the
+   command to run. A no-install router needs no upgrade of its own.
+
+### Fixed
+- **A check could use an argument of the check before it.** Three checks have an optional last argument: `ping` (how
+  often), `resolve` (which DNS server) and `service-running` (running or not). When it was left out, the router program
+  took what the check before it had in that place, not the default. So after most recipes a plain `ping` check became
+  something like `ping -c 192.168.1.20`, failed, and the router undid a change that worked. The other way round, a plain
+  `service-running` check could be turned upside down, after seven of the recipes for example: a service that had stopped
+  passed, and one that ran failed. Then a change that stopped a service was kept, if no other check noticed. In every
+  version since 1.1.2. Found on the lab router.
+
+### Changed
+- `newton-router` 1.3.9.
+
 ## [2.0.1] - 2026-12-28
 
 Fixes only. The most important one is about the undo: in one case Newton said a change was rolled back while it was still
