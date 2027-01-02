@@ -11,7 +11,7 @@ Two version numbers exist and are separate:
 - the **router program** `newton-router` (its `hello` line, `version=`), bumped whenever that one file changes,
   because the lab snapshot pins its hash.
 
-## [2.0.2] - 2027-01-01
+## [2.0.2] - 2027-01-02
 
 One fix, for the checks after a change. After most recipes, Newton could undo a change that worked. In some cases it could
 also keep a change that stopped a service. Please update:
